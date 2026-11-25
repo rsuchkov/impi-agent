@@ -92,7 +92,8 @@ CREATE TABLE IF NOT EXISTS task_runs (
   reply_chars  INTEGER NOT NULL DEFAULT 0,
   tool_calls   INTEGER NOT NULL DEFAULT 0,
   coalesced    INTEGER NOT NULL DEFAULT 1,
-  notified     INTEGER NOT NULL DEFAULT 0
+  notified     INTEGER NOT NULL DEFAULT 0,
+  replica      TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_occurrence ON task_runs (task_id, scheduled_at);
 CREATE INDEX IF NOT EXISTS idx_runs_task ON task_runs (task_id, scheduled_at DESC);
@@ -156,6 +157,9 @@ class TaskStoreMixin(SqliteBase):
         for column in ("watch_key", "expires_at"):
             if column not in existing:
                 self._conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        runs = {row[1] for row in self._conn.execute("PRAGMA table_info(task_runs)")}
+        if "replica" not in runs:
+            self._conn.execute("ALTER TABLE task_runs ADD COLUMN replica TEXT NOT NULL DEFAULT ''")
 
     # -- reads ---------------------------------------------------------------
 
@@ -380,39 +384,44 @@ class TaskStoreMixin(SqliteBase):
             )
             self._conn.commit()
 
-    def reclaim_orphans_sync(self, *, scheduler_id: str, now: str) -> list[TaskRunRecord]:
+    def running_runs_sync(self) -> list[TaskRunRecord]:
         with self._lock:
             rows = self._conn.execute(
                 f"SELECT {_RUN_COLUMNS} FROM task_runs WHERE status = ?", (RUN_RUNNING,)
             ).fetchall()
-            orphans = [
-                _run(row) for row in rows
-                if _run(row).owner != scheduler_id or _lease_expired(self._conn, _run(row), now)
-            ]
-            if not orphans:
-                self._conn.rollback()
-                return []
-            for orphan in orphans:
-                self._conn.execute(
-                    "UPDATE task_runs SET status = ?, finished_at = ?, detail = ? "
-                    "WHERE run_id = ?",
-                    (RUN_INTERRUPTED, now,
-                     "the engine stopped while this run was in flight", orphan.run_id),
-                )
-                self._conn.execute(
-                    "UPDATE tasks SET state = ?, claim_owner = '', lease_until = '', "
-                    "last_status = ?, consecutive_failures = consecutive_failures + 1, "
-                    "updated_at = ? WHERE id = ? AND state = ?",
-                    (STATE_IDLE, RUN_INTERRUPTED, now, orphan.task_id, STATE_RUNNING),
-                )
-            self._conn.commit()
-        return orphans
+        return [_run(row) for row in rows]
 
-    def mark_notified_sync(self, run_id: str) -> None:
+    def interrupt_run_sync(self, run_id: str, *, now: str, detail: str) -> bool:
         with self._lock:
-            self._conn.execute(
-                "UPDATE task_runs SET notified = 1 WHERE run_id = ?", (run_id,)
+            cursor = self._conn.execute(
+                "UPDATE task_runs SET status = ?, finished_at = ?, detail = ? "
+                "WHERE run_id = ? AND status = ?",
+                (RUN_INTERRUPTED, now, detail, run_id, RUN_RUNNING),
             )
+            if cursor.rowcount != 1:
+                self._conn.rollback()
+                return False
+            row = self._conn.execute("SELECT task_id FROM task_runs WHERE run_id = ?", (run_id,)).fetchone()
+            self._conn.execute(
+                "UPDATE tasks SET state = ?, claim_owner = '', lease_until = '', "
+                "last_status = ?, consecutive_failures = consecutive_failures + 1, "
+                "updated_at = ? WHERE id = ? AND state = ?",
+                (STATE_IDLE, RUN_INTERRUPTED, now, row[0], STATE_RUNNING),
+            )
+            self._conn.commit()
+        return True
+
+    def take_notice_sync(self, run_id: str) -> bool:
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE task_runs SET notified = 1 WHERE run_id = ? AND notified = 0", (run_id,)
+            )
+            self._conn.commit()
+        return cursor.rowcount == 1
+
+    def untake_notice_sync(self, run_id: str) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE task_runs SET notified = 0 WHERE run_id = ?", (run_id,))
             self._conn.commit()
 
     def prune_runs_sync(self, *, keep_per_task: int, before: str) -> int:
@@ -527,12 +536,11 @@ class TaskStoreMixin(SqliteBase):
             release_state=release_state,
         )
 
-    async def reclaim_orphans(
-        self, *, scheduler_id: str, now: str
-    ) -> list[TaskRunRecord]:
-        return await asyncio.to_thread(
-            self.reclaim_orphans_sync, scheduler_id=scheduler_id, now=now
-        )
+    async def running_runs(self) -> list[TaskRunRecord]:
+        return await asyncio.to_thread(self.running_runs_sync)
+
+    async def interrupt_run(self, run_id: str, *, now: str, detail: str) -> bool:
+        return await asyncio.to_thread(self.interrupt_run_sync, run_id, now=now, detail=detail)
 
     async def list_runs(self, task_id: str, *, limit: int = 20) -> list[TaskRunRecord]:
         return await asyncio.to_thread(self.list_runs_sync, task_id, limit=limit)
@@ -540,8 +548,11 @@ class TaskStoreMixin(SqliteBase):
     async def unnotified_runs(self, *, limit: int = 20) -> list[TaskRunRecord]:
         return await asyncio.to_thread(self.unnotified_runs_sync, limit=limit)
 
-    async def mark_notified(self, run_id: str) -> None:
-        await asyncio.to_thread(self.mark_notified_sync, run_id)
+    async def take_notice(self, run_id: str) -> bool:
+        return await asyncio.to_thread(self.take_notice_sync, run_id)
+
+    async def untake_notice(self, run_id: str) -> None:
+        await asyncio.to_thread(self.untake_notice_sync, run_id)
 
     async def prune_runs(self, *, keep_per_task: int, before: str) -> int:
         return await asyncio.to_thread(
@@ -554,12 +565,3 @@ class TaskStoreMixin(SqliteBase):
     async def read_heartbeat(self) -> SchedulerHeartbeat | None:
         return await asyncio.to_thread(self.read_heartbeat_sync)
 
-
-def _lease_expired(conn: sqlite3.Connection, run: TaskRunRecord, now: str) -> bool:
-    """Whether the task behind this run has let its lease run out. A live run of
-    OUR scheduler keeps its lease fresh by definition of the deadline being
-    shorter, so this only catches genuinely abandoned work."""
-    row = conn.execute("SELECT lease_until FROM tasks WHERE id = ?", (run.task_id,)).fetchone()
-    if row is None:
-        return True  # the task is gone; its run cannot finish
-    return bool(row[0]) and row[0] <= now

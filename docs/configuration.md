@@ -276,6 +276,7 @@ See [tasks.md](tasks.md) for what a task is and how a missed run is handled.
 | `SCHEDULER_STARTUP_GRACE_S` | `60` | wait this long after a start before catching anything up |
 | `SCHEDULER_MAX_FAILURES` | `5` | failures in a row before a task is paused |
 | `SCHEDULER_MAX_TASKS_PER_AGENT` | `50` | cap on tasks one agent may create |
+| `SCHEDULER_DRAIN_S` | `0` | at shutdown, how long a run in flight may finish before it is cancelled |
 | `TASKS_COMMAND` | `tasks` | the slash command the task browser binds to |
 
 ## pi runtime

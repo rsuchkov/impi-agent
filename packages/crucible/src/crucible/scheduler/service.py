@@ -22,12 +22,18 @@ import logging
 import os
 import secrets
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 
 from crucible.ports.chat.flow import TurnOutcome
 from crucible.ports.chat.types import EventReport
-from crucible.ports.engine_turn import DispatchError, TurnDispatcher, TurnRequest
+from crucible.ports.engine_turn import (
+    ConversationBusy,
+    DispatchError,
+    TurnDispatcher,
+    TurnRequest,
+)
+from crucible.ports.replica import Replica, Replicas
 from crucible.ports.telemetry import TaskRan, Telemetry
 from crucible.scheduler.ports import (
     Notifier,
@@ -52,6 +58,7 @@ from crucible.store.base import (
     NOTIFY_ALWAYS,
     NOTIFY_NEVER,
     ON_MISSED_SKIP,
+    RUN_BUSY,
     RUN_CANCELLED,
     RUN_DEADLINE,
     RUN_EMPTY,
@@ -112,7 +119,7 @@ _SUCCEEDED = frozenset({RUN_OK})
 # Not a success, not a failure: a watch that ended because there was nothing
 # left to wait for, or a turn a person stopped, does not count towards pausing
 # anything.
-_ENDED = frozenset({RUN_GONE, RUN_STOPPED, RUN_NOT_ADMITTED})
+_ENDED = frozenset({RUN_GONE, RUN_STOPPED, RUN_NOT_ADMITTED, RUN_BUSY})
 # The report a watch's turn carries when the watch gave up: the scheduler's
 # own words, since the application was never able to say what happened.
 WATCH_EXPIRED_SOURCE = "scheduler"
@@ -134,6 +141,11 @@ class Scheduler:
         prompts: PromptRunner,
         notifier: Notifier,
         watches: WatchHook | None = None,
+        owns: Callable[[TaskRecord], Awaitable[bool]] | None = None,
+        owns_grace_s: float | None = None,
+        replica: Replica | None = None,
+        replicas: Replicas | None = None,
+        busy_retry_s: float | None = None,
         tick_s: float = 20.0,
         startup_grace_s: float = 60.0,
         lease_s: float = 3600.0,
@@ -155,6 +167,22 @@ class Scheduler:
         # application wired one: a watch ends at its first check, with a row
         # saying so, rather than asking forever.
         self._watches = watches
+        # Whether a due task is this replica's to run — the application's
+        # answer (where the conversation lives, who holds the gateway); None
+        # = every due task is. A task nobody owned for ``owns_grace_s`` (three
+        # ticks) runs wherever it is seen, so a rule that always says no
+        # cannot starve a task.
+        self._owns = owns
+        self._owns_grace_s = owns_grace_s if owns_grace_s is not None else 3 * tick_s
+        # This process among the replicas sharing the store, when it is one of
+        # several: a run names it, and is lost with its lease — not with the
+        # restart of another replica.
+        self._replica = replica.id if replica is not None else ""
+        self._replicas = replicas
+        # A run into a conversation with a turn going is not a failure: the
+        # task is tried again this much later, inside its own window.
+        self._busy_retry_s = busy_retry_s if busy_retry_s is not None else tick_s
+        self._stopping = False
         self._tick_s = tick_s
         self._startup_grace_s = startup_grace_s
         self._lease_s = lease_s
@@ -197,9 +225,14 @@ class Scheduler:
                 await self._write_heartbeat()
             await asyncio.sleep(self._sleep_for(upcoming))
 
-    async def stop(self) -> None:
-        """Cancel whatever is in flight. Best-effort ``cancelled`` rows; the
-        guaranteed verdict is the next start's reclaim."""
+    async def stop(self, *, drain_s: float = 0.0) -> None:
+        """Stop taking work; let what is in flight finish for ``drain_s``, then
+        cancel the rest. Best-effort ``cancelled`` rows; the guaranteed verdict
+        is another scheduler finding the run lost with this replica's lease."""
+        self._stopping = True
+        pending = list(self._inflight.values())
+        if pending and drain_s > 0:
+            await asyncio.wait(pending, timeout=drain_s)
         for task in list(self._inflight.values()):
             task.cancel()
         if self._inflight:
@@ -209,11 +242,7 @@ class Scheduler:
         """What a previous engine left mid-run. Deliberately does NOT sweep for
         catch-up: the ordinary tick decides run-vs-miss, and one code path making
         that call is worth more than a faster first reaction."""
-        orphans = await self._store.reclaim_orphans(scheduler_id=self._id, now=self._iso())
-        for orphan in orphans:
-            logger.warning(
-                "task %s: run %s was interrupted by a restart", orphan.task_id, orphan.run_id
-            )
+        await self._recover_lost(at_start=True)
         await self._store.prune_runs(
             keep_per_task=self._keep_runs,
             before=self._iso(self._now() - timedelta(days=self._retention_days)),
@@ -236,6 +265,9 @@ class Scheduler:
         now = self._now()
         self._tick_seq += 1
         upcoming: datetime | None = None
+        if self._stopping:
+            return None
+        await self._recover_lost(at_start=False)
         for task in await self._store.due_tasks(self._iso(now + timedelta(seconds=self._tick_s))):
             due = from_iso(task.due_at)
             if due is not None and due > now:
@@ -251,6 +283,46 @@ class Scheduler:
         await self._deliver_notices()
         await self._write_heartbeat()
         return upcoming
+
+    # -- runs lost with their process ------------------------------------------
+
+    async def _recover_lost(self, *, at_start: bool) -> None:
+        """Close the runs whose process is gone. Never one of our own in flight.
+        Among replicas a run is lost with a replica that holds no lease, or one
+        that named none; alone, every run but ours is a previous life's at
+        start, and after that a run whose task's lease ran out."""
+        now = self._iso()
+        for run in await self._store.running_runs():
+            if run.run_id in self._inflight:
+                continue
+            if not await self._lost(run, at_start=at_start, now=now):
+                continue
+            if await self._store.interrupt_run(run.run_id, now=now, detail="the engine running it stopped"):
+                logger.warning("task %s: run %s was lost with its engine", run.task_id, run.run_id)
+
+    async def _lost(self, run: TaskRunRecord, *, at_start: bool, now: str) -> bool:
+        if self._replicas is not None and run.replica and run.replica != self._replica:
+            return await self._replicas.replica_url(run.replica) is None
+        if at_start or (self._replicas is not None and not run.replica):
+            return True  # a previous life of this process, or a run no replica will answer for
+        task = await self._store.get_task(run.task_id)
+        return task is None or bool(task.lease_until and task.lease_until <= now)
+
+    async def _owned(self, task: TaskRecord, now: datetime) -> bool:
+        """Whether this replica runs ``task`` now: the application's word, or
+        anyone's once nobody owned it for the grace."""
+        if self._owns is None:
+            return True
+        due = from_iso(task.due_at) or from_iso(task.next_run_at)
+        if due is not None and (now - due).total_seconds() > self._owns_grace_s:
+            logger.warning("task %s: nobody owned it for %s; running here", task.id, _short(now - due))
+            return True
+        try:
+            return bool(await self._owns(task))
+        except Exception as exc:  # noqa: BLE001 - a rule that fails is a no, said in the log
+            self._note_error(exc)
+            logger.exception("task %s: the ownership rule failed; leaving it for another replica", task.id)
+            return False
 
     # -- deciding what to do with a due task ---------------------------------
 
@@ -301,6 +373,8 @@ class Scheduler:
             )
             return
 
+        if not await self._owned(task, now):
+            return  # another replica's to run; the task stays due for its tick
         run = await self._store.claim_due(
             task_id=task.id,
             seen_due_at=task.due_at or "",
@@ -350,6 +424,8 @@ class Scheduler:
             return
         # Done or gone: this is the watch's last occurrence, so the schedule
         # ends with the claim — the run row is the history.
+        if not await self._owned(task, now):
+            return
         run = await self._store.claim_due(
             task_id=task.id, seen_due_at=task.due_at or "", next_run_at=None, due_at=None,
             run=self._new_run(task, scheduled, RUN_RUNNING, started_at=self._iso(now)),
@@ -466,6 +542,8 @@ class Scheduler:
                     turn=done.turn if done is not None else None,
                 )
             )
+        except ConversationBusy as exc:
+            return RUN_BUSY, str(exc)[:200], None
         except DispatchError as exc:
             return RUN_NO_AGENT, str(exc)[:200], None
         return _STATUS_BY_OUTCOME.get(outcome, RUN_ERROR), "", None
@@ -474,6 +552,18 @@ class Scheduler:
         self, task: TaskRecord, run: TaskRunRecord, status: str, started: datetime,
         *, detail: str = "", result: object | None = None, final: bool = False,
     ) -> None:
+        retry: datetime | None = None
+        if status == RUN_BUSY:
+            # The conversation was taken: not the task's fault. Try again a
+            # little later while the occurrence is still worth running; past
+            # its window it was missed, and says why.
+            scheduled = from_iso(run.scheduled_at) or started
+            retry = self._now() + timedelta(seconds=self._busy_retry_s)
+            if retry - scheduled <= grace_window(_trigger_of(task), now=scheduled):
+                detail = f"the conversation had a turn running; trying again at {self._iso(retry)}"
+            else:
+                status, retry = RUN_MISSED, None
+                detail = f"the conversation stayed busy for {_short(self._now() - scheduled)}"
         failed = status not in _SUCCEEDED and status not in _ENDED
         # One more failure would reach the cap: stop burning turns on a task that
         # is plainly broken, and say so once.
@@ -481,6 +571,13 @@ class Scheduler:
         # ``final``: this was the task's last occurrence (a watch that found its
         # answer), whatever the record read before the claim said about a next run.
         release = STATE_PAUSED if paused else STATE_DONE if final else _released_state(task)
+        if retry is not None:
+            # Written while the task is still claimed: a tick in between sees
+            # a running task, not a due one.
+            release = STATE_IDLE
+            await self._store.reschedule(
+                task.id, next_run_at=to_iso(retry), due_at=to_iso(retry), now=self._iso(),
+            )
         if self._telemetry is not None:
             try:
                 self._telemetry.record(TaskRan(
@@ -516,6 +613,8 @@ class Scheduler:
         for run in await self._store.unnotified_runs():
             task = await self._store.get_task(run.task_id)
             text = _notice_for(task, run, paused_at=self._max_failures)
+            if not await self._store.take_notice(run.run_id):
+                continue  # another replica is saying it
             if task is not None and text:
                 try:
                     await self._notifier.announce(
@@ -525,8 +624,7 @@ class Scheduler:
                 except Exception:
                     logger.warning("could not deliver the notice for run %s",
                                    run.run_id, exc_info=True)
-                    continue
-            await self._store.mark_notified(run.run_id)
+                    await self._store.untake_notice(run.run_id)
 
     # -- bookkeeping ---------------------------------------------------------
 
@@ -594,7 +692,7 @@ class Scheduler:
             scheduled_at=self._iso(scheduled), started_at=started_at,
             finished_at=finished_at, status=status, trigger=trigger, owner=self._id,
             duration_ms=0, detail=detail, reply_chars=0, tool_calls=0,
-            coalesced=max(1, coalesced), notified=0,
+            coalesced=max(1, coalesced), notified=0, replica=self._replica,
         )
 
 
@@ -654,6 +752,8 @@ def _notice_for(
         return f"⏰ Scheduled task {label} ran." if task.notify == NOTIFY_ALWAYS else ""
     if task.mode != MODE_PROMPT and run.status in _FLOW_REPORTED:
         return ""  # the reply (or the failure notice) is already in this thread
+    if run.status == RUN_BUSY:
+        return ""  # tried again shortly; the person hears when it ran or was missed
 
     reasons = {
         RUN_MISSED: f"⏰ Scheduled task {label} did not run: {run.detail}.",

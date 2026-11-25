@@ -281,11 +281,12 @@ RUN_CANCELLED = "cancelled"  # shutdown, or the task was removed mid-run
 RUN_DUPLICATE = "duplicate"  # the turn was deduped — a run id was replayed
 RUN_GONE = "gone"  # a watch ended with nothing to report: the application said so
 RUN_STOPPED = "stopped"  # a person stopped the run's turn; said in the conversation already
+RUN_BUSY = "busy"  # the conversation had a turn running; tried again later, inside the window
 RUN_NOT_ADMITTED = "not_admitted"  # the application did not admit the run's turn; nothing ran
 RUN_STATUSES = (
     RUN_RUNNING, RUN_OK, RUN_EMPTY, RUN_TIMEOUT, RUN_ERROR, RUN_DEADLINE,
     RUN_INTERRUPTED, RUN_NO_AGENT, RUN_NO_CONVERSATION, RUN_MISSED,
-    RUN_OVERLAP, RUN_CANCELLED, RUN_DUPLICATE, RUN_GONE, RUN_STOPPED, RUN_NOT_ADMITTED,
+    RUN_OVERLAP, RUN_CANCELLED, RUN_DUPLICATE, RUN_GONE, RUN_STOPPED, RUN_NOT_ADMITTED, RUN_BUSY,
 )
 # Why an occurrence fired: on time, late but inside its grace window, or by hand.
 TRIGGERED_SCHEDULE = "schedule"
@@ -376,6 +377,10 @@ class TaskRunRecord:
     tool_calls: int
     coalesced: int
     notified: int  # 0/1 — the user notice was delivered
+    # The replica whose scheduler runs it (``Replica.id``), "" in a single
+    # process: a run is lost with its replica's lease, not with a restart of
+    # another's — the same rule as a delegated task's.
+    replica: str = ""
 
 
 @dataclass(frozen=True)
@@ -464,9 +469,18 @@ class TaskStore(Protocol):
         finished-but-still-claimed."""
         ...
 
-    async def reclaim_orphans(
-        self, *, scheduler_id: str, now: str
-    ) -> list[TaskRunRecord]:
+    async def running_runs(self) -> list[TaskRunRecord]:
+        """Every run still ``running``, whoever started it: what a scheduler
+        reads to tell a live run elsewhere from a lost one."""
+        ...
+
+    async def interrupt_run(self, run_id: str, *, now: str, detail: str) -> bool:
+        """Close a run the scheduler found lost — its process gone — as
+        ``interrupted``, counting a failure against its task and releasing the
+        claim; False when the run was no longer running (its owner finished
+        first, or another scheduler closed it)."""
+        ...
+
         """Runs left ``running`` by a dead engine (or an expired lease) become
         ``interrupted``, and their tasks idle again."""
         ...
@@ -478,7 +492,14 @@ class TaskStore(Protocol):
         failure always reaches the user" survives the crash that caused it."""
         ...
 
-    async def mark_notified(self, run_id: str) -> None: ...
+    async def take_notice(self, run_id: str) -> bool:
+        """Claim the telling of a run's notice: True once, for the scheduler
+        that will say it; False for every other, so two replicas on one tick
+        do not say it twice. ``untake_notice`` gives the claim back when the
+        saying failed."""
+        ...
+
+    async def untake_notice(self, run_id: str) -> None: ...
 
     async def prune_runs(self, *, keep_per_task: int, before: str) -> int: ...
 

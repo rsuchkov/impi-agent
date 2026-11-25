@@ -6,7 +6,26 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **The scheduler on several replicas.** A run names the replica running it
+  (`TaskRunRecord.replica`) and is lost with that replica's lease — checked
+  every tick through the store's registry — not with another replica's
+  restart, which closed every live run it found and had the person told
+  "cut short" of a turn that finished; alone, a run is a previous life's at
+  start and lost after that when its task's lease ran out, and a run this
+  process has in flight is never lost. `Scheduler(owns=)` asks the
+  application whether a due task is this replica's before claiming it (impi:
+  the conversation is free, lapsed or this replica's own); a no leaves the
+  task due, and a task nobody owned for `owns_grace_s` runs wherever it is
+  seen. A turn into a busy conversation (`ConversationBusy`) is a `busy` run,
+  not a failure: the task is tried again a tick later inside its window, and
+  `missed` past it. A finished run's notice is claimed before it is said
+  (`take_notice`), so two replicas on one tick say it once. `stop(drain_s=)`
+  lets runs in flight finish before cancelling them (`SCHEDULER_DRAIN_S`).
+  The tool server logs the reason of a `ToolError` a tool raised after
+  running, as it did for `CannotRun`. **Breaks:** `TaskStore.reclaim_orphans`
+  and `mark_notified` are gone — `running_runs`, `interrupt_run`,
+  `take_notice`, `untake_notice` in their place; `TaskRunRecord.replica`
+  (a column added on open); the run status `busy`.
 
 ## v0.56.0 — 2026-11-21
 

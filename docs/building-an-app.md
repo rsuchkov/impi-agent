@@ -653,7 +653,18 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   `until` it starts the turn itself with a report that nothing happened. The
   rows, the lease and the catch-up after a restart are the scheduler's
   already, so a watch survives what a task survives
-  ([tasks.md](tasks.md)).
+  ([tasks.md](tasks.md)). **Among replicas** hand the scheduler `replica=`
+  and `replicas=` too: a run names the replica running it and is lost with
+  that replica's lease, checked every tick, never with another's restart; and
+  `owns=` — `async (TaskRecord) -> bool`, asked before a due task is claimed —
+  says whether this replica runs it (the conversation lives here, this
+  process holds the gateway's lease); a no leaves the task due for another
+  replica's tick, a rule that raises is a no, and a task nobody owned for
+  `owns_grace_s` (three ticks) runs wherever it is seen. A turn into a
+  conversation that has one running (`ConversationBusy`) is not a failure:
+  the run says `busy` and the task is tried again `busy_retry_s` later
+  while its window lasts. `stop(drain_s=)` lets runs in flight finish before
+  cancelling them.
 - **Sharing tool settings.** `settings_cls` is declared per tool, but several
   tools may declare the **same class**: each gets its own instance, loaded from
   the same env keys — so a tool group with one config (one repo root, one base

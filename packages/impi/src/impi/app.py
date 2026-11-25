@@ -127,7 +127,7 @@ from crucible.scheduler.admin import TaskAdmin
 from crucible.scheduler.service import Scheduler
 from crucible.skills import SkillLibrary
 from crucible.store import open_store
-from crucible.store.base import Store
+from crucible.store.base import Store, TaskRecord
 from crucible.tools import SessionProofBook, ToolServer, ToolWiring
 from crucible.turns import TurnRegistry
 from crucible.unit import AgentUnit
@@ -1040,11 +1040,24 @@ def build_app(settings: ImpiSettings) -> App:
             # memoryless run too.
             return unit.flow.profile if unit else None
 
+        owns: Callable[[TaskRecord], Awaitable[bool]] | None = None
+        if replica is not None:
+            me = replica.id
+
+            # A task runs where its conversation lives: a free or lapsed
+            # conversation is taken, a live replica's is left to it.
+            async def _owns_conversation(task: TaskRecord) -> bool:
+                owner = await sessions.claim_conversation(task.agent, task.conversation_id, me)
+                return owner.replica == me
+
+            owns = _owns_conversation
+
         scheduler = Scheduler(
             sessions, telemetry=telemetry,
             dispatcher=dispatcher,
             prompts=RuntimePromptRunner(runtime, _profile_of),
             notifier=PresenceNotifier(presence),
+            owns=owns, replica=replica, replicas=sessions if replica is not None else None,
             tick_s=settings.scheduler.tick_s,
             startup_grace_s=settings.scheduler.startup_grace_s,
             run_deadline_s=settings.scheduler.run_deadline_s,
@@ -1285,7 +1298,7 @@ async def run(settings: ImpiSettings) -> None:
         if app.scheduler is not None:
             # Before the gateways: a run still in flight needs somewhere to post
             # its outcome, and wants its row closed rather than reclaimed later.
-            await app.scheduler.stop()
+            await app.scheduler.stop(drain_s=settings.scheduler.drain_s)
         if app.delegation is not None:
             await app.delegation.aclose()
         if app.trace_exporter is not None:

@@ -8,6 +8,8 @@ in the other fires an occurrence twice, and nothing else here would notice.
 """
 
 import asyncio
+import sqlite3
+from pathlib import Path
 
 from crucible.store.base import (
     MODE_TURN,
@@ -25,6 +27,7 @@ from crucible.store.base import (
     TaskRecord,
     TaskRunRecord,
 )
+from crucible.store.sqlite import SqliteSessionStore
 from tests.conftest import StoreBackend
 
 T0 = "2026-08-08T09:00:00+00:00"
@@ -213,32 +216,31 @@ async def test_a_skip_advances_the_schedule_without_taking_a_lease(store: Store)
     assert (run.status, run.coalesced, run.started_at) == (RUN_MISSED, 12, "")
 
 
-async def test_an_engine_that_died_mid_run_leaves_an_interrupted_verdict(
-    store: Store,
-) -> None:
+async def test_a_run_found_lost_is_closed_as_interrupted(store: Store) -> None:
+    """The scheduler reads what is running and decides what is lost; the store
+    closes the run it names — once, counting a failure and releasing the task."""
     await store.create_task(_task())
     await store.claim_due(task_id="tsk_1", seen_due_at=T0, next_run_at=T1, due_at=T1,
-                          run=_run(), owner="sched-dead", lease_until=T2, now=T0)
+                          run=_run(replica="rep-dead"), owner="sched-dead", lease_until=T2, now=T0)
+    assert [(r.run_id, r.replica) for r in await store.running_runs()] == [("run_1", "rep-dead")]
 
-    # A fresh process starts: the run it finds belongs to nobody it knows.
-    orphans = await store.reclaim_orphans(scheduler_id="sched-new", now=T2)
-
-    assert [o.run_id for o in orphans] == ["run_1"]
+    assert await store.interrupt_run("run_1", now=T2, detail="the engine running it stopped") is True
     run = (await store.list_runs("tsk_1"))[0]
-    assert run.status == RUN_INTERRUPTED and run.finished_at == T2
+    assert run.status == RUN_INTERRUPTED and run.finished_at == T2 and run.detail == "the engine running it stopped"
     task = await store.get_task("tsk_1")
-    assert task is not None and task.state == STATE_IDLE and task.claim_owner == ""
+    assert task is not None and (task.state, task.claim_owner, task.consecutive_failures) == (STATE_IDLE, "", 1)
+    assert await store.running_runs() == []
+    assert await store.interrupt_run("run_1", now=T2, detail="again") is False  # closed already
 
 
-async def test_our_own_live_run_is_not_reclaimed(store: Store) -> None:
+async def test_a_run_that_finished_first_is_not_interrupted(store: Store) -> None:
     await store.create_task(_task())
     await store.claim_due(task_id="tsk_1", seen_due_at=T0, next_run_at=T1, due_at=T1,
                           run=_run(), owner="sched-a", lease_until=T2, now=T0)
+    await store.complete_run(run_id="run_1", task_id="tsk_1", status=RUN_OK, finished_at=T1, duration_ms=1)
 
-    # Same scheduler, lease still in the future.
-    assert await store.reclaim_orphans(scheduler_id="sched-a", now=T1) == []
-    run = (await store.list_runs("tsk_1"))[0]
-    assert run.status == RUN_RUNNING
+    assert await store.interrupt_run("run_1", now=T2, detail="lost") is False
+    assert (await store.list_runs("tsk_1"))[0].status == RUN_OK
 
 
 async def test_a_late_completion_cannot_overwrite_an_interrupted_verdict(
@@ -247,7 +249,7 @@ async def test_a_late_completion_cannot_overwrite_an_interrupted_verdict(
     await store.create_task(_task())
     await store.claim_due(task_id="tsk_1", seen_due_at=T0, next_run_at=T1, due_at=T1,
                           run=_run(), owner="sched-dead", lease_until=T2, now=T0)
-    await store.reclaim_orphans(scheduler_id="sched-new", now=T2)
+    await store.interrupt_run("run_1", now=T2, detail="lost")
 
     await store.complete_run(run_id="run_1", task_id="tsk_1", status=RUN_OK,
                              finished_at=T2, duration_ms=1)
@@ -323,8 +325,14 @@ async def test_a_finished_run_waits_to_be_notified_exactly_once(store: Store) ->
                              finished_at=T1, duration_ms=1, failed=True)
 
     assert [r.run_id for r in await store.unnotified_runs()] == ["run_1"]
-    await store.mark_notified("run_1")
+    # The telling is claimed once: a second scheduler on the same tick gets no.
+    assert await store.take_notice("run_1") is True
+    assert await store.take_notice("run_1") is False
     assert await store.unnotified_runs() == []
+    # A claim given back (the saying failed) is there to take again.
+    await store.untake_notice("run_1")
+    assert [r.run_id for r in await store.unnotified_runs()] == ["run_1"]
+    assert await store.take_notice("run_1") is True
 
 
 async def test_history_is_pruned_but_the_recent_runs_survive(store: Store) -> None:
@@ -438,3 +446,22 @@ def test_a_document_written_before_a_field_existed_reads_the_fields_default() ->
     record = from_doc(TaskRecord, doc)
     assert record.watch_key == "" and record.expires_at == ""
     assert record == _task()
+
+
+async def test_a_run_table_from_before_replica_gets_the_column_on_open(tmp_path: Path) -> None:
+    """A SQLite file an earlier version made has no ``replica`` on its runs;
+    opening the store adds it, and a run reads back whole."""
+    path = tmp_path / "old.sqlite"
+    await SqliteSessionStore(path).close()
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE task_runs DROP COLUMN replica")
+    conn.commit()
+    conn.close()
+    store = SqliteSessionStore(path)
+    try:
+        await store.create_task(_task())
+        await store.claim_due(task_id="tsk_1", seen_due_at=T0, next_run_at=T1, due_at=T1,
+                              run=_run(replica="rep-a"), owner="sched-a", lease_until=T2, now=T0)
+        assert (await store.list_runs("tsk_1"))[0].replica == "rep-a"
+    finally:
+        await store.close()

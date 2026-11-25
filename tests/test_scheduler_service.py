@@ -13,7 +13,8 @@ from typing import Any
 import pytest
 
 from crucible.ports.chat.flow import TurnOutcome
-from crucible.ports.engine_turn import DispatchError
+from crucible.ports.engine_turn import ConversationBusy, DispatchError
+from crucible.ports.replica import ConversationOwner, Replica
 from crucible.scheduler.health import ALIVE, NEVER, STALE, liveness
 from crucible.scheduler.service import Scheduler
 from crucible.scheduler.triggers import parse_trigger, to_iso
@@ -25,6 +26,7 @@ from crucible.store.base import (
     NOTIFY_NEVER,
     ON_MISSED_RUN,
     ON_MISSED_SKIP,
+    RUN_BUSY,
     RUN_CANCELLED,
     RUN_DEADLINE,
     RUN_EMPTY,
@@ -935,3 +937,192 @@ def test_every_turn_outcome_is_recorded_as_a_run_status_and_a_stopped_turn_as_ca
     # could; neither a success nor the engine's failure.
     assert _STATUS_BY_OUTCOME[TurnOutcome.NOT_ADMITTED] == RUN_NOT_ADMITTED
     assert RUN_NOT_ADMITTED in _FLOW_REPORTED and RUN_NOT_ADMITTED in _ENDED
+
+
+# -- several replicas on one store ---------------------------------------------
+
+
+class FakeReplicas:
+    """The store's registry of replicas, as the scheduler reads it: who is alive."""
+
+    def __init__(self, alive: set[str]) -> None:
+        self.alive = alive
+
+    async def claim_conversation(self, agent, conversation, replica, *, take=False) -> ConversationOwner:
+        return ConversationOwner(replica=replica)
+
+    async def replica_url(self, replica: str) -> str | None:
+        return f"http://{replica}" if replica in self.alive else None
+
+
+async def test_a_run_is_lost_with_its_replicas_lease_not_with_another_replicas_restart(store) -> None:
+    """Replica A runs the task; B starts and ticks beside it: A's run stands
+    while A's lease holds, and is closed as interrupted once A is gone."""
+    clock = Clock()
+    await store.create_task(_task(clock))
+    replicas = FakeReplicas({"rep-a", "rep-b"})
+    dispatcher = FakeDispatcher()
+    dispatcher.gate = asyncio.Event()
+    a, _ = _scheduler(store, clock, dispatcher=dispatcher, replica=Replica("rep-a"), replicas=replicas)
+    b, kw = _scheduler(store, clock, replica=Replica("rep-b"), replicas=replicas)
+
+    await a.tick()
+    await asyncio.sleep(0)
+    assert (await store.list_runs("tsk_1"))[0].replica == "rep-a"
+    await b.recover()  # B's start: A is alive, its run is nobody's to close
+    await b.tick()
+    assert (await store.list_runs("tsk_1"))[0].status == RUN_RUNNING
+
+    replicas.alive.discard("rep-a")  # A's lease lapsed
+    await b.tick()
+    run = (await store.list_runs("tsk_1"))[0]
+    assert run.status == RUN_INTERRUPTED and "stopped" in run.detail
+    assert "cut short" in kw["notifier"].posts[0][1]
+    dispatcher.gate.set()
+    await _settle()
+    assert (await store.list_runs("tsk_1"))[0].status == RUN_INTERRUPTED  # A's late ok does not undo it
+
+
+async def test_our_own_run_in_flight_is_never_lost(store) -> None:
+    clock = Clock()
+    await store.create_task(_task(clock))
+    dispatcher = FakeDispatcher()
+    dispatcher.gate = asyncio.Event()
+    sched, _ = _scheduler(store, clock, dispatcher=dispatcher, replica=Replica("rep-a"), replicas=FakeReplicas(set()))
+
+    await sched.tick()
+    await asyncio.sleep(0)
+    clock.advance(hours=2)  # whatever the lease says, and whatever the registry says of us
+    await sched.tick()  # the next occurrence is skipped as overlap; the run itself stands
+    assert (await store.list_runs("tsk_1"))[-1].status == RUN_RUNNING
+    dispatcher.gate.set()
+    await _settle()
+    assert (await store.list_runs("tsk_1"))[-1].status == RUN_OK
+
+
+async def test_alone_a_run_whose_task_lease_ran_out_is_lost_after_the_start(store) -> None:
+    """One process, no registry: at start every run but ours is a previous
+    life's; afterwards a run is lost only once its task's lease ran out."""
+    clock = Clock()
+    await store.create_task(_task(clock))
+    await store.claim_due(
+        task_id="tsk_1", seen_due_at=iso(START), next_run_at=iso(START + timedelta(minutes=15)),
+        due_at=iso(START + timedelta(minutes=15)),
+        run=TaskRunRecord(
+            run_id="run_other", task_id="tsk_1", agent="assistant", scheduled_at=iso(START),
+            started_at=iso(START), finished_at="", status=RUN_RUNNING, trigger="schedule",
+            owner="sched-other", duration_ms=0, detail="", reply_chars=0, tool_calls=0, coalesced=1, notified=0,
+        ),
+        owner="sched-other", lease_until=iso(START + timedelta(hours=1)), now=iso(START),
+    )
+    sched, _ = _scheduler(store, clock)
+
+    async def other() -> str:
+        return next(r.status for r in await store.list_runs("tsk_1") if r.run_id == "run_other")
+
+    await sched.tick()  # not a start: the lease holds, the run stands
+    assert await other() == RUN_RUNNING
+    clock.advance(hours=1, seconds=1)
+    await sched.tick()
+    assert await other() == RUN_INTERRUPTED
+
+
+async def test_a_due_task_runs_only_where_the_application_says_it_is_owned(store) -> None:
+    """``owns`` is asked before the claim: a no leaves the task due for another
+    replica's tick, untouched; a rule that fails is a no; and a task nobody
+    owned for the grace runs wherever it is seen."""
+    clock = Clock()
+    await store.create_task(_task(clock))
+    asked: list[str] = []
+
+    async def owns(task) -> bool:
+        asked.append(task.id)
+        return False
+
+    sched, kw = _scheduler(store, clock, owns=owns)
+    await sched.tick()
+    await _settle()
+    assert asked == ["tsk_1"] and await store.list_runs("tsk_1") == [] and kw["dispatcher"].requests == []
+    task = await store.get_task("tsk_1")
+    assert task is not None and task.state == STATE_IDLE and task.next_run_at == iso(START)
+
+    clock.advance(seconds=61)  # past three ticks of twenty: nobody took it
+    await sched.tick()
+    await _settle()
+    assert len(kw["dispatcher"].requests) == 1 and (await store.list_runs("tsk_1"))[0].status == RUN_OK
+
+    async def broken(task) -> bool:
+        raise RuntimeError("the registry is down")
+
+    await store.create_task(_task(clock, id="tsk_2", name="other", next_run_at=iso(clock.now)))
+    other, kw2 = _scheduler(store, clock, owns=broken)
+    await other.tick()
+    await _settle()
+    assert kw2["dispatcher"].requests == [] and await store.list_runs("tsk_2") == []
+
+
+async def test_a_busy_conversation_is_tried_again_inside_the_window_and_missed_past_it(store) -> None:
+    clock = Clock()
+    await store.create_task(_task(clock))
+    dispatcher = FakeDispatcher(error=ConversationBusy("a turn is running there"))
+    sched, kw = _scheduler(store, clock, dispatcher=dispatcher)
+
+    await sched.tick()
+    await _settle()
+    run = (await store.list_runs("tsk_1"))[0]
+    task = await store.get_task("tsk_1")
+    assert task is not None
+    assert run.status == RUN_BUSY and "trying again at" in run.detail
+    assert (task.state, task.consecutive_failures) == (STATE_IDLE, 0)  # not the task's fault
+    assert task.next_run_at == task.due_at == iso(START + timedelta(seconds=20))
+    assert kw["notifier"].posts == []  # nothing to say yet
+
+    dispatcher.error = None
+    clock.advance(seconds=20)
+    await sched.tick()
+    await _settle()
+    runs = await store.list_runs("tsk_1")
+    assert [r.status for r in runs] == [RUN_OK, RUN_BUSY]
+    task = await store.get_task("tsk_1")
+    assert task is not None and task.next_run_at == iso(START + timedelta(minutes=15))
+
+    # A one-off whose fifteen minutes are nearly spent: another busy is a miss.
+    await store.create_task(_task(
+        clock, id="tsk_once", name="once", spec="in 1m", next_run_at=iso(clock.now + timedelta(minutes=1)),
+    ))
+    dispatcher.error = ConversationBusy("still running")
+    clock.advance(minutes=15, seconds=50)  # seen late, inside the window, but no retry fits
+    await sched.tick()
+    await _settle()
+    run = (await store.list_runs("tsk_once"))[0]
+    assert run.status == RUN_MISSED and "stayed busy" in run.detail
+    assert any("did not run" in text for _, text in kw["notifier"].posts)
+
+
+async def test_two_schedulers_tell_a_notice_once(store) -> None:
+    clock = Clock()
+    await store.create_task(_task(clock, notify="always"))
+    a, kwa = _scheduler(store, clock)
+    b, kwb = _scheduler(store, clock)
+    await a.tick()
+    await _settle()
+    await asyncio.gather(b._deliver_notices(), a._deliver_notices(), b._deliver_notices())
+    assert len(kwa["notifier"].posts) + len(kwb["notifier"].posts) == 1
+
+
+async def test_stopping_with_a_drain_lets_a_run_finish(store) -> None:
+    clock = Clock()
+    await store.create_task(_task(clock))
+    dispatcher = FakeDispatcher()
+    dispatcher.gate = asyncio.Event()
+    sched, _ = _scheduler(store, clock, dispatcher=dispatcher)
+
+    await sched.tick()
+    await asyncio.sleep(0)
+    asyncio.get_running_loop().call_later(0.05, dispatcher.gate.set)
+    await sched.stop(drain_s=2.0)
+    await _settle()
+    assert (await store.list_runs("tsk_1"))[0].status == RUN_OK
+    # Stopping: a tick takes nothing more.
+    await store.create_task(_task(clock, id="tsk_2", name="other"))
+    assert await sched.tick() is None and await store.list_runs("tsk_2") == []

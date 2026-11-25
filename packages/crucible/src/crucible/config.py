@@ -221,6 +221,7 @@ class SchedulerSettings(BaseModel):
     startup_grace_s: float
     max_failures: int  # consecutive failures before a task is paused
     max_tasks_per_agent: int
+    drain_s: float  # at shutdown, how long a run in flight may finish before it is cancelled
 
 
 # How long the runtime's tool extension waits for the tool server to answer a
@@ -648,6 +649,7 @@ class Settings(BaseSettings):
     scheduler_startup_grace_s: float = 60.0  # let the gateways log in before catching up
     scheduler_max_failures: int = 5  # then pause the task and say so
     scheduler_max_tasks_per_agent: int = 50
+    scheduler_drain_s: float = 0.0  # 0 = cancel runs in flight at once, as before
     # The slash command that browses tasks, configurable for the same reason
     # SKILLS_COMMAND is: a workspace may already use the word.
     tasks_command: str = "tasks"
@@ -980,6 +982,7 @@ class Settings(BaseSettings):
             startup_grace_s=self.scheduler_startup_grace_s,
             max_failures=self.scheduler_max_failures,
             max_tasks_per_agent=self.scheduler_max_tasks_per_agent,
+            drain_s=self.scheduler_drain_s,
         )
 
     @property

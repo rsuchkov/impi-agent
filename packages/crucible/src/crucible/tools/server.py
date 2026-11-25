@@ -440,6 +440,10 @@ class ToolServer:
             running.add_done_callback(_log_if_orphaned)
             result = await asyncio.shield(running)
         except ToolError as exc:
+            # The reason the model reads goes in the log too: after a person's
+            # yes, a system's refusal (what a tracker did not like) is otherwise
+            # the model's alone to retell.
+            logger.info("tool %s refused after running (agent %s): %s", tool.name, agent, str(exc)[:500])
             call.outcome = "error"
             return web.json_response({"error": str(exc)}, status=400)
         except Exception:

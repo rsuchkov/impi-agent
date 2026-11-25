@@ -1,4 +1,5 @@
 import json
+import logging
 from pathlib import Path
 
 import aiohttp
@@ -1322,8 +1323,10 @@ async def test_create_agent_describes_the_agent_it_would_create(tmp_path) -> Non
 # --- the turn's own data -------------------------------------------------------
 
 
-async def test_a_tool_sees_the_scope_of_the_turn_it_runs_in() -> None:
+async def test_a_tool_sees_the_scope_of_the_turn_it_runs_in(caplog: pytest.LogCaptureFixture) -> None:
     from typing import ClassVar
+
+    caplog.set_level(logging.INFO, logger="crucible.tools.server")
 
     from crucible.ports.turn import TurnScope, TurnSecrets
     from crucible.tools.base import Tool
@@ -1366,6 +1369,8 @@ async def test_a_tool_sees_the_scope_of_the_turn_it_runs_in() -> None:
     assert inside["result"] == {"cookie": "JSESSIONID=abc", "turn": "turn-7"}
     assert after[0] == 400 and "no 'cookie' to act with" in after[1]["error"]
     assert "do not retry" in after[1]["error"]
+    # The refusal the model read is in the log too, for whoever reads it later.
+    assert any("tool acts refused after running (agent assistant): " in r.getMessage() and "no 'cookie'" in r.getMessage() for r in caplog.records)
 
 
 # --- a session id has to be proven ---------------------------------------------

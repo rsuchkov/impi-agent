@@ -250,47 +250,38 @@ class MongoTaskMixin(MongoBase):
             update["$set"]["consecutive_failures"] = 0
         await db[TASKS].update_one({"_id": task_id}, update)
 
-    async def reclaim_orphans(
-        self, *, scheduler_id: str, now: str
-    ) -> list[TaskRunRecord]:
+    async def running_runs(self) -> list[TaskRunRecord]:
         db = await self._ready()
-        running = [
-            from_doc(TaskRunRecord, doc)
-            async for doc in db[RUNS].find({"status": RUN_RUNNING})
-        ]
-        leases = {
-            doc["_id"]: doc.get("lease_until", "")
-            async for doc in db[TASKS].find(
-                {"_id": {"$in": [r.task_id for r in running]}}, {"lease_until": 1}
-            )
-        }
-        orphans = [
-            run for run in running
-            if run.owner != scheduler_id or _lease_expired(leases, run, now)
-        ]
-        for orphan in orphans:
-            await db[RUNS].update_one(
-                {"run_id": orphan.run_id},
-                {"$set": {
-                    "status": RUN_INTERRUPTED, "finished_at": now,
-                    "detail": "the engine stopped while this run was in flight",
-                }},
-            )
-            await db[TASKS].update_one(
-                {"_id": orphan.task_id, "state": STATE_RUNNING},
-                {
-                    "$set": {
-                        "state": STATE_IDLE, "claim_owner": "", "lease_until": "",
-                        "last_status": RUN_INTERRUPTED, "updated_at": now,
-                    },
-                    "$inc": {"consecutive_failures": 1},
-                },
-            )
-        return orphans
+        return [from_doc(TaskRunRecord, doc) async for doc in db[RUNS].find({"status": RUN_RUNNING})]
 
-    async def mark_notified(self, run_id: str) -> None:
+    async def interrupt_run(self, run_id: str, *, now: str, detail: str) -> bool:
         db = await self._ready()
-        await db[RUNS].update_one({"run_id": run_id}, {"$set": {"notified": 1}})
+        closed = await db[RUNS].find_one_and_update(
+            {"run_id": run_id, "status": RUN_RUNNING},
+            {"$set": {"status": RUN_INTERRUPTED, "finished_at": now, "detail": detail}},
+        )
+        if closed is None:
+            return False
+        await db[TASKS].update_one(
+            {"_id": closed["task_id"], "state": STATE_RUNNING},
+            {
+                "$set": {
+                    "state": STATE_IDLE, "claim_owner": "", "lease_until": "",
+                    "last_status": RUN_INTERRUPTED, "updated_at": now,
+                },
+                "$inc": {"consecutive_failures": 1},
+            },
+        )
+        return True
+
+    async def take_notice(self, run_id: str) -> bool:
+        db = await self._ready()
+        taken = await db[RUNS].update_one({"run_id": run_id, "notified": 0}, {"$set": {"notified": 1}})
+        return taken.matched_count == 1
+
+    async def untake_notice(self, run_id: str) -> None:
+        db = await self._ready()
+        await db[RUNS].update_one({"run_id": run_id}, {"$set": {"notified": 0}})
 
     async def prune_runs(self, *, keep_per_task: int, before: str) -> int:
         """Drop finished history older than ``before``, keeping the newest
@@ -328,14 +319,3 @@ class MongoTaskMixin(MongoBase):
         doc = await db[HEARTBEAT].find_one({"_id": HEARTBEAT_ID})
         return from_doc(SchedulerHeartbeat, doc) if doc else None
 
-
-def _lease_expired(
-    leases: dict[str, str], run: TaskRunRecord, now: str
-) -> bool:
-    """Whether the task behind this run has let its lease run out. A live run of
-    OUR scheduler keeps its lease fresh by definition of the deadline being
-    shorter, so this only catches genuinely abandoned work."""
-    if run.task_id not in leases:
-        return True  # the task is gone; its run cannot finish
-    lease = leases[run.task_id]
-    return bool(lease) and lease <= now

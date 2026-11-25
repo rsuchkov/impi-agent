@@ -110,7 +110,8 @@ about those; everything else it reports itself:
 | `interrupted` | the engine stopped mid-run — reported after it comes back |
 | `no_agent` | the agent is not running: no profile, or no token |
 | `no_conversation` | there was nowhere to post the result |
-| `missed` | too late to be worth running, or the task said not to catch up |
+| `missed` | too late to be worth running, or the task said not to catch up — or the conversation stayed busy for the whole window |
+| `busy` | the conversation had a turn running when the task came due; tried again a tick later, inside the task's window, and not counted as a failure |
 | `overlap` | the previous run was still going when this one came due |
 | `cancelled` | shut down, or the task was removed mid-run |
 | `stopped` | a person stopped the run's turn (`/stop`, the panel's Stop button); said in the conversation by the turn itself, and not counted as a failure |
@@ -135,9 +136,19 @@ after a restart, so a restart cannot turn into a burst.
 - **A restart mid-run.** The run row exists before the work starts, so the next
   start finds it, marks it `interrupted` and tells you. The occurrence is not
   re-run: a turn may already have sent an email through a tool, and a silent
-  repeat is worse than an honest report.
+  repeat is worse than an honest report. With `SCHEDULER_DRAIN_S` a stopping
+  engine first lets what is in flight finish for that long, then cancels.
 - **Two engines on one database.** A task is claimed with a compare-and-swap and
-  the store refuses a second row for the same occurrence, so nothing fires twice.
+  the store refuses a second row for the same occurrence, so nothing fires twice;
+  a finished run's notice is claimed the same way, so it is said once.
+- **Several replicas.** A run names the replica running it, and is lost with
+  that replica's lease — not with another replica's restart: another replica
+  starting beside a live one closes nothing of its, and finds the run of a dead
+  one on its next tick. A due task runs where its conversation lives: a replica
+  takes a task whose conversation is free, lapsed or its own, and leaves a live
+  replica's to it (`owns`, the application's rule, in
+  [building-an-app.md](building-an-app.md)); a task nobody owned for three
+  ticks runs wherever it is seen, so no rule can starve it.
 - **`impi update`.** Tasks and their history live in the same volume as the rest
   of the engine's state.
 
@@ -167,4 +178,5 @@ list. `never` means no tick was ever recorded, `stale` that the loop stopped,
 | `SCHEDULER_STARTUP_GRACE_S` | `60` | let the gateways log in before catching anything up |
 | `SCHEDULER_MAX_FAILURES` | `5` | failures in a row before a task is paused |
 | `SCHEDULER_MAX_TASKS_PER_AGENT` | `50` | a limit on how many an agent may create |
+| `SCHEDULER_DRAIN_S` | `0` | at shutdown, how long a run in flight may finish before it is cancelled (keep it under the pod's grace period) |
 | `TASKS_COMMAND` | `tasks` | the slash command `/tasks` binds to |
