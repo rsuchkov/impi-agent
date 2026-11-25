@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.57.0 — 2026-11-25
+
 - **The scheduler on several replicas.** A run names the replica running it
   (`TaskRunRecord.replica`) and is lost with that replica's lease — checked
   every tick through the store's registry — not with another replica's
