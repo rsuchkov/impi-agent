@@ -429,3 +429,36 @@ async def test_a_task_carries_the_applications_note(store) -> None:
     assert view.data == '{"asked_in": "1700.1"}'
     stored = await store.get_task(view.id)
     assert stored is not None and stored.data == view.data and stored.created_by_username == "alice"
+
+
+async def test_finished_tasks_hold_neither_a_name_nor_a_place(store) -> None:
+    """Somebody who asks for "check the pipeline in 10 minutes" every day is
+    not refused tomorrow for today's, and the finished ones fill no limit."""
+    from crucible.store.base import STATE_DONE
+
+    admin, session = await _admin(store, max_per_conversation=2)
+    for name in ("a", "b"):
+        view = await admin.schedule("assistant", session, name=name, prompt="p", schedule="in 1m")
+        record = await store.get_task(view.id)
+        assert record is not None
+        await store.record_skip(
+            task_id=view.id, seen_due_at=record.due_at or "", next_run_at=None, due_at=None,
+            now=record.created_at, done=True,
+            run=_skipped_run(view.id, record.due_at or "", record.created_at),
+        )
+    for name in ("a", "b"):  # the names again: free, and the finished pair fills no place
+        await admin.schedule("assistant", session, name=name, prompt="p", schedule="every 1h")
+    with pytest.raises(TaskError, match="this conversation already has 2 tasks"):  # the two held ones
+        await admin.schedule("assistant", session, name="c", prompt="p", schedule="every 1h")
+    listed = await admin.list_tasks("assistant", conversation_id="dm1")
+    assert len(listed) == 4 and {v.state for v in listed} == {STATE_DONE, STATE_IDLE}  # finished ones stay as history
+
+
+def _skipped_run(task_id: str, scheduled_at: str, finished_at: str):
+    from crucible.store.base import RUN_MISSED, TaskRunRecord
+
+    return TaskRunRecord(
+        run_id=f"run_{task_id}", task_id=task_id, agent="assistant", scheduled_at=scheduled_at,
+        started_at="", finished_at=finished_at, status=RUN_MISSED, trigger="schedule", owner="t",
+        duration_ms=0, detail="", reply_chars=0, tool_calls=0, coalesced=1, notified=0,
+    )

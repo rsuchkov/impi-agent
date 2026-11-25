@@ -70,10 +70,14 @@ CREATE TABLE IF NOT EXISTS tasks (
   miss_count           INTEGER NOT NULL DEFAULT 0,
   consecutive_failures INTEGER NOT NULL DEFAULT 0,
   watch_key            TEXT NOT NULL DEFAULT '',
-  expires_at           TEXT NOT NULL DEFAULT ''
+  expires_at           TEXT NOT NULL DEFAULT '',
+  data                 TEXT NOT NULL DEFAULT '',
+  busy_since           TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks (state, due_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_name_in_conversation ON tasks (agent, conversation_id, name);
+-- A name is held while the task is: a finished one leaves it for the next.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_name_held
+  ON tasks (agent, conversation_id, name) WHERE state != 'done';
 
 -- One row per occurrence, ever. UNIQUE (task_id, scheduled_at) is the hard
 -- idempotence guarantee behind the compare-and-swap claim: even with the CAS
@@ -155,11 +159,13 @@ class TaskStoreMixin(SqliteBase):
         self._conn.executescript(_TASK_SCHEMA)
         # Columns a newer engine added to a table an older one created.
         existing = {row[1] for row in self._conn.execute("PRAGMA table_info(tasks)")}
-        for column in ("watch_key", "expires_at", "data"):
+        for column in ("watch_key", "expires_at", "data", "busy_since"):
             if column not in existing:
                 self._conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
-        # A name was unique per agent once; it is unique per conversation now.
+        # A name was unique per agent once, then per conversation with the
+        # finished tasks counted; it is unique among the held ones now.
         self._conn.execute("DROP INDEX IF EXISTS idx_tasks_name")
+        self._conn.execute("DROP INDEX IF EXISTS idx_tasks_name_in_conversation")
         runs = {row[1] for row in self._conn.execute("PRAGMA table_info(task_runs)")}
         if "replica" not in runs:
             self._conn.execute("ALTER TABLE task_runs ADD COLUMN replica TEXT NOT NULL DEFAULT ''")
@@ -176,7 +182,7 @@ class TaskStoreMixin(SqliteBase):
     def find_task_sync(
         self, agent: str, name: str, *, conversation_id: str | None = None
     ) -> TaskRecord | None:
-        where, args = "agent = ? AND name = ?", [agent, name]
+        where, args = "agent = ? AND name = ? AND state != ?", [agent, name, STATE_DONE]
         if conversation_id is not None:
             where, args = where + " AND conversation_id = ?", [*args, conversation_id]
         with self._lock:
@@ -184,6 +190,20 @@ class TaskStoreMixin(SqliteBase):
                 f"SELECT {_TASK_COLUMNS} FROM tasks WHERE {where} ORDER BY created_at, id", args
             ).fetchone()
         return _task(row) if row else None
+
+    def count_tasks_sync(self, agent: str | None = None, *, conversation_id: str | None = None) -> int:
+        where, args = ["state != ?"], [STATE_DONE]
+        if agent:
+            where.append("agent = ?")
+            args.append(agent)
+        if conversation_id:
+            where.append("conversation_id = ?")
+            args.append(conversation_id)
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT COUNT(*) FROM tasks WHERE {' AND '.join(where)}", args
+            ).fetchone()
+        return int(row[0])
 
     def list_tasks_sync(
         self, agent: str | None = None, *, conversation_id: str | None = None,
@@ -380,6 +400,7 @@ class TaskStoreMixin(SqliteBase):
         self, *, run_id: str, task_id: str, status: str, finished_at: str,
         duration_ms: int, detail: str = "", reply_chars: int = 0,
         tool_calls: int = 0, failed: bool = False, release_state: str = STATE_IDLE,
+        busy_since: str = "",
     ) -> None:
         with self._lock:
             # `status = running` guards against overwriting a verdict already
@@ -398,9 +419,9 @@ class TaskStoreMixin(SqliteBase):
             streak = "consecutive_failures + 1" if failed else "0"
             self._conn.execute(
                 f"UPDATE tasks SET state = ?, claim_owner = '', lease_until = '', "
-                f"last_status = ?, consecutive_failures = {streak}, updated_at = ? "
-                "WHERE id = ?",
-                (release_state, status, finished_at, task_id),
+                f"last_status = ?, consecutive_failures = {streak}, busy_since = ?, "
+                "updated_at = ? WHERE id = ?",
+                (release_state, status, busy_since, finished_at, task_id),
             )
             self._conn.commit()
 
@@ -422,11 +443,14 @@ class TaskStoreMixin(SqliteBase):
                 self._conn.rollback()
                 return False
             row = self._conn.execute("SELECT task_id FROM task_runs WHERE run_id = ?", (run_id,)).fetchone()
+            # A one-off whose only occurrence was taken has nothing further to
+            # run: finished, as it would be had the run ended.
             self._conn.execute(
-                "UPDATE tasks SET state = ?, claim_owner = '', lease_until = '', "
+                "UPDATE tasks SET state = CASE WHEN next_run_at IS NULL THEN ? ELSE ? END, "
+                "claim_owner = '', lease_until = '', "
                 "last_status = ?, consecutive_failures = consecutive_failures + 1, "
                 "updated_at = ? WHERE id = ? AND state = ?",
-                (STATE_IDLE, RUN_INTERRUPTED, now, row[0], STATE_RUNNING),
+                (STATE_DONE, STATE_IDLE, RUN_INTERRUPTED, now, row[0], STATE_RUNNING),
             )
             self._conn.commit()
         return True
@@ -583,12 +607,13 @@ class TaskStoreMixin(SqliteBase):
         self, *, run_id: str, task_id: str, status: str, finished_at: str,
         duration_ms: int, detail: str = "", reply_chars: int = 0,
         tool_calls: int = 0, failed: bool = False, release_state: str = STATE_IDLE,
+        busy_since: str = "",
     ) -> None:
         await asyncio.to_thread(
             self.complete_run_sync, run_id=run_id, task_id=task_id, status=status,
             finished_at=finished_at, duration_ms=duration_ms, detail=detail,
             reply_chars=reply_chars, tool_calls=tool_calls, failed=failed,
-            release_state=release_state,
+            release_state=release_state, busy_since=busy_since,
         )
 
     async def running_runs(self) -> list[TaskRunRecord]:
@@ -596,6 +621,9 @@ class TaskStoreMixin(SqliteBase):
 
     async def interrupt_run(self, run_id: str, *, now: str, detail: str) -> bool:
         return await asyncio.to_thread(self.interrupt_run_sync, run_id, now=now, detail=detail)
+
+    async def count_tasks(self, agent: str | None = None, *, conversation_id: str | None = None) -> int:
+        return await asyncio.to_thread(self.count_tasks_sync, agent, conversation_id=conversation_id)
 
     async def list_runs(self, task_id: str, *, limit: int = 20) -> list[TaskRunRecord]:
         return await asyncio.to_thread(self.list_runs_sync, task_id, limit=limit)

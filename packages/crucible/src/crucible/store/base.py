@@ -356,6 +356,11 @@ class TaskRecord:
     # The application's own note on the task, opaque to the engine — which
     # message was the request, say — handed back whole to its hooks.
     data: str = ""
+    # The occurrence the busy retries stand for: set when a run found the
+    # conversation busy and is tried again, "" once a run ends any other way.
+    # The window a late occurrence may still run in is measured from here,
+    # not from the retry — or every retry would start the window over.
+    busy_since: str = ""
 
 
 @dataclass(frozen=True)
@@ -421,13 +426,19 @@ class TaskStore(Protocol):
         self, agent: str, name: str, *, conversation_id: str | None = None
     ) -> TaskRecord | None:
         """The agent's task of that name — in the conversation when one is
-        named (a name is unique within a conversation), anywhere otherwise."""
+        named (a name is unique within a conversation), anywhere otherwise.
+        A finished task (``done``) holds no name and is not found."""
         ...
 
     async def list_tasks(
         self, agent: str | None = None, *, conversation_id: str | None = None,
         created_by: str | None = None,
     ) -> list[TaskRecord]: ...
+
+    async def count_tasks(self, agent: str | None = None, *, conversation_id: str | None = None) -> int:
+        """How many tasks are held — idle, running or paused, never ``done``:
+        what counts against the limits."""
+        ...
 
     async def delete_tasks(self, agent: str, *, conversation_id: str) -> int:
         """Every task of the agent in that conversation, with their runs; how many went."""
@@ -483,9 +494,11 @@ class TaskStore(Protocol):
         self, *, run_id: str, task_id: str, status: str, finished_at: str,
         duration_ms: int, detail: str = "", reply_chars: int = 0,
         tool_calls: int = 0, failed: bool = False, release_state: str = STATE_IDLE,
+        busy_since: str = "",
     ) -> None:
         """Close the run and release the lease atomically — a run can never end
-        finished-but-still-claimed."""
+        finished-but-still-claimed. ``busy_since`` is written as given: the
+        occurrence a busy retry stands for, "" when the run ended any other way."""
         ...
 
     async def running_runs(self) -> list[TaskRunRecord]:
@@ -496,8 +509,9 @@ class TaskStore(Protocol):
     async def interrupt_run(self, run_id: str, *, now: str, detail: str) -> bool:
         """Close a run the scheduler found lost — its process gone — as
         ``interrupted``, counting a failure against its task and releasing the
-        claim; False when the run was no longer running (its owner finished
-        first, or another scheduler closed it)."""
+        claim — the task is idle again, or ``done`` when it had no further
+        occurrence; False when the run was no longer running (its owner
+        finished first, or another scheduler closed it)."""
         ...
 
     async def list_runs(self, task_id: str, *, limit: int = 20) -> list[TaskRunRecord]: ...

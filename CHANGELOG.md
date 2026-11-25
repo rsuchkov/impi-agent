@@ -6,7 +6,32 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **A finished task holds neither its name nor a place.** A one-off that has
+  run, was missed or was interrupted is `done`, and `done` is left out of what
+  the name check and the limits count: a person who asks for "check the
+  pipeline in 10 minutes" every day is not refused tomorrow for today's, and
+  the agent's fifty are not filled by finished ones. `TaskStore.count_tasks`
+  counts the held tasks (idle, running, paused) for the limits and the
+  heartbeat's `tasks_total`; `find_task` does not find a finished one; the
+  SQLite name index covers the held tasks alone. Finished tasks are forgotten
+  hourly on the tick, not only at start, and `SCHEDULER_TASK_RETENTION_DAYS`
+  (30) says how long they stay listed as history.
+- **A conversation that stays busy makes the occurrence missed.** The window a
+  busy run is retried inside was measured from each retry, so it started over
+  every time and a busy conversation retried forever. `TaskRecord.busy_since`
+  keeps the occurrence the retries stand for, written with the run's end
+  (`complete_run(busy_since=)`), and the window counts from it: past it the
+  occurrence is `missed` with how long the conversation stayed busy, and a
+  one-off is finished.
+- **An interrupted one-off is finished.** `interrupt_run` left a one-off whose
+  only occurrence was taken `idle` with no date: never due, never pruned, its
+  name held. It is `done` now, as it is when the run ends.
+
+  **Breaks:** a `TaskStore` of your own needs `count_tasks(agent=None, *,
+  conversation_id=None)`, `complete_run(..., busy_since="")`, the
+  `TaskRecord.busy_since` column, and `find_task` leaving `done` out; the
+  SQLite index `idx_tasks_name_in_conversation` is replaced by
+  `idx_tasks_name_held` on open.
 
 ## v0.57.0 — 2026-11-25
 

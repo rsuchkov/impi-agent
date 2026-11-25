@@ -1075,6 +1075,7 @@ def build_app(settings: ImpiSettings) -> App:
             run_deadline_s=settings.scheduler.run_deadline_s,
             max_concurrent=settings.scheduler.max_concurrent,
             max_failures=settings.scheduler.max_failures,
+            retention_days=settings.scheduler.task_retention_days,
             version=_engine_version(),
         )
 

@@ -223,6 +223,7 @@ class SchedulerSettings(BaseModel):
     max_tasks_per_agent: int
     max_tasks_per_conversation: int
     drain_s: float  # at shutdown, how long a run in flight may finish before it is cancelled
+    task_retention_days: int  # a finished task and its runs are kept this long
 
 
 # How long the runtime's tool extension waits for the tool server to answer a
@@ -652,6 +653,7 @@ class Settings(BaseSettings):
     scheduler_max_tasks_per_agent: int = 50
     scheduler_max_tasks_per_conversation: int = 20
     scheduler_drain_s: float = 0.0  # 0 = cancel runs in flight at once, as before
+    scheduler_task_retention_days: int = 30  # a finished one-off stays listed this long, then goes with its runs
     # The slash command that browses tasks, configurable for the same reason
     # SKILLS_COMMAND is: a workspace may already use the word.
     tasks_command: str = "tasks"
@@ -986,6 +988,7 @@ class Settings(BaseSettings):
             max_tasks_per_agent=self.scheduler_max_tasks_per_agent,
             max_tasks_per_conversation=self.scheduler_max_tasks_per_conversation,
             drain_s=self.scheduler_drain_s,
+            task_retention_days=self.scheduler_task_retention_days,
         )
 
     @property

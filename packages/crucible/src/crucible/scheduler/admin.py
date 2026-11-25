@@ -222,18 +222,19 @@ class TaskAdmin:
 
     async def _check_room(self, agent: str, name: str, conversation_id: str) -> None:
         """A name is unique within its conversation; a conversation holds so
-        many tasks, an agent so many in all."""
+        many tasks, an agent so many in all. Finished tasks hold neither a
+        name nor a place: the store leaves them out of both."""
         if await self._store.find_task(agent, name, conversation_id=conversation_id) is not None:
             raise TaskError(f"you already have a task called {name!r} in this conversation")
-        here = await self._store.list_tasks(agent, conversation_id=conversation_id)
-        if len(here) >= self._max_per_conversation:
+        here = await self._store.count_tasks(agent, conversation_id=conversation_id)
+        if here >= self._max_per_conversation:
             raise TaskError(
-                f"this conversation already has {len(here)} tasks (the limit is {self._max_per_conversation})"
+                f"this conversation already has {here} tasks (the limit is {self._max_per_conversation})"
             )
-        existing = await self._store.list_tasks(agent)
-        if len(existing) >= self._max_per_agent:
+        existing = await self._store.count_tasks(agent)
+        if existing >= self._max_per_agent:
             raise TaskError(
-                f"you already have {len(existing)} tasks (the limit is {self._max_per_agent})"
+                f"you already have {existing} tasks (the limit is {self._max_per_agent})"
             )
 
     async def list_tasks(

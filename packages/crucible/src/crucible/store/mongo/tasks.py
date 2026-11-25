@@ -46,11 +46,20 @@ class MongoTaskMixin(MongoBase):
         self, agent: str, name: str, *, conversation_id: str | None = None
     ) -> TaskRecord | None:
         db = await self._ready()
-        query: dict = {"agent": agent, "name": name}
+        query: dict = {"agent": agent, "name": name, "state": {"$ne": STATE_DONE}}
         if conversation_id is not None:
             query["conversation_id"] = conversation_id
         doc = await db[TASKS].find_one(query, sort=[("created_at", 1), ("_id", 1)])
         return from_doc(TaskRecord, doc) if doc else None
+
+    async def count_tasks(self, agent: str | None = None, *, conversation_id: str | None = None) -> int:
+        db = await self._ready()
+        query: dict = {"state": {"$ne": STATE_DONE}}
+        if agent:
+            query["agent"] = agent
+        if conversation_id:
+            query["conversation_id"] = conversation_id
+        return await db[TASKS].count_documents(query)
 
     async def list_tasks(
         self, agent: str | None = None, *, conversation_id: str | None = None,
@@ -229,6 +238,7 @@ class MongoTaskMixin(MongoBase):
         self, *, run_id: str, task_id: str, status: str, finished_at: str,
         duration_ms: int, detail: str = "", reply_chars: int = 0,
         tool_calls: int = 0, failed: bool = False, release_state: str = STATE_IDLE,
+        busy_since: str = "",
     ) -> None:
         db = await self._ready()
         # `status = running` guards against overwriting a verdict already
@@ -247,7 +257,7 @@ class MongoTaskMixin(MongoBase):
         streak: dict = {"$inc": {"consecutive_failures": 1}} if failed else {}
         update: dict = {"$set": {
             "state": release_state, "claim_owner": "", "lease_until": "",
-            "last_status": status, "updated_at": finished_at,
+            "last_status": status, "updated_at": finished_at, "busy_since": busy_since,
         }}
         if failed:
             update.update(streak)
@@ -267,15 +277,18 @@ class MongoTaskMixin(MongoBase):
         )
         if closed is None:
             return False
+        # A pipeline, so the state can look at the document: a one-off whose
+        # only occurrence was taken has nothing further to run and is finished.
         await db[TASKS].update_one(
             {"_id": closed["task_id"], "state": STATE_RUNNING},
-            {
+            [{
                 "$set": {
-                    "state": STATE_IDLE, "claim_owner": "", "lease_until": "",
+                    "state": {"$cond": [{"$eq": ["$next_run_at", None]}, STATE_DONE, STATE_IDLE]},
+                    "claim_owner": "", "lease_until": "",
                     "last_status": RUN_INTERRUPTED, "updated_at": now,
+                    "consecutive_failures": {"$add": ["$consecutive_failures", 1]},
                 },
-                "$inc": {"consecutive_failures": 1},
-            },
+            }],
         )
         return True
 

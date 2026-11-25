@@ -1215,3 +1215,75 @@ async def test_a_finished_one_shot_is_done_and_pruned_in_time(store) -> None:
     clock.advance(days=2)
     await sched.recover()
     assert await store.get_task("tsk_ran") is None and await store.get_task("tsk_more") is None
+
+
+async def test_a_busy_window_is_measured_from_the_first_attempt(store) -> None:
+    """A retry is the same occurrence again: the window a one-off may still run
+    in counts from the attempt that first found the conversation busy, so a
+    conversation that stays busy makes it missed — and finished — rather than
+    retried forever, each retry starting the window over."""
+    from crucible.store.base import STATE_DONE
+
+    clock = Clock()
+    await store.create_task(_task(clock, spec="in 1m", next_run_at=iso(clock.now + timedelta(minutes=1))))
+    dispatcher = FakeDispatcher(error=ConversationBusy("a turn is running there"))
+    sched, kw = _scheduler(store, clock, dispatcher=dispatcher)
+    due = clock.now + timedelta(minutes=1)
+
+    clock.advance(minutes=1)
+    await sched.tick()
+    await _settle()
+    task = await store.get_task("tsk_1")
+    assert task is not None and task.busy_since == iso(due) and task.state == STATE_IDLE
+
+    clock.advance(seconds=20)
+    await sched.tick()
+    await _settle()
+    task = await store.get_task("tsk_1")
+    assert task is not None and task.busy_since == iso(due)  # still the same occurrence
+    assert [r.status for r in await store.list_runs("tsk_1")] == [RUN_BUSY, RUN_BUSY]
+
+    # Fifteen minutes from the FIRST attempt: another retry would fall past the window.
+    clock.advance(minutes=14, seconds=30)
+    await sched.tick()
+    await _settle()
+    runs = await store.list_runs("tsk_1")
+    assert runs[0].status == RUN_MISSED and "stayed busy for 14m" in runs[0].detail
+    task = await store.get_task("tsk_1")
+    assert task is not None and (task.state, task.busy_since, task.next_run_at) == (STATE_DONE, "", None)
+    assert any("did not run" in text for _, text in kw["notifier"].posts)
+
+
+async def test_finished_tasks_are_forgotten_on_the_tick_hourly(store) -> None:
+    """Not only at start: a process up for weeks would otherwise keep every
+    finished one-off until its next restart."""
+    from crucible.store.base import STATE_DONE
+
+    clock = Clock()
+    sched, _ = _scheduler(store, clock, retention_days=1)
+    await sched.tick()  # the first tick prunes
+    await store.create_task(_task(
+        clock, id="tsk_old", name="old", state=STATE_DONE, next_run_at=None, due_at=None,
+        updated_at=iso(clock.now - timedelta(days=2)),
+    ))
+    await store.create_task(_task(clock, id="tsk_live", name="live", next_run_at=iso(clock.now + timedelta(hours=3))))
+    clock.advance(minutes=30)
+    await sched.tick()
+    assert await store.get_task("tsk_old") is not None  # not yet the hour
+    clock.advance(minutes=31)
+    await sched.tick()
+    assert await store.get_task("tsk_old") is None and await store.get_task("tsk_live") is not None
+    beat = await store.read_heartbeat()
+    assert beat is not None and beat.tasks_total == 1
+
+
+async def test_the_heartbeat_counts_the_tasks_held_not_the_finished(store) -> None:
+    from crucible.store.base import STATE_DONE
+
+    clock = Clock()
+    await store.create_task(_task(clock, next_run_at=iso(clock.now + timedelta(hours=1))))
+    await store.create_task(_task(clock, id="tsk_done", name="done", state=STATE_DONE, next_run_at=None, due_at=None))
+    sched, _ = _scheduler(store, clock)
+    await sched.tick()
+    beat = await store.read_heartbeat()
+    assert beat is not None and beat.tasks_total == 1

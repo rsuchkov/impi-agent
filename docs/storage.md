@@ -149,7 +149,7 @@ One per subject, named the way the SQLite tables are:
 | `held_cards` | confirmation cards a conversation holds on a gateway outside any turn of that gateway's (raised on another gateway), until their verdict |
 | `processed_posts` | dedup, so a redelivered message is not answered twice; forgotten after `PROCESSED_POSTS_RETENTION_DAYS` |
 | `agents` | the registry, synced from profiles at boot |
-| `tasks` | scheduled work |
+| `tasks` | scheduled work; a finished task stays as history for `SCHEDULER_TASK_RETENTION_DAYS` |
 | `task_runs` | run history, and which replica ran each |
 | `scheduler_heartbeat` | one document; the scheduler's own liveness |
 | `approval_grants` | windows a human left open |

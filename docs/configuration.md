@@ -278,6 +278,7 @@ See [tasks.md](tasks.md) for what a task is and how a missed run is handled.
 | `SCHEDULER_MAX_TASKS_PER_AGENT` | `50` | cap on tasks one agent may create |
 | `SCHEDULER_MAX_TASKS_PER_CONVERSATION` | `20` | cap on tasks one conversation may hold |
 | `SCHEDULER_DRAIN_S` | `0` | at shutdown, how long a run in flight may finish before it is cancelled |
+| `SCHEDULER_TASK_RETENTION_DAYS` | `30` | how long a finished task stays listed before it goes with its runs |
 | `TASKS_COMMAND` | `tasks` | the slash command the task browser binds to |
 
 ## pi runtime

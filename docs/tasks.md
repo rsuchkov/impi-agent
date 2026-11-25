@@ -20,9 +20,11 @@ a name is unique within a conversation, so two people may each have a "check
 the pipeline" in their own direct messages; a conversation holds
 `SCHEDULER_MAX_TASKS_PER_CONVERSATION` tasks, an agent `SCHEDULER_MAX_TASKS_PER_AGENT`
 in all. The task is the person's whose turn asked for it, not whoever last
-wrote in the conversation. A one-off that has run (or was missed) is finished:
-it holds neither its name nor a place in the limits, and its row goes, with its
-run history, thirty days after it finished.
+wrote in the conversation. A one-off that has run (or was missed, or was
+interrupted with the engine) is finished: it holds neither its name nor a place
+in the limits — the same name may be asked for again the next day — and stays
+listed as history until its row goes, with its runs, `SCHEDULER_TASK_RETENTION_DAYS`
+after it finished.
 
 **From a terminal.** `impi task add` needs the conversation named outright — the
 CLI takes part in no turn, so it cannot guess which one you mean — and has no
@@ -122,11 +124,11 @@ about those; everything else it reports itself:
 | `timeout` | the turn ran past its time limit, the model stalled, or the engine was full; the conversation got a notice saying which |
 | `error` | the runtime failed |
 | `deadline` | it outlived `SCHEDULER_RUN_DEADLINE_S`; the turn may still finish |
-| `interrupted` | the engine running it stopped mid-run — reported when it comes back, or by another replica on its next tick |
+| `interrupted` | the engine running it stopped mid-run — reported when it comes back, or by another replica on its next tick; a one-off is finished by it |
 | `no_agent` | the agent is not running: no profile, or no token |
 | `no_conversation` | there was nowhere to post the result |
 | `missed` | too late to be worth running, or the task said not to catch up — or the conversation stayed busy for the whole window |
-| `busy` | the conversation had a turn running when the task came due; tried again a tick later, inside the task's window, and not counted as a failure |
+| `busy` | the conversation had a turn running when the task came due; tried again a tick later while the task's window — counted from the first attempt — lasts, and not counted as a failure |
 | `refused` | the application would not have the turn run (the person who asked is gone, say); the task ended and the person was told why, in the application's words; not a failure |
 | `overlap` | the previous run was still going when this one came due |
 | `cancelled` | shut down, or the task was removed mid-run |
@@ -196,4 +198,5 @@ list. `never` means no tick was ever recorded, `stale` that the loop stopped,
 | `SCHEDULER_MAX_TASKS_PER_AGENT` | `50` | a limit on how many an agent may create |
 | `SCHEDULER_MAX_TASKS_PER_CONVERSATION` | `20` | a limit on how many one conversation may hold |
 | `SCHEDULER_DRAIN_S` | `0` | at shutdown, how long a run in flight may finish before it is cancelled (keep it under the pod's grace period) |
+| `SCHEDULER_TASK_RETENTION_DAYS` | `30` | how long a finished task stays listed before it goes with its runs (checked at start and hourly) |
 | `TASKS_COMMAND` | `tasks` | the slash command `/tasks` binds to |

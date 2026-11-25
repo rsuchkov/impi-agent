@@ -123,6 +123,8 @@ _SUCCEEDED = frozenset({RUN_OK})
 # left to wait for, or a turn a person stopped, does not count towards pausing
 # anything.
 _ENDED = frozenset({RUN_GONE, RUN_STOPPED, RUN_NOT_ADMITTED, RUN_BUSY, RUN_REFUSED})
+# How often a running scheduler forgets finished tasks and old runs.
+PRUNE_EVERY_S = 3600
 # The report a watch's turn carries when the watch gave up: the scheduler's
 # own words, since the application was never able to say what happened.
 SCHEDULER_SOURCE = "scheduler"  # the source of the events the scheduler itself reports: a task's text, a watch given up
@@ -199,6 +201,7 @@ class Scheduler:
         self._max_failures = max_failures
         self._keep_runs = keep_runs
         self._retention_days = retention_days
+        self._pruned_at: datetime | None = None
         self._version = version
         self._now = clock
         # New on every process start: that is what makes a run left behind by a
@@ -251,13 +254,16 @@ class Scheduler:
         catch-up: the ordinary tick decides run-vs-miss, and one code path making
         that call is worth more than a faster first reaction."""
         await self._recover_lost(at_start=True)
-        await self._store.prune_tasks(
-            done_before=self._iso(self._now() - timedelta(days=self._retention_days)),
-        )
-        await self._store.prune_runs(
-            keep_per_task=self._keep_runs,
-            before=self._iso(self._now() - timedelta(days=self._retention_days)),
-        )
+        await self._prune()
+
+    async def _prune(self) -> None:
+        """Forget finished tasks and old runs past the retention. At start and
+        then hourly on the tick: a process that runs for weeks would otherwise
+        keep a month of finished one-offs for every day it is up."""
+        before = self._iso(self._now() - timedelta(days=self._retention_days))
+        await self._store.prune_tasks(done_before=before)
+        await self._store.prune_runs(keep_per_task=self._keep_runs, before=before)
+        self._pruned_at = self._now()
 
     async def tick(self) -> datetime | None:
         """Fire what is due; answer when the soonest occurrence falls after that.
@@ -279,6 +285,8 @@ class Scheduler:
         if self._stopping:
             return None
         await self._recover_lost(at_start=False)
+        if self._pruned_at is None or now - self._pruned_at >= timedelta(seconds=PRUNE_EVERY_S):
+            await self._prune()
         for task in await self._store.due_tasks(self._iso(now + timedelta(seconds=self._tick_s))):
             due = from_iso(task.due_at)
             if due is not None and due > now:
@@ -584,14 +592,19 @@ class Scheduler:
         *, detail: str = "", result: object | None = None, final: bool = False,
     ) -> None:
         retry: datetime | None = None
+        busy_since = ""
         if status == RUN_BUSY:
             # The conversation was taken: not the task's fault. Try again a
             # little later while the occurrence is still worth running; past
-            # its window it was missed, and says why.
-            scheduled = from_iso(run.scheduled_at) or started
+            # its window it was missed, and says why. The window is the
+            # occurrence's, measured from the first attempt that found the
+            # conversation busy — a retry is the same occurrence again, and
+            # measured from itself would start the window over every time.
+            scheduled = from_iso(task.busy_since) or from_iso(run.scheduled_at) or started
             retry = self._now() + timedelta(seconds=self._busy_retry_s)
             if retry - scheduled <= grace_window(_trigger_of(task), now=scheduled):
                 detail = f"the conversation had a turn running; trying again at {self._iso(retry)}"
+                busy_since = self._iso(scheduled)
             else:
                 status, retry = RUN_MISSED, None
                 detail = f"the conversation stayed busy for {_short(self._now() - scheduled)}"
@@ -625,7 +638,7 @@ class Scheduler:
             duration_ms=int((self._now() - started).total_seconds() * 1000),
             reply_chars=len(getattr(result, "text", "") or ""),
             tool_calls=len(getattr(result, "tool_calls", ()) or ()),
-            failed=failed, release_state=release,
+            failed=failed, release_state=release, busy_since=busy_since,
         )
         if paused:
             logger.warning(
@@ -663,7 +676,7 @@ class Scheduler:
 
     async def _write_heartbeat(self) -> None:
         nxt = await self._store.peek_next()
-        tasks = await self._store.list_tasks()
+        held = await self._store.count_tasks()
         await self._store.write_heartbeat(  # type: ignore[attr-defined]
             SchedulerHeartbeat(
                 scheduler_id=self._id, pid=os.getpid(), version=self._version,
@@ -672,7 +685,7 @@ class Scheduler:
                 next_wake_at=nxt.next_run_at if nxt else None,
                 next_task_id=nxt.id if nxt else "",
                 next_task_name=nxt.name if nxt else "",
-                running_count=len(self._inflight), tasks_total=len(tasks),
+                running_count=len(self._inflight), tasks_total=held,
                 last_error=self._last_error, last_error_at=self._last_error_at,
             )
         )

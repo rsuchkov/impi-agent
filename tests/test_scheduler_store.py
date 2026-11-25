@@ -502,3 +502,51 @@ async def test_a_skip_may_end_a_one_shot(store: Store) -> None:
     )
     task = await store.get_task("tsk_1")
     assert wrote and task is not None and task.state == STATE_DONE and task.next_run_at is None
+
+
+# -- finished tasks ---------------------------------------------------------------
+
+
+async def test_a_finished_task_holds_neither_its_name_nor_a_place(store: Store) -> None:
+    """A done one-off stays listed as history until it is pruned, but the next
+    task may take its name and it counts against no limit."""
+    await store.create_task(_task(id="tsk_done", state=STATE_DONE, next_run_at=None, due_at=None))
+    assert await store.find_task("assistant", "digest") is None
+    assert await store.find_task("assistant", "digest", conversation_id="dm1") is None
+    assert await store.count_tasks("assistant") == 0
+    assert await store.count_tasks("assistant", conversation_id="dm1") == 0
+
+    await store.create_task(_task(id="tsk_again"))  # the same name, in the same conversation
+    found = await store.find_task("assistant", "digest", conversation_id="dm1")
+    assert found is not None and found.id == "tsk_again"
+    assert await store.count_tasks() == 1 and await store.count_tasks("assistant", conversation_id="dm1") == 1
+    assert {t.id for t in await store.list_tasks("assistant")} == {"tsk_done", "tsk_again"}  # history stays listed
+
+
+async def test_an_interrupted_one_shot_is_finished(store: Store) -> None:
+    """Its only occurrence was taken: nothing is left to run, so the task is
+    done — as it would be had the run ended — rather than idle with no date."""
+    await store.create_task(_task(trigger_kind="at", trigger_spec="at 09:00", interval_s=0))
+    await store.claim_due(task_id="tsk_1", seen_due_at=T0, next_run_at=None, due_at=None,
+                          run=_run(replica="rep-dead"), owner="sched-dead", lease_until=T2, now=T0)
+
+    assert await store.interrupt_run("run_1", now=T2, detail="lost") is True
+    task = await store.get_task("tsk_1")
+    assert task is not None and (task.state, task.next_run_at, task.last_status) == (STATE_DONE, None, RUN_INTERRUPTED)
+    assert await store.find_task("assistant", "digest") is None
+
+
+async def test_complete_run_keeps_the_occurrence_the_busy_retries_stand_for(store: Store) -> None:
+    await store.create_task(_task())
+    await store.claim_due(task_id="tsk_1", seen_due_at=T0, next_run_at=T1, due_at=T1,
+                          run=_run(), owner="sched-a", lease_until=T2, now=T0)
+    await store.complete_run(run_id="run_1", task_id="tsk_1", status="busy", finished_at=T0,
+                             duration_ms=1, busy_since=T0)
+    task = await store.get_task("tsk_1")
+    assert task is not None and task.busy_since == T0
+
+    await store.claim_due(task_id="tsk_1", seen_due_at=T1, next_run_at=T2, due_at=T2,
+                          run=_run(run_id="run_2", scheduled_at=T1), owner="sched-a", lease_until=T2, now=T1)
+    await store.complete_run(run_id="run_2", task_id="tsk_1", status=RUN_OK, finished_at=T1, duration_ms=1)
+    task = await store.get_task("tsk_1")
+    assert task is not None and task.busy_since == ""
