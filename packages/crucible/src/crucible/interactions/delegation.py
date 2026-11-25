@@ -388,7 +388,7 @@ class EngineDelegationService:
             # their connected accounts when the trust says so.
             handed = {**attributes, **_task_attributes(entry)}
             if trust.connections:
-                handed[ACCOUNTS_HANDED_ATTRIBUTE] = "1"
+                handed[ACCOUNTS_HANDED_ATTRIBUTE] = ",".join(trust.connections)
             # Where the person spoke: the asker's address on the gateway the
             # turn came through, or its kind for a record from before the flag.
             address = gateway_addresses(record).get(record.last_gateway)

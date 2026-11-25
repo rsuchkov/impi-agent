@@ -296,7 +296,7 @@ async def test_a_built_service_acts_for_the_chat_user_of_the_agent_asking(
     # A turn one agent opened for another, as the person: their accounts are
     # the ones under the gateway they came through — and none at all when the
     # trust did not hand them over.
-    handed = TurnScope(turn_id="t", attributes={ACCOUNTS_HANDED_ATTRIBUTE: "1", ON_BEHALF_OF_GATEWAY_ATTRIBUTE: "slack"})
+    handed = TurnScope(turn_id="t", attributes={ACCOUNTS_HANDED_ATTRIBUTE: "gitlab", ON_BEHALF_OF_GATEWAY_ATTRIBUTE: "slack"})
     assert connections.owner_for("helper", "U1", "trusted-delegation", handed) == "slack:U1"
     assert connections.owner_for("helper", "U1", "trusted-delegation", TurnScope(turn_id="t")) is None
     assert connections.owner_for("helper", "U1", "delegation", TurnScope(turn_id="t")) is None
@@ -304,6 +304,27 @@ async def test_a_built_service_acts_for_the_chat_user_of_the_agent_asking(
     access = connections.tool_access()
     granted = access("assistant", "u1", "mattermost", None)
     assert granted is not None and granted.providers == ("gitlab",)
+    # A task's turn gets the providers the trust named, among the agent's own.
+    only_jira = TurnScope(turn_id="t", attributes={ACCOUNTS_HANDED_ATTRIBUTE: "jira", ON_BEHALF_OF_GATEWAY_ATTRIBUTE: "mattermost"})
+    assert access("assistant", "u1", "trusted-delegation", only_jira) is None
+    both = TurnScope(turn_id="t", attributes={ACCOUNTS_HANDED_ATTRIBUTE: "jira,gitlab", ON_BEHALF_OF_GATEWAY_ATTRIBUTE: "mattermost"})
+    with_gitlab = access("assistant", "u1", "trusted-delegation", both)
+    assert with_gitlab is not None and with_gitlab.providers == ("gitlab",)
+    # And a trust naming a provider the deployment lacks, or the specialist may
+    # not use, is refused at start.
+    from crucible.ports.agent.spec import AgentSpec, TrustedAgent
+
+    def trusting(asker: str, to: str, *providers: str) -> AgentSpec:
+        return AgentSpec(
+            name=asker, display_name=asker, role="", description="", profile_dir=tmp_path,
+            trusted_agents=(TrustedAgent(to, connections=providers),),
+        )
+
+    with pytest.raises(ValueError, match="which helper may not use"):
+        connections.check_trusts([trusting("assistant", "helper", "gitlab")])
+    with pytest.raises(ValueError, match="not a configured provider"):
+        connections.check_trusts([trusting("assistant", "helper", "jira")])
+    connections.check_trusts([trusting("helper", "assistant", "gitlab")])
     assert access("helper", "u1", "mattermost", None) is None  # no provider for it
     assert access("idle", "u1", "", None) is None  # nobody it can name
     await connections.callback.start()  # where the settings put it

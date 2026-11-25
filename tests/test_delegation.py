@@ -794,7 +794,7 @@ async def test_a_trusted_agent_is_asked_with_no_card_as_the_person_with_what_the
     turns = TurnRegistry()
     asker_chat = FakeChat()
     clock = _Clock()
-    trust = TrustedAgent("coder", secrets=("jira_token",), connections=True)
+    trust = TrustedAgent("coder", secrets=("jira_token",), connections=("jira", "gitlab"))
     svc, links, _ = _trusting(sink, store, turns, trust=trust, asker_chat=asker_chat, clock=clock)
     record, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD, user_id="u-alice", gateway=GATEWAY_SLACK)
     rsid = record.runtime_session_id
@@ -808,7 +808,7 @@ async def test_a_trusted_agent_is_asked_with_no_card_as_the_person_with_what_the
         assert (message.user_id, message.username, message.is_from_bot) == ("u-alice", "assistant", True)
         assert message.turn is not None
         assert message.turn.secrets.names() == {"jira_token"} and message.turn.secrets.get("jira_token") == "s3cret"
-        assert message.turn.attributes[ACCOUNTS_HANDED_ATTRIBUTE] == "1"  # their accounts go too
+        assert message.turn.attributes[ACCOUNTS_HANDED_ATTRIBUTE] == "jira,gitlab"  # their accounts there go too
         assert message.turn.attributes[ON_BEHALF_OF_DIRECT_ATTRIBUTE] == "0"  # asked from a thread others read
         assert message.turn.attributes["realm"] == "acme" and message.turn.attributes[DELEGATED_BY_ATTRIBUTE] == "assistant"
         assert message.event is None  # the task alone: context is the default

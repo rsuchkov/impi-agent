@@ -64,7 +64,7 @@ runtime:
   network_ports: [8080]   # optional; TCP ports beside RUNTIME_NETWORK_PORTS its process may connect to
   shared_dirs: [crm-code] # optional; directories shared with every agent naming the same (see below)
   trusted_agents:         # optional; agents this one asks with no card, as the person (see "Handing a task on")
-    jira: {secrets: [jira_token], connections: true, context: conversation}
+    jira: {secrets: [jira_token], connections: [jira], context: conversation}
   delegation_session: per_task   # optional; per_task | per_conversation — how this agent keeps the turns on
                                  # tasks handed to it (one session per task, or per asking conversation)
   packages:               # OPTIONAL, and only with agent containers (see below)
@@ -312,7 +312,7 @@ runtime:
   trusted_agents:
     jira:
       secrets: [jira_token]   # turn secrets handed over, by name; default none
-      connections: true       # the person's connected accounts; default false
+      connections: [jira]     # the person's connected accounts at these providers; default none
       context: conversation   # task (default) | conversation: the conversation so far goes too
     notes: {}                 # trusted, handed nothing of the person's
 ```
@@ -329,8 +329,9 @@ ended and returns each one's status, answer and notice — the asker's turn wait
 them the way it waits on a card, its own timeout paused. The trusted agent's
 turn runs through its own door, `trusted-delegation`, **as the person**: with
 the named secrets of the asker's turn (the same values, in memory, never
-stored), the person's connected accounts when `connections` is on (the
-engine's connection rule reads the person's own gateway from the turn), and
+stored), the person's connected accounts at the providers `connections`
+names (the engine's connection rule reads the person's own gateway from the
+turn, and the specialist's tools get those providers alone), and
 the asker's turn attributes. Its **confirmed tools work**: a card it raises is
 posted in the asker's conversation — the same thread or journal the person is
 watching, and every other gateway that conversation is live in, as a card of

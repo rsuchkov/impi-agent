@@ -46,11 +46,21 @@ def parent_turn_of(scope: TurnScope | None) -> str:
     return scope.attributes.get(DELEGATED_FROM_TURN_ATTRIBUTE, "") if scope is not None else ""
 
 
-# Present ("1") on a trusted task's turn when the asker's trust hands the
-# person's connected accounts over: the application's owner rule then reads
-# whose accounts by ``on_behalf_of_gateway`` and the message's ``user_id``.
-# Absent, a task's turn acts for nobody at any provider.
+# Present on a trusted task's turn when the asker's trust hands some of the
+# person's connected accounts over: the providers' names, comma-separated
+# (``handed_accounts`` reads them). The application's owner rule then reads
+# whose accounts by ``on_behalf_of_gateway`` and the message's ``user_id``,
+# and offers the task's tools those providers alone. Absent, a task's turn
+# acts for nobody at any provider.
 ACCOUNTS_HANDED_ATTRIBUTE = "accounts_handed"
+
+
+def handed_accounts(scope: TurnScope | None) -> tuple[str, ...]:
+    """The providers a trusted task's turn may act at as the person, as the
+    asker's trust named them; () when none were handed over."""
+    if scope is None:
+        return ()
+    return tuple(p for p in scope.attributes.get(ACCOUNTS_HANDED_ATTRIBUTE, "").split(",") if p)
 
 # The asked agent's conversation for one task: a key of the engine's own, so
 # nothing of the asker's conversation is in it, and new for every task.

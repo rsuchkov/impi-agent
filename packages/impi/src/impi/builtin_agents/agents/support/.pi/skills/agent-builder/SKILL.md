@@ -60,7 +60,7 @@ runtime:
   # confinement: agent        # optional; conversation (default) | agent | off
   # confinement_write: [/srv/reports]   # optional; paths beyond its own
   # network_ports: [8080]      # optional; TCP ports beside RUNTIME_NETWORK_PORTS it may connect to
-  # trusted_agents: {jira: {secrets: [jira_token], connections: true, context: conversation}}
+  # trusted_agents: {jira: {secrets: [jira_token], connections: [jira], context: conversation}}
   #                            # optional; agents asked with no card, as the person, with what each is handed
   # delegation_session: per_task  # optional; per_conversation = one session per asking conversation for tasks handed to it
                                   # (its memory outlives the asker's; an application starting a conversation over forgets both)

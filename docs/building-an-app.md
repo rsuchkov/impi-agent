@@ -598,7 +598,8 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   turn), and let your connection owner rule read
   `ACCOUNTS_HANDED_ATTRIBUTE` with `ON_BEHALF_OF_GATEWAY_ATTRIBUTE`
   (`crucible.ports.delegation`) from the turn: the person's own gateway when a
-  trusted task hands their accounts over, nobody's on either door otherwise.
+  trusted task hands their accounts over, nobody's on either door otherwise —
+  and narrow the tools to the providers the trust named (`handed_accounts(scope)`).
   **Starting a conversation over.** An agent with `delegation_session:
   per_conversation` keeps its tasks from one asking conversation in a
   conversation of its own, keyed `per_conversation_key(asker,

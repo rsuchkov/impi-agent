@@ -58,6 +58,17 @@ when a release is cut, and `impi update` shows the target version's section.
   `TaskView.data`; `TurnRequest.task_id`; `TaskAdmin(max_per_conversation=)`;
   the run status `refused`; a scheduled turn's `text` is the engine's
   phrase and the prompt is its `event`.
+- **A trusted agent is handed the person's accounts at named providers.**
+  `trusted_agents.<name>.connections` names the providers (`[jira]`) whose
+  connected accounts go with a task, where it was all of them or none — an
+  application that wanted a specialist to have one account had to carry its
+  token in the asker's turn secrets. The task's turn carries the names
+  (`handed_accounts(scope)`), and the tools of the specialist get those
+  providers alone, among the ones it may use at all; impi refuses to start
+  when a trust names a provider that is not configured or that the specialist
+  may not use. **Breaks:** `connections: true` in `agent.yaml` is refused —
+  name the providers; `TrustedAgent.connections` is a tuple of names;
+  `ACCOUNTS_HANDED_ATTRIBUTE` carries the names, comma-separated, not `"1"`.
 
 ## v0.56.0 — 2026-11-21
 

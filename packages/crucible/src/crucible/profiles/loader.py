@@ -438,16 +438,22 @@ def _trusted_agents(runtime: dict, manifest: Path) -> tuple[TrustedAgent, ...]:
         secrets = body.get("secrets") or []
         if not isinstance(secrets, list) or not all(isinstance(s, str) and s.strip() for s in secrets):
             raise ProfileError(f"{manifest}: runtime.trusted_agents.{name}.secrets must be a list of secret names")
-        connections = body.get("connections", False)
-        if not isinstance(connections, bool):
-            raise ProfileError(f"{manifest}: runtime.trusted_agents.{name}.connections must be true or false")
+        connections = body.get("connections") or []
+        if isinstance(connections, bool) or not isinstance(connections, list) or not all(
+            isinstance(c, str) and c.strip() for c in connections
+        ):
+            raise ProfileError(
+                f"{manifest}: runtime.trusted_agents.{name}.connections names the providers handed over, "
+                "e.g. [jira]; true or false is no longer accepted"
+            )
         context = str(body.get("context") or TRUST_CONTEXT_TASK)
         if context not in TRUST_CONTEXTS:
             raise ProfileError(
                 f"{manifest}: runtime.trusted_agents.{name}.context must be one of {', '.join(TRUST_CONTEXTS)}"
             )
         out[name] = TrustedAgent(
-            name=name, secrets=tuple(dict.fromkeys(s.strip() for s in secrets)), connections=connections, context=context,
+            name=name, secrets=tuple(dict.fromkeys(s.strip() for s in secrets)),
+            connections=tuple(dict.fromkeys(c.strip() for c in connections)), context=context,
         )
     return tuple(out.values())
 

@@ -223,7 +223,8 @@ The boundary is a different one: the same person, the same deployment, an
 agent that knows more of one area. Nothing crosses that was not already the
 person's to give — and only what the trust names: the turn secrets listed
 (the same values the asker's turn holds, in memory, never stored, gone with
-the asker's turn), the person's connected accounts when `connections` is on,
+the asker's turn), the person's connected accounts at the providers
+`connections` names — those alone,
 the conversation so far when `context` says so. No card on the hand-off; the
 trusted agent's confirmed tools still ask, and the card goes to the
 asker's conversation — every gateway it is live in, as the asker's own cards

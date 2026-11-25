@@ -503,11 +503,11 @@ def test_trusted_agents_are_named_with_what_each_is_handed(tmp_path: Path) -> No
     from crucible.ports.agent.spec import TrustedAgent
 
     _write_agent(tmp_path, "assistant", _yaml_with_runtime(
-        "  trusted_agents:\n    jira:\n      secrets: [jira_token, jira_token]\n      connections: true\n      context: conversation\n    notes: {}\n"
+        "  trusted_agents:\n    jira:\n      secrets: [jira_token, jira_token]\n      connections: [jira, jira]\n      context: conversation\n    notes: {}\n"
     ))
     spec = FsProfileStore(tmp_path, library=None).get("assistant")
     assert spec.trusted_agents == (
-        TrustedAgent("jira", secrets=("jira_token",), connections=True, context="conversation"),
+        TrustedAgent("jira", secrets=("jira_token",), connections=("jira",), context="conversation"),
         TrustedAgent("notes"),  # everything default: no secrets, no accounts, the task alone
     )
     assert spec.trust_in("jira") is not None and spec.trust_in("coder") is None
@@ -517,7 +517,8 @@ def test_trusted_agents_are_named_with_what_each_is_handed(tmp_path: Path) -> No
     for body, problem in [
         ("  trusted_agents: jira\n", "must be a list of agent names or a mapping"),
         ("  trusted_agents:\n    jira:\n      secrets: token\n", "secrets must be a list"),
-        ("  trusted_agents:\n    jira:\n      connections: yes please\n", "connections must be true or false"),
+        ("  trusted_agents:\n    jira:\n      connections: true\n", "connections names the providers handed over"),
+        ("  trusted_agents:\n    jira:\n      connections: jira\n", "connections names the providers handed over"),
         ("  trusted_agents:\n    jira:\n      context: thread\n", "context must be one of task, conversation"),
         ("  trusted_agents:\n    jira:\n      files: true\n", "unknown keys: files"),
         ("  delegation_session: forever\n", "delegation_session must be one of per_task, per_conversation"),

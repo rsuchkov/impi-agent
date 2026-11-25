@@ -957,6 +957,16 @@ def build_app(settings: ImpiSettings) -> App:
         file_svc = ChatFileService(
             presence, sessions, file_roots, max_bytes=settings.attachment_max_bytes, places=turns,
         )
+    # What a trust hands a specialist of the person's accounts must be a
+    # provider that exists here, and one the specialist may use.
+    trusting = [u.spec for u in units if any(t.connections for t in u.spec.trusted_agents)]
+    if trusting:
+        if connections is None:
+            raise ValueError(
+                f"agent {trusting[0].name}: trusted_agents hands connected accounts over, "
+                "but no connections provider is configured"
+            )
+        connections.check_trusts(trusting)
     # Engine-started turns — a task come due, an answer to a task handed on —
     # go to the agent's sink the way a slash command does; the dispatcher reads
     # the live {agent: AgentSink} map, so it is built before the units fill it.

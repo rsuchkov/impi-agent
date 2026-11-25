@@ -66,13 +66,14 @@ class TrustedAgent:
     """An agent this one hands tasks to without a card, as the person it acts
     for — the same person, the same deployment: a specialist of its own that
     only knows more of one area. ``secrets`` names the turn secrets handed
-    over (none by default), ``connections`` whether the person's connected
-    accounts are, ``context`` whether the conversation so far goes with the
-    task."""
+    over (none by default), ``connections`` the providers whose connected
+    accounts of the person's are (none by default: a specialist for one
+    system gets that system's, not every account the person has), ``context``
+    whether the conversation so far goes with the task."""
 
     name: str
     secrets: tuple[str, ...] = ()
-    connections: bool = False
+    connections: tuple[str, ...] = ()
     context: str = TRUST_CONTEXT_TASK
 
 

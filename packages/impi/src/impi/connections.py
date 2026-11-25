@@ -20,7 +20,7 @@ public callback address are required, and their absence stops the engine with
 the key to set rather than leaving connects that cannot finish.
 """
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from crucible.connections import (
@@ -35,6 +35,7 @@ from crucible.connections.oauth2 import OAuth2Provider
 from crucible.connections.service import connection_access
 from crucible.gateways import GatewayConfig
 from crucible.gateways.dispatch import GatewayDispatcher
+from crucible.ports.agent.spec import AgentSpec
 from crucible.ports.chat.client import ChatClient
 from crucible.ports.chat.gateway import GATEWAY_DELEGATION, GATEWAY_TRUSTED_DELEGATION
 from crucible.ports.connections import (
@@ -45,6 +46,7 @@ from crucible.ports.connections import (
 from crucible.ports.delegation import (
     ACCOUNTS_HANDED_ATTRIBUTE,
     ON_BEHALF_OF_GATEWAY_ATTRIBUTE,
+    handed_accounts,
 )
 from crucible.ports.telemetry import Telemetry
 from crucible.ports.turn import (
@@ -189,10 +191,33 @@ class ConnectedAccounts:
 
         def factory(agent: str, user_id: str, gateway: str, turn: TurnScope | None) -> ConnectionAccess | None:
             allowed = self.providers_for(agent)
+            handed = handed_accounts(turn)
+            if handed:
+                # A task's turn: of the person's accounts, those the asker's
+                # trust named — and of those, the ones this agent may use.
+                allowed = tuple(p for p in allowed if p in handed)
             access = owned(agent, user_id, gateway, turn) if allowed else None
             return NarrowedConnections(access, allowed) if access is not None else None
 
         return factory
+
+    def check_trusts(self, specs: Iterable[AgentSpec]) -> None:
+        """Every provider a trust hands a specialist is one configured here
+        and one the specialist may use — said at start, not as an empty hand
+        in a turn."""
+        for spec in specs:
+            for trust in spec.trusted_agents:
+                for provider in trust.connections:
+                    if provider not in self.providers:
+                        raise ValueError(
+                            f"agent {spec.name}: trusted_agents.{trust.name}.connections names {provider!r}, "
+                            "which is not a configured provider (CONNECTION_*__<NAME>)"
+                        )
+                    if not self.providers[provider].allows(trust.name):
+                        raise ValueError(
+                            f"agent {spec.name}: trusted_agents.{trust.name}.connections names {provider!r}, "
+                            f"which {trust.name} may not use (CONNECTION_AGENTS__{provider.upper()})"
+                        )
 
 
 def build_connections(
