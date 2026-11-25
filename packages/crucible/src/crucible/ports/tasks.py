@@ -39,6 +39,8 @@ class TaskView:
     # A watch's own: what it waits for (the application's key) and until when.
     watch_key: str = ""
     until: str = ""
+    # The application's own note (``TaskRecord.data``), "" when none.
+    data: str = ""
 
 
 class TaskService(Protocol):
@@ -49,11 +51,17 @@ class TaskService(Protocol):
         self, agent: str, runtime_session_id: str, *, name: str, prompt: str,
         schedule: str, mode: str = "turn", timezone: str = "",
         notify: str = "failures", on_missed: str = "run",
-    ) -> TaskView: ...
+        created_by: str = "", created_by_username: str = "",
+    ) -> TaskView:
+        """``created_by`` is the person whose turn asks — the tool passes the
+        turn's user — and falls back to whoever last wrote in the conversation
+        when nobody is named (the CLI)."""
+        ...
 
     async def watch(
         self, agent: str, runtime_session_id: str, *, name: str, watch_key: str,
         every_s: int, until: datetime, prompt: str = "",
+        created_by: str = "", created_by_username: str = "",
     ) -> TaskView:
         """Wait for something outside the conversation — ``watch_key`` is the key
         the application's hook is asked about, every ``every_s`` seconds until
@@ -61,10 +69,25 @@ class TaskService(Protocol):
         wait is over), with ``prompt`` as what the agent is then told to do."""
         ...
 
-    async def list_tasks(self, agent: str) -> list[TaskView]: ...
-
-    async def cancel(self, agent: str, task: str) -> TaskView:
-        """Delete a task by id or name, together with its run history."""
+    async def list_tasks(
+        self, agent: str, *, conversation_id: str | None = None, created_by: str | None = None
+    ) -> list[TaskView]:
+        """The agent's tasks — those of one conversation, of one person, or
+        all of them when neither is named (an operator's view)."""
         ...
 
-    async def set_paused(self, agent: str, task: str, paused: bool) -> TaskView: ...
+    async def cancel(
+        self, agent: str, task: str, *, conversation_id: str | None = None, created_by: str | None = None
+    ) -> TaskView:
+        """Delete a task by id or name, together with its run history. Named
+        a conversation or a person, only a task of theirs is found."""
+        ...
+
+    async def set_paused(
+        self, agent: str, task: str, paused: bool, *,
+        conversation_id: str | None = None, created_by: str | None = None,
+    ) -> TaskView: ...
+
+    async def cancel_all(self, agent: str, *, conversation_id: str) -> int:
+        """Every task of the agent in that conversation — a dialog reset."""
+        ...

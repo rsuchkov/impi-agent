@@ -676,6 +676,7 @@ def build_app(settings: ImpiSettings) -> App:
                 sessions, sessions,
                 default_timezone=settings.scheduler.timezone,
                 max_per_agent=settings.scheduler.max_tasks_per_agent,
+                max_per_conversation=settings.scheduler.max_tasks_per_conversation,
             ),
             heartbeat=sessions,
             command=settings.tasks_command,
@@ -994,6 +995,7 @@ def build_app(settings: ImpiSettings) -> App:
             sessions, sessions,
             default_timezone=settings.scheduler.timezone,
             max_per_agent=settings.scheduler.max_tasks_per_agent,
+            max_per_conversation=settings.scheduler.max_tasks_per_conversation,
         )
     if settings.agent_hosts_enabled and settings.tools.enabled:
         if settings.tool_server_host in ("127.0.0.1", "localhost", "::1"):

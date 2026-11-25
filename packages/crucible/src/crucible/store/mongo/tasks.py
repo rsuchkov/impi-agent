@@ -13,6 +13,7 @@ from pymongo.errors import DuplicateKeyError
 from crucible.store.base import (
     RUN_INTERRUPTED,
     RUN_RUNNING,
+    STATE_DONE,
     STATE_IDLE,
     STATE_PAUSED,
     STATE_RUNNING,
@@ -41,13 +42,19 @@ class MongoTaskMixin(MongoBase):
         doc = await db[TASKS].find_one({"_id": task_id})
         return from_doc(TaskRecord, doc) if doc else None
 
-    async def find_task(self, agent: str, name: str) -> TaskRecord | None:
+    async def find_task(
+        self, agent: str, name: str, *, conversation_id: str | None = None
+    ) -> TaskRecord | None:
         db = await self._ready()
-        doc = await db[TASKS].find_one({"agent": agent, "name": name})
+        query: dict = {"agent": agent, "name": name}
+        if conversation_id is not None:
+            query["conversation_id"] = conversation_id
+        doc = await db[TASKS].find_one(query, sort=[("created_at", 1), ("_id", 1)])
         return from_doc(TaskRecord, doc) if doc else None
 
     async def list_tasks(
-        self, agent: str | None = None, *, conversation_id: str | None = None
+        self, agent: str | None = None, *, conversation_id: str | None = None,
+        created_by: str | None = None,
     ) -> list[TaskRecord]:
         db = await self._ready()
         query: dict = {}
@@ -55,6 +62,8 @@ class MongoTaskMixin(MongoBase):
             query["agent"] = agent
         if conversation_id:
             query["conversation_id"] = conversation_id
+        if created_by:
+            query["created_by"] = created_by
         # _id IS the task id, so it breaks the tie: created_at has second
         # resolution, and two tasks made in one second would otherwise come
         # back in whatever order the sorter felt like.
@@ -194,7 +203,7 @@ class MongoTaskMixin(MongoBase):
 
     async def record_skip(
         self, *, task_id: str, seen_due_at: str, run: TaskRunRecord,
-        next_run_at: str | None, due_at: str | None, now: str,
+        next_run_at: str | None, due_at: str | None, now: str, done: bool = False,
     ) -> bool:
         """An occurrence that will not run. Same ordering as ``claim_due`` and
         for the same reason; no lease, because nothing is going to run, and the
@@ -205,16 +214,12 @@ class MongoTaskMixin(MongoBase):
             await db[RUNS].insert_one(to_doc(run))
         except DuplicateKeyError:
             return False
-        advanced = await db[TASKS].find_one_and_update(
-            {"_id": task_id, "due_at": seen_due_at},
-            {
-                "$set": {
-                    "next_run_at": next_run_at, "due_at": due_at,
-                    "last_status": run.status, "updated_at": now,
-                },
-                "$inc": {"miss_count": 1},
-            },
-        )
+        settled: dict = {"next_run_at": next_run_at, "due_at": due_at, "last_status": run.status, "updated_at": now}
+        match: dict = {"_id": task_id, "due_at": seen_due_at}
+        if done:
+            settled["state"] = STATE_DONE
+            match["state"] = {"$ne": STATE_RUNNING}
+        advanced = await db[TASKS].find_one_and_update(match, {"$set": settled, "$inc": {"miss_count": 1}})
         if advanced is None:
             await db[RUNS].delete_one({"run_id": run.run_id})
             return False
@@ -282,6 +287,23 @@ class MongoTaskMixin(MongoBase):
     async def untake_notice(self, run_id: str) -> None:
         db = await self._ready()
         await db[RUNS].update_one({"run_id": run_id}, {"$set": {"notified": 0}})
+
+    async def delete_tasks(self, agent: str, *, conversation_id: str) -> int:
+        db = await self._ready()
+        found = db[TASKS].find({"agent": agent, "conversation_id": conversation_id}, {"_id": 1})
+        return await self._delete_tasks([doc["_id"] async for doc in found])
+
+    async def prune_tasks(self, *, done_before: str) -> int:
+        db = await self._ready()
+        found = db[TASKS].find({"state": STATE_DONE, "updated_at": {"$lt": done_before}}, {"_id": 1})
+        return await self._delete_tasks([doc["_id"] async for doc in found])
+
+    async def _delete_tasks(self, ids: list[str]) -> int:
+        if ids:
+            db = await self._ready()
+            await db[RUNS].delete_many({"task_id": {"$in": ids}})
+            await db[TASKS].delete_many({"_id": {"$in": ids}})
+        return len(ids)
 
     async def prune_runs(self, *, keep_per_task: int, before: str) -> int:
         """Drop finished history older than ``before``, keeping the newest

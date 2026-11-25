@@ -26,6 +26,38 @@ when a release is cut, and `impi update` shows the target version's section.
   and `mark_notified` are gone — `running_runs`, `interrupt_run`,
   `take_notice`, `untake_notice` in their place; `TaskRunRecord.replica`
   (a column added on open); the run status `busy`.
+- **Tasks belong to a conversation and a person.** One agent serves many
+  people, and its tasks were one list: a name was unique per agent, the
+  list and the verbs reached everyone's, the limit was shared, and a
+  finished one-off stayed `idle` — holding its name and a place in the
+  limit for ever. A name is now unique within a conversation; `TaskService`
+  and `TaskAdmin` take `conversation_id=` and `created_by=` on `list_tasks`,
+  `cancel` and `set_paused` (a name is looked up within the filter, an id
+  checked against it) and the agent-wide view stays for an operator;
+  `cancel_all(agent, conversation_id=)` resets a conversation's, and
+  `impi sessions delete` calls it; `SCHEDULER_MAX_TASKS_PER_CONVERSATION`
+  (20) beside the per-agent limit. The tools act in their own conversation
+  (`ToolContext.conversation_id`) and record the turn's person as the task's
+  creator (`created_by=` on `schedule`/`watch`), not whoever last wrote. A
+  one-off that ran or was missed is `done`, and finished tasks are pruned
+  after the retention period. **The person behind a scheduled turn.**
+  `Scheduler(turn_hook=)` asks the application right before a `turn` task
+  runs (`TurnHook.before_turn(task) -> TurnScope | Refused`): the scope the
+  turn runs under, or a refusal that ends the task (`refused`, not a failure)
+  and tells the person why. `TurnRequest.task_id` names the task, and
+  `TaskRecord.data` carries the application's own note, given at
+  `schedule_in`/`watch_in`. The task's text reaches the model as an event
+  headed "scheduled task «name» set by whom at when", not as the person's
+  words; `IncomingMessage.engine_started` says so. **Breaks:** the task
+  tools and `TaskService` signatures (`list_tasks`, `cancel`, `set_paused`
+  kwargs; `created_by`/`created_by_username` on `schedule`/`watch`;
+  `cancel_all`); `TaskStore.find_task(conversation_id=)`,
+  `list_tasks(created_by=)`, `delete_tasks`, `prune_tasks`,
+  `record_skip(done=)`; the SQLite unique index on a task's name is per
+  conversation now (rebuilt on open); `TaskRecord.data` and
+  `TaskView.data`; `TurnRequest.task_id`; `TaskAdmin(max_per_conversation=)`;
+  the run status `refused`; a scheduled turn's `text` is the engine's
+  phrase and the prompt is its `event`.
 
 ## v0.56.0 — 2026-11-21
 

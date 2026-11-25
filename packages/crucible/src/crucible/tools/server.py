@@ -369,6 +369,7 @@ class ToolServer:
             task_svc=self._task_svc,
             delegation_svc=self._delegation_svc,
             channel_id=conversation.channel_id if conversation else "",
+            conversation_id=conversation.conversation_id if conversation else "",
             user_id=conversation.user_id if conversation else "",
             files_dir=conversation.files_dir if conversation else None,
             received_files=(

@@ -63,6 +63,7 @@ class TaskAdmin:
         *,
         default_timezone: str = "UTC",
         max_per_agent: int = 50,
+        max_per_conversation: int = 20,
         jitter_cap_s: int = JITTER_CAP_S,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
@@ -70,6 +71,7 @@ class TaskAdmin:
         self._sessions = sessions
         self._default_timezone = default_timezone
         self._max_per_agent = max_per_agent
+        self._max_per_conversation = max_per_conversation
         self._jitter_cap_s = jitter_cap_s
         self._now = clock
 
@@ -77,8 +79,10 @@ class TaskAdmin:
         self, agent: str, runtime_session_id: str, *, name: str, prompt: str,
         schedule: str, mode: str = MODE_TURN, timezone: str = "",
         notify: str = "failures", on_missed: str = ON_MISSED_RUN,
+        created_by: str = "", created_by_username: str = "",
     ) -> TaskView:
-        """From inside a turn: the conversation is the one the turn runs in."""
+        """From inside a turn: the conversation is the one the turn runs in,
+        the person the turn's — or, unnamed, whoever last wrote there."""
         record = await self._sessions.get_by_runtime_session(runtime_session_id)
         if record is None:
             raise TaskError("this conversation could not be resolved — nothing was scheduled")
@@ -86,14 +90,14 @@ class TaskAdmin:
             agent, channel_id=record.channel_id, conversation_id=record.conversation_id,
             kind=record.kind, name=name, prompt=prompt, schedule=schedule, mode=mode,
             timezone=timezone, notify=notify, on_missed=on_missed,
-            created_by=record.last_user_id,
+            created_by=created_by or record.last_user_id, created_by_username=created_by_username,
         )
 
     async def schedule_in(
         self, agent: str, *, channel_id: str, conversation_id: str, kind: str,
         name: str, prompt: str, schedule: str, mode: str = MODE_TURN,
         timezone: str = "", notify: str = "failures", on_missed: str = ON_MISSED_RUN,
-        created_by: str = "",
+        created_by: str = "", created_by_username: str = "", data: str = "",
     ) -> TaskView:
         """With the conversation named outright — how the CLI schedules, since
         it runs in its own process with no turn to belong to."""
@@ -109,13 +113,7 @@ class TaskAdmin:
             raise TaskError(f"notify must be one of {', '.join(NOTIFY_MODES)}")
         if on_missed not in (ON_MISSED_RUN, ON_MISSED_SKIP):
             raise TaskError(f"on_missed must be {ON_MISSED_RUN} or {ON_MISSED_SKIP}")
-        if await self._store.find_task(agent, name) is not None:
-            raise TaskError(f"you already have a task called {name!r}")
-        existing = await self._store.list_tasks(agent)
-        if len(existing) >= self._max_per_agent:
-            raise TaskError(
-                f"you already have {len(existing)} tasks (the limit is {self._max_per_agent})"
-            )
+        await self._room_for(agent, name, conversation_id)
 
         now = self._now()
         zone = timezone or self._default_timezone
@@ -147,9 +145,9 @@ class TaskAdmin:
             jitter_s=jitter,
             state=STATE_IDLE, claim_owner="", claim_at="", lease_until="",
             on_missed=on_missed, notify=notify, deadline_s=0,
-            created_by=created_by, created_by_username="",
+            created_by=created_by, created_by_username=created_by_username,
             created_at=stamp, updated_at=stamp, last_run_at="", last_status="",
-            run_count=0, miss_count=0, consecutive_failures=0,
+            run_count=0, miss_count=0, consecutive_failures=0, data=data,
         )
         await self._store.create_task(task)
         logger.info(
@@ -161,6 +159,7 @@ class TaskAdmin:
     async def watch(
         self, agent: str, runtime_session_id: str, *, name: str, watch_key: str,
         every_s: int, until: datetime, prompt: str = "",
+        created_by: str = "", created_by_username: str = "",
     ) -> TaskView:
         record = await self._sessions.get_by_runtime_session(runtime_session_id)
         if record is None:
@@ -168,13 +167,13 @@ class TaskAdmin:
         return await self.watch_in(
             agent, channel_id=record.channel_id, conversation_id=record.conversation_id,
             kind=record.kind, name=name, watch_key=watch_key, every_s=every_s, until=until,
-            prompt=prompt, created_by=record.last_user_id,
+            prompt=prompt, created_by=created_by or record.last_user_id, created_by_username=created_by_username,
         )
 
     async def watch_in(
         self, agent: str, *, channel_id: str, conversation_id: str, kind: str,
         name: str, watch_key: str, every_s: int, until: datetime, prompt: str = "",
-        created_by: str = "",
+        created_by: str = "", created_by_username: str = "", data: str = "",
     ) -> TaskView:
         """A watch task: the scheduler asks the application's hook about
         ``watch_key`` every ``every_s`` seconds until ``until``, and the agent gets
@@ -193,13 +192,7 @@ class TaskAdmin:
         prompt = prompt.strip() or WATCH_PROMPT
         if len(prompt) > _MAX_PROMPT:
             raise TaskError(f"the prompt is too long ({len(prompt)} > {_MAX_PROMPT})")
-        if await self._store.find_task(agent, name) is not None:
-            raise TaskError(f"you already have a task called {name!r}")
-        existing = await self._store.list_tasks(agent)
-        if len(existing) >= self._max_per_agent:
-            raise TaskError(
-                f"you already have {len(existing)} tasks (the limit is {self._max_per_agent})"
-            )
+        await self._room_for(agent, name, conversation_id)
         trigger = Trigger(
             kind=TRIGGER_EVERY, spec=f"every {every_s}s", anchor_at=now,
             interval_s=every_s, timezone=self._default_timezone,
@@ -215,10 +208,10 @@ class TaskAdmin:
             anchor_at=stamp, next_run_at=to_iso(first), due_at=to_iso(first), jitter_s=0,
             state=STATE_IDLE, claim_owner="", claim_at="", lease_until="",
             on_missed=ON_MISSED_RUN, notify=NOTIFY_FAILURES, deadline_s=0,
-            created_by=created_by, created_by_username="",
+            created_by=created_by, created_by_username=created_by_username,
             created_at=stamp, updated_at=stamp, last_run_at="", last_status="",
             run_count=0, miss_count=0, consecutive_failures=0,
-            watch_key=watch_key, expires_at=to_iso(until) or "",
+            watch_key=watch_key, expires_at=to_iso(until) or "", data=data,
         )
         await self._store.create_task(task)
         logger.info(
@@ -227,17 +220,47 @@ class TaskAdmin:
         )
         return _view(task)
 
-    async def list_tasks(self, agent: str) -> list[TaskView]:
-        return [_view(task) for task in await self._store.list_tasks(agent)]
+    async def _room_for(self, agent: str, name: str, conversation_id: str) -> None:
+        """A name is unique within its conversation; a conversation holds so
+        many tasks, an agent so many in all."""
+        if await self._store.find_task(agent, name, conversation_id=conversation_id) is not None:
+            raise TaskError(f"you already have a task called {name!r} in this conversation")
+        here = await self._store.list_tasks(agent, conversation_id=conversation_id)
+        if len(here) >= self._max_per_conversation:
+            raise TaskError(
+                f"this conversation already has {len(here)} tasks (the limit is {self._max_per_conversation})"
+            )
+        existing = await self._store.list_tasks(agent)
+        if len(existing) >= self._max_per_agent:
+            raise TaskError(
+                f"you already have {len(existing)} tasks (the limit is {self._max_per_agent})"
+            )
 
-    async def cancel(self, agent: str, task: str) -> TaskView:
-        found = await self._find(agent, task)
+    async def list_tasks(
+        self, agent: str, *, conversation_id: str | None = None, created_by: str | None = None
+    ) -> list[TaskView]:
+        found = await self._store.list_tasks(agent, conversation_id=conversation_id, created_by=created_by)
+        return [_view(task) for task in found]
+
+    async def cancel(
+        self, agent: str, task: str, *, conversation_id: str | None = None, created_by: str | None = None
+    ) -> TaskView:
+        found = await self._find(agent, task, conversation_id=conversation_id, created_by=created_by)
         await self._store.delete_task(found.id)
         logger.info("task %s cancelled", found.id)
         return _view(found)
 
-    async def set_paused(self, agent: str, task: str, paused: bool) -> TaskView:
-        found = await self._find(agent, task)
+    async def cancel_all(self, agent: str, *, conversation_id: str) -> int:
+        gone = await self._store.delete_tasks(agent, conversation_id=conversation_id)
+        if gone:
+            logger.info("%d task(s) of %s in %s cancelled", gone, agent, conversation_id)
+        return gone
+
+    async def set_paused(
+        self, agent: str, task: str, paused: bool, *,
+        conversation_id: str | None = None, created_by: str | None = None,
+    ) -> TaskView:
+        found = await self._find(agent, task, conversation_id=conversation_id, created_by=created_by)
         now = self._now()
         upcoming = None if paused else first_run(_trigger_of(found), now=now)
         ok = await self._store.set_paused(
@@ -250,11 +273,21 @@ class TaskAdmin:
         refreshed = await self._store.get_task(found.id)
         return _view(refreshed or found)
 
-    async def _find(self, agent: str, task: str) -> TaskRecord:
+    async def _find(
+        self, agent: str, task: str, *, conversation_id: str | None = None, created_by: str | None = None,
+    ) -> TaskRecord:
         """By id or by name, and only among this agent's own — one agent must
-        never be able to touch another's schedule."""
-        found = await self._store.get_task(task) or await self._store.find_task(agent, task)
+        never be able to touch another's schedule — and, named a conversation
+        or a person, only among theirs: a name is looked up there, an id is
+        checked against them."""
+        found = await self._store.get_task(task) or await self._store.find_task(
+            agent, task, conversation_id=conversation_id
+        )
         if found is None or found.agent != agent:
+            raise TaskError(f"no task {task!r}")
+        if conversation_id is not None and found.conversation_id != conversation_id:
+            raise TaskError(f"no task {task!r}")
+        if created_by is not None and found.created_by != created_by:
             raise TaskError(f"no task {task!r}")
         return found
 
@@ -298,6 +331,7 @@ def _view(task: TaskRecord, *, upcoming: list[datetime] | None = None) -> TaskVi
         last_status=task.last_status, notify=task.notify,
         upcoming=tuple(local_time(m, task.timezone) for m in (upcoming or ())),
         watch_key=task.watch_key, until=local_time(from_iso(task.expires_at or None), task.timezone),
+        data=task.data,
     )
 
 

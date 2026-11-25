@@ -14,6 +14,7 @@ from typing import Protocol
 from crucible.ports.agent.runtime import AgentResult
 from crucible.ports.chat.types import EventReport
 from crucible.ports.turn import TurnScope
+from crucible.store.base import TaskRecord
 
 
 class PromptRunner(Protocol):
@@ -65,6 +66,26 @@ class WatchGone:
 
 
 Watched = WatchPending | WatchDone | WatchGone
+
+
+@dataclass(frozen=True)
+class Refused:
+    """The application will not have this task's turn run — the person who
+    asked left the group, say. The task ends with a row saying so, and the
+    person is told in these words."""
+
+    text: str
+
+
+class TurnHook(Protocol):
+    """The application's word before a scheduled turn runs: the scope the turn
+    runs under — the person proven again, their attributes and secrets as the
+    application holds them now — or ``Refused``. Asked right before the run,
+    never earlier, so nothing of the person's is kept with the task. Not asked
+    for a watch (``Watched`` carries its scope) nor a ``prompt`` task (no
+    turn). One that raises fails the run, as a dispatcher's error would."""
+
+    async def before_turn(self, task: TaskRecord) -> TurnScope | Refused: ...
 
 
 class WatchHook(Protocol):

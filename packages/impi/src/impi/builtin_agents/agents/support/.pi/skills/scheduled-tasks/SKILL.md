@@ -11,8 +11,10 @@ records a row for **every** one — including the ones that did not run, with th
 reason. Reference: `$IMPI_ROOT/docs/tasks.md`.
 
 Your own `schedule_task` / `list_tasks` / `cancel_task` / `pause_task` tools act
-on **your** tasks only. Another agent's schedule is reached with the `impi task`
-CLI through `bash` — that is the tool for almost everything in this skill.
+on **this conversation's** tasks only (a name is unique within a conversation;
+the task is the person's whose turn asked). Another conversation's or another
+agent's schedule is reached with the `impi task` CLI through `bash` — that is
+the tool for almost everything in this skill.
 
 When somebody wants to SEE the tasks rather than have them described, use
 `open_screen` with `tasks`: the engine posts its own browser and answers every
@@ -108,6 +110,8 @@ Run statuses and what each one means:
 | `duplicate` | the turn was deduped |
 | `not_admitted` | the application did not let the run's turn happen (a run comes in under the task creator's id with no session of theirs, and the application's rule may want a person signed in); nothing ran; not a failure, does not pause the task |
 | `gone` | a watch ended: the application said there was nothing left to wait for (or no hook was wired to ask) |
+| `busy` | the conversation had a turn running at the due time; tried again a tick later inside the window, not a failure; `missed` if it stayed busy |
+| `refused` | the application's hook would not have the turn run (the person who asked is gone, say); the task ended, the person was told why; not a failure |
 
 **Missed runs.** If the engine was down at the due time, the task catches up
 **once** — never once per missed interval — and only inside its grace window:

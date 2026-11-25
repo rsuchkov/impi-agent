@@ -49,10 +49,10 @@ async def _admin(store, **over) -> tuple[TaskAdmin, str]:
     return TaskAdmin(store, store, **kwargs), record.runtime_session_id  # type: ignore[arg-type]
 
 
-def _ctx(admin: TaskAdmin, session_id: str) -> ToolContext:
+def _ctx(admin: TaskAdmin, session_id: str, *, conversation_id: str = "dm1", user_id: str = "u1") -> ToolContext:
     return ToolContext(
         agent_name="assistant", directory=FakeDirectory(),  # type: ignore[arg-type]
-        runtime_session_id=session_id, task_svc=admin,
+        runtime_session_id=session_id, task_svc=admin, conversation_id=conversation_id, user_id=user_id,
     )
 
 
@@ -357,3 +357,75 @@ async def test_a_person_cannot_schedule_a_watch_by_hand(store) -> None:
     with pytest.raises(TaskError, match="mode must be one of turn, prompt"):
         await admin.schedule("assistant", session_id, name="w", prompt="p", schedule="every 15m",
                              mode="watch")
+
+
+# -- whose tasks ---------------------------------------------------------------
+
+
+async def test_tasks_belong_to_their_conversation_and_their_person(store) -> None:
+    """One agent serves many people: a name is unique within a conversation,
+    the list and the verbs reach one conversation's or one person's tasks when
+    asked to, and the whole agent's when not (the operator's view)."""
+    admin, alice = await _admin(store)
+    bob_record, _ = await store.get_or_create("assistant", "ch2", "dm2", KIND_DM, user_id="u2")
+    bob = bob_record.runtime_session_id
+    mine = await admin.schedule("assistant", alice, name="check the pipeline", prompt="p", schedule="every 1h", created_by="u1")
+    theirs = await admin.schedule("assistant", bob, name="check the pipeline", prompt="p", schedule="every 1h", created_by="u2")
+    with pytest.raises(TaskError, match="in this conversation"):
+        await admin.schedule("assistant", alice, name="check the pipeline", prompt="p", schedule="every 1h")
+
+    assert [v.id for v in await admin.list_tasks("assistant", conversation_id="dm1")] == [mine.id]
+    assert [v.id for v in await admin.list_tasks("assistant", created_by="u2")] == [theirs.id]
+    assert {v.id for v in await admin.list_tasks("assistant")} == {mine.id, theirs.id}
+    # By name, the conversation's own; by id, checked against the conversation.
+    for act in (
+        admin.cancel("assistant", theirs.id, conversation_id="dm1"),
+        admin.set_paused("assistant", "check the pipeline", True, created_by="u3"),
+    ):
+        with pytest.raises(TaskError, match="no task"):
+            await act
+    paused = await admin.set_paused("assistant", "check the pipeline", True, conversation_id="dm2")
+    assert paused.id == theirs.id
+    # A reset of the dialog takes the conversation's tasks with it.
+    assert await admin.cancel_all("assistant", conversation_id="dm2") == 1
+    assert [v.id for v in await admin.list_tasks("assistant")] == [mine.id]
+
+
+async def test_a_conversation_holds_so_many_tasks(store) -> None:
+    admin, session = await _admin(store, max_per_conversation=2)
+    for name in ("a", "b"):
+        await admin.schedule("assistant", session, name=name, prompt="p", schedule="every 1h")
+    with pytest.raises(TaskError, match="this conversation already has 2 tasks"):
+        await admin.schedule("assistant", session, name="c", prompt="p", schedule="every 1h")
+
+
+async def test_the_tools_act_in_their_own_conversation_as_the_turns_person(store) -> None:
+    """The person a task is for is the turn's, not whoever last wrote in the
+    conversation; the tools list and touch this conversation's tasks only."""
+    admin, session = await _admin(store)
+    await store.get_or_create("assistant", "ch1", "dm1", KIND_DM, user_id="u9")  # somebody else wrote since
+    created = await ScheduleTask().execute(
+        _ctx(admin, session, user_id="u1"), {"name": "mine", "prompt": "p", "schedule": "every 1h"},
+    )
+    stored = await store.get_task(created["id"])
+    assert stored is not None and stored.created_by == "u1"
+    other, _ = await store.get_or_create("assistant", "ch2", "dm2", KIND_DM, user_id="u2")
+    await admin.schedule("assistant", other.runtime_session_id, name="theirs", prompt="p", schedule="every 1h")
+
+    listed = await ListTasks().execute(_ctx(admin, session), {})
+    assert [t["name"] for t in listed["tasks"]] == ["mine"]
+    with pytest.raises(ToolError, match="no task"):
+        await CancelTask().execute(_ctx(admin, session), {"task": "theirs"})
+    with pytest.raises(ToolError, match="not from a conversation"):
+        await ListTasks().execute(_ctx(admin, session, conversation_id=""), {})
+
+
+async def test_a_task_carries_the_applications_note(store) -> None:
+    admin, _ = await _admin(store)
+    view = await admin.schedule_in(
+        "assistant", channel_id="ch1", conversation_id="dm1", kind=KIND_DM, name="n", prompt="p",
+        schedule="every 1h", created_by="u1", created_by_username="alice", data='{"asked_in": "1700.1"}',
+    )
+    assert view.data == '{"asked_in": "1700.1"}'
+    stored = await store.get_task(view.id)
+    assert stored is not None and stored.data == view.data and stored.created_by_username == "alice"

@@ -78,7 +78,11 @@ async def cmd_delete(settings: Settings, store: Store, args: argparse.Namespace)
     removed = _forget_memory(settings, record)
     attachments = _attachments(settings)
     files = await attachments.forget(record.agent, record.conversation_id) if attachments is not None else 0
-    print(f"deleted {record.agent}/{record.conversation_id} (pi files removed: {removed}, attachments: {files})")
+    tasks = await store.delete_tasks(record.agent, conversation_id=record.conversation_id)
+    print(
+        f"deleted {record.agent}/{record.conversation_id} "
+        f"(pi files removed: {removed}, attachments: {files}, scheduled tasks: {tasks})"
+    )
     # The conversations other agents keep for this one's tasks go with it too.
     key = per_conversation_key(record.agent, record.conversation_id)
     for asked in [r for r in await store.list() if r.conversation_id == key]:

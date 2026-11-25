@@ -188,7 +188,12 @@ async def test_a_due_task_runs_and_the_schedule_moves_on(store) -> None:
     await _settle()
 
     request = kw["dispatcher"].requests[0]
-    assert (request.agent, request.text) == ("assistant", "summarize my inbox")
+    # The task's text is quoted as data — whose task, set when — not put as the
+    # person's words; the one-phrase text says what to do with it.
+    assert request.agent == "assistant" and request.text == "Scheduled task 'digest' is due: do what it says."
+    assert request.event is not None and request.event.text == "summarize my inbox"
+    assert request.event.label == f"scheduled task «digest» set by roman at {iso(START)}"
+    assert request.task_id == "tsk_1" and request.turn is None  # no hook: the dispatcher's scope, nobody's
     assert request.username == "roman"  # never blank: the envelope would render []
     assert request.message_id.startswith("sched-")
     task = await store.get_task("tsk_1")
@@ -1126,3 +1131,87 @@ async def test_stopping_with_a_drain_lets_a_run_finish(store) -> None:
     # Stopping: a tick takes nothing more.
     await store.create_task(_task(clock, id="tsk_2", name="other"))
     assert await sched.tick() is None and await store.list_runs("tsk_2") == []
+
+
+# -- the person behind a scheduled turn ---------------------------------------------
+
+
+class FakeTurnHook:
+    def __init__(self, answer) -> None:
+        self.answer = answer
+        self.asked: list = []
+
+    async def before_turn(self, task):
+        self.asked.append(task)
+        return self.answer
+
+
+async def test_the_turn_hook_gives_a_scheduled_turn_its_scope(store) -> None:
+    from crucible.ports.turn import TurnScope
+
+    clock = Clock()
+    await store.create_task(_task(clock, data="asked_in=1700.1"))
+    scope = TurnScope(turn_id="", attributes={"jira_person": "alice"})
+    hook = FakeTurnHook(scope)
+    sched, kw = _scheduler(store, clock, turn_hook=hook)
+    await sched.tick()
+    await _settle()
+    (request,) = kw["dispatcher"].requests
+    assert request.turn is scope and request.task_id == "tsk_1"
+    assert hook.asked[0].id == "tsk_1" and hook.asked[0].data == "asked_in=1700.1"
+
+
+async def test_a_refused_turn_ends_the_task_and_tells_the_person_why(store) -> None:
+    from crucible.scheduler.ports import Refused
+    from crucible.store.base import RUN_REFUSED, STATE_DONE
+
+    clock = Clock()
+    await store.create_task(_task(clock))
+    sched, kw = _scheduler(store, clock, turn_hook=FakeTurnHook(Refused("you are no longer in the project group")))
+    await sched.tick()
+    await _settle()
+    assert kw["dispatcher"].requests == []
+    task = await store.get_task("tsk_1")
+    assert task is not None and (task.state, task.consecutive_failures) == (STATE_DONE, 0)
+    (run,) = await store.list_runs("tsk_1")
+    assert run.status == RUN_REFUSED
+    assert kw["notifier"].posts[0][1] == "⏰ Scheduled task «digest» will not run: you are no longer in the project group"
+
+
+async def test_a_watch_is_not_asked_of_the_turn_hook(store) -> None:
+    from crucible.ports.chat.types import EventReport
+    from crucible.scheduler.ports import Refused, WatchDone
+
+    clock = Clock()
+    await store.create_task(_watch(clock))
+    hook = FakeTurnHook(Refused("never asked"))
+    sched, kw = _scheduler(store, clock, turn_hook=hook, watches=FakeWatches(WatchDone(EventReport(source="gitlab", text="done"))))
+    await sched.tick()
+    await _settle()
+    assert hook.asked == [] and len(kw["dispatcher"].requests) == 1
+
+
+async def test_a_finished_one_shot_is_done_and_pruned_in_time(store) -> None:
+    """A one-off that ran — or was missed — is finished, not idle: it no longer
+    counts against the limits or holds its name, and goes after the retention."""
+    from crucible.store.base import STATE_DONE
+
+    clock = Clock()
+    await store.create_task(_task(clock, id="tsk_ran", name="ran", spec="in 1m", next_run_at=iso(clock.now + timedelta(minutes=1))))
+    await store.create_task(_task(clock, id="tsk_late", name="late", spec="in 1m", next_run_at=iso(clock.now + timedelta(minutes=1))))
+    sched, _ = _scheduler(store, clock, retention_days=1)
+    clock.advance(minutes=1)
+    await sched.tick()
+    await _settle()
+    ran = await store.get_task("tsk_ran")
+    assert ran is not None and ran.state == STATE_DONE and ran.next_run_at is None
+    # The other one: its window passed while nothing ticked.
+    await store.create_task(_task(clock, id="tsk_more", name="more", spec="in 1m", next_run_at=iso(clock.now + timedelta(minutes=1))))
+    clock.advance(hours=1)
+    await sched.tick()
+    await _settle()
+    late = await store.get_task("tsk_more")
+    assert late is not None and late.state == STATE_DONE and late.last_status == RUN_MISSED
+    clock.advance(days=2)
+    await sched.recover()
+    assert await store.get_task("tsk_ran") is None and await store.get_task("tsk_more") is None

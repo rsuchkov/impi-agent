@@ -428,8 +428,10 @@ class IncomingMessage:
     # control's id and the application's data on it. Not shown to the model.
     click: Click | None = None
     # A turn the engine started by itself — on a schedule, on an event — not
-    # one a person's message opened. Recorded on the conversation so a program
-    # can ask which of a person's conversations moved while they were away.
+    # one a person's message opened: ``text`` is then the engine's words, not
+    # the person's, whatever ``user_id`` says. Recorded on the conversation so
+    # a program can ask which of a person's conversations moved while they
+    # were away.
     engine_started: bool = False
     # The event such a turn is about, when it is about one: rendered as data
     # ahead of the speaker line, which then carries the one-phrase summary.

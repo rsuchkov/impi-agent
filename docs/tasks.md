@@ -15,7 +15,14 @@ fire times, so a misunderstanding surfaces immediately:
 >   Mon 10 Aug 09:00, Tue 11 Aug 09:00, Wed 12 Aug 09:00.
 
 It also has `list_tasks`, `pause_task` and `cancel_task`. An agent only ever sees
-and touches **its own** tasks.
+and touches **its own** tasks, and through the tools only **this conversation's**:
+a name is unique within a conversation, so two people may each have a "check
+the pipeline" in their own direct messages; a conversation holds
+`SCHEDULER_MAX_TASKS_PER_CONVERSATION` tasks, an agent `SCHEDULER_MAX_TASKS_PER_AGENT`
+in all. The task is the person's whose turn asked for it, not whoever last
+wrote in the conversation. A one-off that has run (or was missed) is finished:
+it holds neither its name nor a place in the limits, and its row goes after the
+retention period.
 
 **From a terminal.** `impi task add` needs the conversation named outright — the
 CLI takes part in no turn, so it cannot guess which one you mean:
@@ -61,9 +68,13 @@ gap; on the day they go back, a time that happens twice runs once.
 
 Three modes — two a person chooses per task, one a program opens:
 
-- **`turn`** (default) — the prompt arrives as an ordinary turn in the task's
-  conversation, with that conversation's memory and the agent's tools. The reply
-  lands there, and you can just answer it. For an agent on the http gateway the
+- **`turn`** (default) — a turn opens in the task's conversation, with that
+  conversation's memory and the agent's tools; the task's text is quoted to the
+  model as data — the task's name, who set it and when — not as the person's
+  words, since the model wrote it when the task was set. The reply lands
+  there, and you can just answer it. Before the turn, the application may be
+  asked who the person is now (a hook; [building-an-app.md](building-an-app.md))
+  and may refuse. For an agent on the http gateway the
   turn opens on the hub like a posted message would, with a journal the client
   reads (`startedBy: "engine"`) — see [http-gateway.md](http-gateway.md).
 - **`prompt`** — a fresh run with no history, whose answer the scheduler posts.
@@ -112,6 +123,7 @@ about those; everything else it reports itself:
 | `no_conversation` | there was nowhere to post the result |
 | `missed` | too late to be worth running, or the task said not to catch up — or the conversation stayed busy for the whole window |
 | `busy` | the conversation had a turn running when the task came due; tried again a tick later, inside the task's window, and not counted as a failure |
+| `refused` | the application would not have the turn run (the person who asked is gone, say); the task ended and the person was told why, in the application's words; not a failure |
 | `overlap` | the previous run was still going when this one came due |
 | `cancelled` | shut down, or the task was removed mid-run |
 | `stopped` | a person stopped the run's turn (`/stop`, the panel's Stop button); said in the conversation by the turn itself, and not counted as a failure |
@@ -178,5 +190,6 @@ list. `never` means no tick was ever recorded, `stale` that the loop stopped,
 | `SCHEDULER_STARTUP_GRACE_S` | `60` | let the gateways log in before catching anything up |
 | `SCHEDULER_MAX_FAILURES` | `5` | failures in a row before a task is paused |
 | `SCHEDULER_MAX_TASKS_PER_AGENT` | `50` | a limit on how many an agent may create |
+| `SCHEDULER_MAX_TASKS_PER_CONVERSATION` | `20` | a limit on how many one conversation may hold |
 | `SCHEDULER_DRAIN_S` | `0` | at shutdown, how long a run in flight may finish before it is cancelled (keep it under the pod's grace period) |
 | `TASKS_COMMAND` | `tasks` | the slash command `/tasks` binds to |

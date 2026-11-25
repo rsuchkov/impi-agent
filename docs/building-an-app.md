@@ -664,7 +664,25 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   conversation that has one running (`ConversationBusy`) is not a failure:
   the run says `busy` and the task is tried again `busy_retry_s` later
   while its window lasts. `stop(drain_s=)` lets runs in flight finish before
-  cancelling them.
+  cancelling them. **The person behind a scheduled turn** is yours to prove:
+  `Scheduler(turn_hook=)` takes a `TurnHook` whose `before_turn(task) ->
+  TurnScope | Refused` is asked right before a `turn` task runs (never for a
+  watch, which brought its scope, nor a `prompt` task) — the scope the turn
+  runs under, the person proven again with their attributes and secrets as
+  you hold them now, or `Refused(text)`, which ends the task with a `refused`
+  row and tells the person your words. The request carries `task_id`, and
+  the task carries `data` — an opaque string of yours given to
+  `TaskAdmin.schedule_in(data=)` / `watch_in(data=)` (which message was the
+  request, say) and handed back whole on the record. The task's text goes
+  to the model as an event — "scheduled task «name» set by whom at when" —
+  not as the person's words. `TaskService.list_tasks`, `cancel` and
+  `set_paused` take `conversation_id=` and `created_by=` to reach one
+  conversation's or one person's tasks (a name is unique within a
+  conversation; an id is checked against the filter), `cancel_all(agent,
+  conversation_id=)` resets a conversation's, and `schedule`/`watch` take
+  `created_by=` — the turn's person, which a tool reads from
+  `ToolContext.user_id`; `ToolContext.conversation_id` is the conversation's
+  key for a tool that keeps a thing to it.
 - **Sharing tool settings.** `settings_cls` is declared per tool, but several
   tools may declare the **same class**: each gets its own instance, loaded from
   the same env keys — so a tool group with one config (one repo root, one base

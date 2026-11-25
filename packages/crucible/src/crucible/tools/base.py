@@ -110,6 +110,9 @@ class ToolContext:
     # channel_id: where the turn happened; user_id: who last triggered it. Empty
     # when the server can't resolve them (e.g. no session yet).
     channel_id: str = ""
+    # The conversation's key as the engine keeps it, "" when the call is not
+    # from a conversation: what a tool names to keep a thing to this one.
+    conversation_id: str = ""
     user_id: str = ""
     # That conversation's files directory — where what people sent in it was
     # saved, and the one directory of files its confined process may write.

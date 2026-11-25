@@ -38,6 +38,8 @@ from crucible.ports.telemetry import TaskRan, Telemetry
 from crucible.scheduler.ports import (
     Notifier,
     PromptRunner,
+    Refused,
+    TurnHook,
     WatchDone,
     Watched,
     WatchGone,
@@ -70,6 +72,7 @@ from crucible.store.base import (
     RUN_NOT_ADMITTED,
     RUN_OK,
     RUN_OVERLAP,
+    RUN_REFUSED,
     RUN_RUNNING,
     RUN_STOPPED,
     RUN_TIMEOUT,
@@ -119,7 +122,7 @@ _SUCCEEDED = frozenset({RUN_OK})
 # Not a success, not a failure: a watch that ended because there was nothing
 # left to wait for, or a turn a person stopped, does not count towards pausing
 # anything.
-_ENDED = frozenset({RUN_GONE, RUN_STOPPED, RUN_NOT_ADMITTED, RUN_BUSY})
+_ENDED = frozenset({RUN_GONE, RUN_STOPPED, RUN_NOT_ADMITTED, RUN_BUSY, RUN_REFUSED})
 # The report a watch's turn carries when the watch gave up: the scheduler's
 # own words, since the application was never able to say what happened.
 WATCH_EXPIRED_SOURCE = "scheduler"
@@ -141,6 +144,7 @@ class Scheduler:
         prompts: PromptRunner,
         notifier: Notifier,
         watches: WatchHook | None = None,
+        turn_hook: TurnHook | None = None,
         owns: Callable[[TaskRecord], Awaitable[bool]] | None = None,
         owns_grace_s: float | None = None,
         replica: Replica | None = None,
@@ -167,6 +171,10 @@ class Scheduler:
         # application wired one: a watch ends at its first check, with a row
         # saying so, rather than asking forever.
         self._watches = watches
+        # The application's word before a scheduled turn: the person proven
+        # again and the scope the turn runs under, or a refusal. None = the
+        # turn runs under the dispatcher's scope, as nobody's.
+        self._turn_hook = turn_hook
         # Whether a due task is this replica's to run — the application's
         # answer (where the conversation lives, who holds the gateway); None
         # = every due task is. A task nobody owned for ``owns_grace_s`` (three
@@ -243,6 +251,9 @@ class Scheduler:
         catch-up: the ordinary tick decides run-vs-miss, and one code path making
         that call is worth more than a faster first reaction."""
         await self._recover_lost(at_start=True)
+        await self._store.prune_tasks(
+            done_before=self._iso(self._now() - timedelta(days=self._retention_days)),
+        )
         await self._store.prune_runs(
             keep_per_task=self._keep_runs,
             before=self._iso(self._now() - timedelta(days=self._retention_days)),
@@ -391,7 +402,9 @@ class Scheduler:
         )
         if run is None:
             return  # somebody else took this occurrence
-        self._spawn(task, run)
+        # The last occurrence of a one-shot: the task is finished once this
+        # run ends, whatever the record read before the claim said.
+        self._spawn(task, run, final=upcoming is None)
 
     async def _skip(
         self, task: TaskRecord, scheduled: datetime, upcoming: datetime | None,
@@ -404,6 +417,7 @@ class Scheduler:
         wrote = await self._store.record_skip(
             task_id=task.id, seen_due_at=task.due_at or "", run=run,
             next_run_at=to_iso(upcoming), due_at=to_iso(next_due), now=self._iso(now),
+            done=upcoming is None and status != RUN_OVERLAP,
         )
         if wrote:
             logger.info("task %s %s: %s", task.id, status, detail)
@@ -470,13 +484,17 @@ class Scheduler:
 
     # -- running one occurrence ----------------------------------------------
 
-    def _spawn(self, task: TaskRecord, run: TaskRunRecord, *, done: WatchDone | None = None) -> None:
-        worker = asyncio.create_task(self._execute(task, run, done=done), name=f"sched:{run.run_id}")
+    def _spawn(
+        self, task: TaskRecord, run: TaskRunRecord, *, done: WatchDone | None = None, final: bool = False,
+    ) -> None:
+        worker = asyncio.create_task(
+            self._execute(task, run, done=done, final=final or done is not None), name=f"sched:{run.run_id}",
+        )
         self._inflight[run.run_id] = worker
         worker.add_done_callback(lambda _: self._inflight.pop(run.run_id, None))
 
     async def _execute(
-        self, task: TaskRecord, run: TaskRunRecord, *, done: WatchDone | None = None
+        self, task: TaskRecord, run: TaskRunRecord, *, done: WatchDone | None = None, final: bool = False,
     ) -> None:
         deadline = float(task.deadline_s or self._run_deadline_s)
         started = self._now()
@@ -494,20 +512,20 @@ class Scheduler:
                 )
             )
             await self._finish(task, run, RUN_DEADLINE, started,
-                               detail=f"still running after {deadline:.0f}s", final=done is not None)
+                               detail=f"still running after {deadline:.0f}s", final=final)
             return
         except asyncio.CancelledError:
             work.cancel()
             await self._finish(task, run, RUN_CANCELLED, started,
-                               detail="the engine was shutting down", final=done is not None)
+                               detail="the engine was shutting down", final=final)
             raise
         except Exception as exc:  # a bug in the dispatch path, not in the turn
             logger.exception("task %s: run %s crashed", task.id, run.run_id)
             await self._finish(task, run, RUN_ERROR, started,
-                               detail=f"{type(exc).__name__}: {exc}"[:200], final=done is not None)
+                               detail=f"{type(exc).__name__}: {exc}"[:200], final=final)
             return
         await self._finish(task, run, status, started, detail=detail, result=result,
-                           final=done is not None)
+                           final=final)
 
     async def _perform(
         self, task: TaskRecord, *, done: WatchDone | None = None
@@ -530,16 +548,29 @@ class Scheduler:
             )
             return RUN_OK, "", result
 
+        if done is not None:
+            # A watch: the report is the event, and the scope came with it.
+            event, scope, text = done.event, done.turn, task.prompt
+        else:
+            # A task's own text is the model's words at the time it was set,
+            # not the person's now: quoted as data, with who set it and when.
+            event = EventReport(source=WATCH_EXPIRED_SOURCE, text=task.prompt, label=_task_label(task))
+            text = f"Scheduled task {task.name!r} is due: do what it says."
+            scope = None
+            if self._turn_hook is not None:
+                asked = await self._turn_hook.before_turn(task)
+                if isinstance(asked, Refused):
+                    return RUN_REFUSED, asked.text[:500], None
+                scope = asked
         try:
             outcome = await self._dispatcher.run_turn(
                 TurnRequest(
                     agent=task.agent, channel_id=task.channel_id,
                     conversation_id=task.conversation_id, kind=task.kind,
-                    text=task.prompt, message_id=f"sched-{secrets.token_hex(6)}",
+                    text=text, message_id=f"sched-{secrets.token_hex(6)}",
                     user_id=task.created_by,
                     username=task.created_by_username or "scheduler",
-                    event=done.event if done is not None else None,
-                    turn=done.turn if done is not None else None,
+                    event=event, turn=scope, task_id=task.id,
                 )
             )
         except ConversationBusy as exc:
@@ -568,9 +599,11 @@ class Scheduler:
         # One more failure would reach the cap: stop burning turns on a task that
         # is plainly broken, and say so once.
         paused = failed and task.consecutive_failures + 1 >= self._max_failures
-        # ``final``: this was the task's last occurrence (a watch that found its
-        # answer), whatever the record read before the claim said about a next run.
-        release = STATE_PAUSED if paused else STATE_DONE if final else _released_state(task)
+        # ``final``: this was the task's last occurrence (a one-shot's, a watch
+        # that found its answer, a turn the application refused), whatever the
+        # record read before the claim said about a next run.
+        final = final or status == RUN_REFUSED
+        release = STATE_PAUSED if paused else STATE_DONE if final else STATE_IDLE
         if retry is not None:
             # Written while the task is still claimed: a tick in between sees
             # a running task, not a due one.
@@ -707,9 +740,10 @@ def _trigger_of(task: TaskRecord) -> Trigger:
     )
 
 
-def _released_state(task: TaskRecord) -> str:
-    """A one-shot is finished once it has run; anything else goes back to idle."""
-    return STATE_IDLE if task.next_run_at else STATE_DONE
+def _task_label(task: TaskRecord) -> str:
+    """How the task's text is headed in the prompt: whose task, set when."""
+    who = task.created_by_username or task.created_by
+    return f"scheduled task «{task.name}»" + (f" set by {who}" if who else "") + (f" at {task.created_at}" if task.created_at else "")
 
 
 def _with_jitter(moment: datetime | None, jitter_s: int) -> datetime | None:
@@ -764,6 +798,7 @@ def _notice_for(
         RUN_CANCELLED: f"⏰ Scheduled task {label} was cancelled: {run.detail}.",
         RUN_STOPPED: f"⏰ Scheduled task {label} was stopped by a person before it finished.",
         RUN_GONE: f"⏰ Watch {label} ended: {run.detail}.",
+        RUN_REFUSED: f"⏰ Scheduled task {label} will not run: {run.detail}",
     }
     text = reasons.get(run.status, f"⏰ Scheduled task {label} failed: {run.detail or run.status}.")
     if task.state == STATE_PAUSED and task.consecutive_failures >= paused_at:

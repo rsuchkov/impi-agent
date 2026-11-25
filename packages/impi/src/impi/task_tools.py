@@ -32,6 +32,13 @@ def _describe(view: TaskView) -> dict[str, Any]:
     return described
 
 
+def _conversation_of(ctx: ToolContext) -> str:
+    """The conversation a task tool acts in: the tools never reach past it."""
+    if not ctx.conversation_id:
+        raise ToolError("this call is not from a conversation; tasks belong to one")
+    return ctx.conversation_id
+
+
 @tool
 class ScheduleTask(Tool):
     name: ClassVar[str] = "schedule_task"
@@ -41,14 +48,15 @@ class ScheduleTask(Tool):
         "something recurring. `schedule` accepts a delay ('in 2h'), a moment "
         "('2026-08-09T09:00'), an interval ('every 15m', at least 60s) or a "
         "5-field cron expression ('0 9 * * 1-5'). When the time comes, `prompt` "
-        "is put to you as if the person had written it. The answer lists the "
+        "is put to you as the task's text — quoted as data, with who set it and "
+        "when, not as the person's words. The answer lists the "
         "next few fire times — read them back to the person so a "
         "misunderstanding surfaces now rather than at 3am."
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {
-            "name": {"type": "string", "description": "Short name, unique among your tasks"},
+            "name": {"type": "string", "description": "Short name, unique among the tasks of this conversation"},
             "prompt": {"type": "string", "description": "What you should do when it fires"},
             "schedule": {"type": "string", "description": "Delay, moment, interval or cron"},
             "timezone": {
@@ -87,6 +95,7 @@ class ScheduleTask(Tool):
                 timezone=str(args.get("timezone") or ""),
                 notify=str(args.get("notify") or "failures"),
                 on_missed=str(args.get("on_missed") or "run"),
+                created_by=ctx.user_id,
             )
         except TaskError as exc:
             raise ToolError(str(exc)) from exc
@@ -99,12 +108,12 @@ class ListTasks(Tool):
     destructive: ClassVar[bool] = False  # asks, reads or shows; changes nothing
     requires: ClassVar[frozenset[str]] = frozenset({CAP_SCHEDULER})
     description: ClassVar[str] = (
-        "Your scheduled tasks: when each next runs, and how the last run went."
+        "The scheduled tasks of THIS conversation: when each next runs, and how the last run went."
     )
     parameters: ClassVar[dict[str, Any]] = {"type": "object", "properties": {}}
 
     async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
-        views = await ctx.require_tasks().list_tasks(ctx.agent_name)
+        views = await ctx.require_tasks().list_tasks(ctx.agent_name, conversation_id=_conversation_of(ctx))
         return {"tasks": [_describe(view) for view in views]}
 
 
@@ -113,7 +122,7 @@ class CancelTask(Tool):
     name: ClassVar[str] = "cancel_task"
     requires: ClassVar[frozenset[str]] = frozenset({CAP_SCHEDULER})
     description: ClassVar[str] = (
-        "Delete one of your scheduled tasks, by name or id, with its run history."
+        "Delete one of this conversation's scheduled tasks, by name or id, with its run history."
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -123,7 +132,9 @@ class CancelTask(Tool):
 
     async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
         try:
-            view = await ctx.require_tasks().cancel(ctx.agent_name, _require_str(args, "task"))
+            view = await ctx.require_tasks().cancel(
+                ctx.agent_name, _require_str(args, "task"), conversation_id=_conversation_of(ctx)
+            )
         except TaskError as exc:
             raise ToolError(str(exc)) from exc
         return {"cancelled": True, "id": view.id, "name": view.name}
@@ -134,7 +145,7 @@ class PauseTask(Tool):
     name: ClassVar[str] = "pause_task"
     requires: ClassVar[frozenset[str]] = frozenset({CAP_SCHEDULER})
     description: ClassVar[str] = (
-        "Pause one of your tasks, or resume a paused one (`resume: true`). A "
+        "Pause one of this conversation's tasks, or resume a paused one (`resume: true`). A "
         "resumed task returns to its original rhythm rather than starting over."
     )
     parameters: ClassVar[dict[str, Any]] = {
@@ -150,7 +161,7 @@ class PauseTask(Tool):
         paused = not bool(args.get("resume"))
         try:
             view = await ctx.require_tasks().set_paused(
-                ctx.agent_name, _require_str(args, "task"), paused
+                ctx.agent_name, _require_str(args, "task"), paused, conversation_id=_conversation_of(ctx)
             )
         except TaskError as exc:
             raise ToolError(str(exc)) from exc

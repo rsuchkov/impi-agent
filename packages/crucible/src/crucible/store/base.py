@@ -282,11 +282,13 @@ RUN_DUPLICATE = "duplicate"  # the turn was deduped — a run id was replayed
 RUN_GONE = "gone"  # a watch ended with nothing to report: the application said so
 RUN_STOPPED = "stopped"  # a person stopped the run's turn; said in the conversation already
 RUN_BUSY = "busy"  # the conversation had a turn running; tried again later, inside the window
+RUN_REFUSED = "refused"  # the application's hook would not give the turn a scope; the task ended, the person told why
 RUN_NOT_ADMITTED = "not_admitted"  # the application did not admit the run's turn; nothing ran
 RUN_STATUSES = (
     RUN_RUNNING, RUN_OK, RUN_EMPTY, RUN_TIMEOUT, RUN_ERROR, RUN_DEADLINE,
     RUN_INTERRUPTED, RUN_NO_AGENT, RUN_NO_CONVERSATION, RUN_MISSED,
     RUN_OVERLAP, RUN_CANCELLED, RUN_DUPLICATE, RUN_GONE, RUN_STOPPED, RUN_NOT_ADMITTED, RUN_BUSY,
+    RUN_REFUSED,
 )
 # Why an occurrence fired: on time, late but inside its grace window, or by hand.
 TRIGGERED_SCHEDULE = "schedule"
@@ -351,6 +353,9 @@ class TaskRecord:
     # the engine), and when the watch gives up — "" for the other modes.
     watch_key: str = ""
     expires_at: str = ""
+    # The application's own note on the task, opaque to the engine — which
+    # message was the request, say — handed back whole to its hooks.
+    data: str = ""
 
 
 @dataclass(frozen=True)
@@ -412,11 +417,25 @@ class TaskStore(Protocol):
 
     async def get_task(self, task_id: str) -> TaskRecord | None: ...
 
-    async def find_task(self, agent: str, name: str) -> TaskRecord | None: ...
+    async def find_task(
+        self, agent: str, name: str, *, conversation_id: str | None = None
+    ) -> TaskRecord | None:
+        """The agent's task of that name — in the conversation when one is
+        named (a name is unique within a conversation), anywhere otherwise."""
+        ...
 
     async def list_tasks(
-        self, agent: str | None = None, *, conversation_id: str | None = None
+        self, agent: str | None = None, *, conversation_id: str | None = None,
+        created_by: str | None = None,
     ) -> list[TaskRecord]: ...
+
+    async def delete_tasks(self, agent: str, *, conversation_id: str) -> int:
+        """Every task of the agent in that conversation, with their runs; how many went."""
+        ...
+
+    async def prune_tasks(self, *, done_before: str) -> int:
+        """Finished tasks (``done``) not touched since ``done_before``, with their runs."""
+        ...
 
     async def due_tasks(self, now: str, *, limit: int = 50) -> list[TaskRecord]:
         """Tasks whose ``due_at`` has arrived, soonest first. Includes RUNNING
@@ -454,7 +473,7 @@ class TaskStore(Protocol):
 
     async def record_skip(
         self, *, task_id: str, seen_due_at: str, run: TaskRunRecord,
-        next_run_at: str | None, due_at: str | None, now: str,
+        next_run_at: str | None, due_at: str | None, now: str, done: bool = False,
     ) -> bool:
         """An occurrence that will not run (missed, overlap): write its row and
         advance the schedule under the same compare-and-swap, without a lease."""

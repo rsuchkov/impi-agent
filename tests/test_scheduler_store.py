@@ -19,6 +19,7 @@ from crucible.store.base import (
     RUN_MISSED,
     RUN_OK,
     RUN_RUNNING,
+    STATE_DONE,
     STATE_IDLE,
     STATE_PAUSED,
     STATE_RUNNING,
@@ -465,3 +466,39 @@ async def test_a_run_table_from_before_replica_gets_the_column_on_open(tmp_path:
         assert (await store.list_runs("tsk_1"))[0].replica == "rep-a"
     finally:
         await store.close()
+
+
+async def test_tasks_are_found_by_conversation_and_person(store: Store) -> None:
+    await store.create_task(_task(id="tsk_a", name="check", conversation_id="dm1", created_by="u1"))
+    await store.create_task(_task(id="tsk_b", name="check", conversation_id="dm2", created_by="u2"))
+    found = await store.find_task("assistant", "check", conversation_id="dm2")
+    assert found is not None and found.id == "tsk_b"
+    assert await store.find_task("assistant", "check", conversation_id="dm3") is None
+    anywhere = await store.find_task("assistant", "check")
+    assert anywhere is not None and anywhere.id == "tsk_a"  # the oldest, when no conversation is named
+    assert [t.id for t in await store.list_tasks("assistant", created_by="u2")] == ["tsk_b"]
+    assert [t.id for t in await store.list_tasks("assistant", conversation_id="dm1")] == ["tsk_a"]
+    await store.claim_due(task_id="tsk_a", seen_due_at=T0, next_run_at=T1, due_at=T1,
+                          run=_run(task_id="tsk_a"), owner="s", lease_until=T2, now=T0)
+    assert await store.delete_tasks("assistant", conversation_id="dm1") == 1
+    assert await store.get_task("tsk_a") is None and await store.list_runs("tsk_a") == []
+    assert await store.get_task("tsk_b") is not None
+
+
+async def test_finished_tasks_are_pruned_by_their_last_touch(store: Store) -> None:
+    await store.create_task(_task(id="tsk_old", name="old", state=STATE_DONE, updated_at=T0))
+    await store.create_task(_task(id="tsk_new", name="new", state=STATE_DONE, updated_at=T2))
+    await store.create_task(_task(id="tsk_live", name="live", updated_at=T0))
+    assert await store.prune_tasks(done_before=T1) == 1
+    assert await store.get_task("tsk_old") is None
+    assert await store.get_task("tsk_new") is not None and await store.get_task("tsk_live") is not None
+
+
+async def test_a_skip_may_end_a_one_shot(store: Store) -> None:
+    await store.create_task(_task())
+    wrote = await store.record_skip(
+        task_id="tsk_1", seen_due_at=T0, run=_run(status=RUN_MISSED, started_at="", finished_at=T1),
+        next_run_at=None, due_at=None, now=T1, done=True,
+    )
+    task = await store.get_task("tsk_1")
+    assert wrote and task is not None and task.state == STATE_DONE and task.next_run_at is None

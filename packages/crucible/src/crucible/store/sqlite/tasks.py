@@ -19,6 +19,7 @@ from dataclasses import fields
 from crucible.store.base import (
     RUN_INTERRUPTED,
     RUN_RUNNING,
+    STATE_DONE,
     STATE_IDLE,
     STATE_PAUSED,
     STATE_RUNNING,
@@ -72,7 +73,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   expires_at           TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks (state, due_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_name ON tasks (agent, name);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_name_in_conversation ON tasks (agent, conversation_id, name);
 
 -- One row per occurrence, ever. UNIQUE (task_id, scheduled_at) is the hard
 -- idempotence guarantee behind the compare-and-swap claim: even with the CAS
@@ -154,9 +155,11 @@ class TaskStoreMixin(SqliteBase):
         self._conn.executescript(_TASK_SCHEMA)
         # Columns a newer engine added to a table an older one created.
         existing = {row[1] for row in self._conn.execute("PRAGMA table_info(tasks)")}
-        for column in ("watch_key", "expires_at"):
+        for column in ("watch_key", "expires_at", "data"):
             if column not in existing:
                 self._conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        # A name was unique per agent once; it is unique per conversation now.
+        self._conn.execute("DROP INDEX IF EXISTS idx_tasks_name")
         runs = {row[1] for row in self._conn.execute("PRAGMA table_info(task_runs)")}
         if "replica" not in runs:
             self._conn.execute("ALTER TABLE task_runs ADD COLUMN replica TEXT NOT NULL DEFAULT ''")
@@ -170,16 +173,21 @@ class TaskStoreMixin(SqliteBase):
             ).fetchone()
         return _task(row) if row else None
 
-    def find_task_sync(self, agent: str, name: str) -> TaskRecord | None:
+    def find_task_sync(
+        self, agent: str, name: str, *, conversation_id: str | None = None
+    ) -> TaskRecord | None:
+        where, args = "agent = ? AND name = ?", [agent, name]
+        if conversation_id is not None:
+            where, args = where + " AND conversation_id = ?", [*args, conversation_id]
         with self._lock:
             row = self._conn.execute(
-                f"SELECT {_TASK_COLUMNS} FROM tasks WHERE agent = ? AND name = ?",
-                (agent, name),
+                f"SELECT {_TASK_COLUMNS} FROM tasks WHERE {where} ORDER BY created_at, id", args
             ).fetchone()
         return _task(row) if row else None
 
     def list_tasks_sync(
-        self, agent: str | None = None, *, conversation_id: str | None = None
+        self, agent: str | None = None, *, conversation_id: str | None = None,
+        created_by: str | None = None,
     ) -> list[TaskRecord]:
         where, args = [], []
         if agent:
@@ -188,6 +196,9 @@ class TaskStoreMixin(SqliteBase):
         if conversation_id:
             where.append("conversation_id = ?")
             args.append(conversation_id)
+        if created_by:
+            where.append("created_by = ?")
+            args.append(created_by)
         clause = f" WHERE {' AND '.join(where)}" if where else ""
         with self._lock:
             rows = self._conn.execute(
@@ -331,17 +342,26 @@ class TaskStoreMixin(SqliteBase):
 
     def record_skip_sync(
         self, *, task_id: str, seen_due_at: str, run: TaskRunRecord,
-        next_run_at: str | None, due_at: str | None, now: str,
+        next_run_at: str | None, due_at: str | None, now: str, done: bool = False,
     ) -> bool:
         with self._lock:
             # No lease: nothing is going to run. The task's own state is left
-            # alone, so an overlap skip cannot un-claim the run in flight.
-            cursor = self._conn.execute(
-                "UPDATE tasks SET next_run_at = ?, due_at = ?, miss_count = miss_count + 1, "
-                "last_status = ?, updated_at = ? "
-                "WHERE id = ? AND due_at IS NOT NULL AND due_at = ?",
-                (next_run_at, due_at, run.status, now, task_id, seen_due_at),
-            )
+            # alone, so an overlap skip cannot un-claim the run in flight —
+            # unless this was its last occurrence (``done``) and nothing runs.
+            if done:
+                cursor = self._conn.execute(
+                    "UPDATE tasks SET next_run_at = ?, due_at = ?, miss_count = miss_count + 1, "
+                    "last_status = ?, updated_at = ?, state = ? "
+                    "WHERE id = ? AND due_at IS NOT NULL AND due_at = ? AND state != ?",
+                    (next_run_at, due_at, run.status, now, STATE_DONE, task_id, seen_due_at, STATE_RUNNING),
+                )
+            else:
+                cursor = self._conn.execute(
+                    "UPDATE tasks SET next_run_at = ?, due_at = ?, miss_count = miss_count + 1, "
+                    "last_status = ?, updated_at = ? "
+                    "WHERE id = ? AND due_at IS NOT NULL AND due_at = ?",
+                    (next_run_at, due_at, run.status, now, task_id, seen_due_at),
+                )
             if cursor.rowcount != 1:
                 self._conn.rollback()
                 return False
@@ -424,6 +444,32 @@ class TaskStoreMixin(SqliteBase):
             self._conn.execute("UPDATE task_runs SET notified = 0 WHERE run_id = ?", (run_id,))
             self._conn.commit()
 
+    def delete_tasks_sync(self, agent: str, *, conversation_id: str) -> int:
+        with self._lock:
+            ids = [
+                row[0] for row in self._conn.execute(
+                    "SELECT id FROM tasks WHERE agent = ? AND conversation_id = ?", (agent, conversation_id)
+                ).fetchall()
+            ]
+            self._delete_tasks(ids)
+        return len(ids)
+
+    def prune_tasks_sync(self, *, done_before: str) -> int:
+        with self._lock:
+            ids = [
+                row[0] for row in self._conn.execute(
+                    "SELECT id FROM tasks WHERE state = ? AND updated_at < ?", (STATE_DONE, done_before)
+                ).fetchall()
+            ]
+            self._delete_tasks(ids)
+        return len(ids)
+
+    def _delete_tasks(self, ids: list[str]) -> None:
+        for task_id in ids:
+            self._conn.execute("DELETE FROM task_runs WHERE task_id = ?", (task_id,))
+            self._conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        self._conn.commit()
+
     def prune_runs_sync(self, *, keep_per_task: int, before: str) -> int:
         with self._lock:
             cursor = self._conn.execute(
@@ -467,14 +513,17 @@ class TaskStoreMixin(SqliteBase):
     async def get_task(self, task_id: str) -> TaskRecord | None:
         return await asyncio.to_thread(self.get_task_sync, task_id)
 
-    async def find_task(self, agent: str, name: str) -> TaskRecord | None:
-        return await asyncio.to_thread(self.find_task_sync, agent, name)
+    async def find_task(
+        self, agent: str, name: str, *, conversation_id: str | None = None
+    ) -> TaskRecord | None:
+        return await asyncio.to_thread(self.find_task_sync, agent, name, conversation_id=conversation_id)
 
     async def list_tasks(
-        self, agent: str | None = None, *, conversation_id: str | None = None
+        self, agent: str | None = None, *, conversation_id: str | None = None,
+        created_by: str | None = None,
     ) -> list[TaskRecord]:
         return await asyncio.to_thread(
-            self.list_tasks_sync, agent, conversation_id=conversation_id
+            self.list_tasks_sync, agent, conversation_id=conversation_id, created_by=created_by
         )
 
     async def due_tasks(self, now: str, *, limit: int = 50) -> list[TaskRecord]:
@@ -517,12 +566,18 @@ class TaskStoreMixin(SqliteBase):
 
     async def record_skip(
         self, *, task_id: str, seen_due_at: str, run: TaskRunRecord,
-        next_run_at: str | None, due_at: str | None, now: str,
+        next_run_at: str | None, due_at: str | None, now: str, done: bool = False,
     ) -> bool:
         return await asyncio.to_thread(
             self.record_skip_sync, task_id=task_id, seen_due_at=seen_due_at, run=run,
-            next_run_at=next_run_at, due_at=due_at, now=now,
+            next_run_at=next_run_at, due_at=due_at, now=now, done=done,
         )
+
+    async def delete_tasks(self, agent: str, *, conversation_id: str) -> int:
+        return await asyncio.to_thread(self.delete_tasks_sync, agent, conversation_id=conversation_id)
+
+    async def prune_tasks(self, *, done_before: str) -> int:
+        return await asyncio.to_thread(self.prune_tasks_sync, done_before=done_before)
 
     async def complete_run(
         self, *, run_id: str, task_id: str, status: str, finished_at: str,

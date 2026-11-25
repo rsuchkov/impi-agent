@@ -126,7 +126,8 @@ async def create_indexes(db: Collections) -> None:
     # scan an agent's conversations every time.
     await db[SESSIONS].create_index([("agent", 1), ("last_engine_turn_at", -1)])
     await db[AGENTS].create_index([("name", 1)], unique=True)
-    await db[TASKS].create_index([("agent", 1), ("name", 1)])
+    await db[TASKS].create_index([("agent", 1), ("conversation_id", 1), ("name", 1)])
+    await db[TASKS].create_index([("agent", 1), ("created_by", 1)])
     await db[TASKS].create_index([("state", 1), ("due_at", 1)])
     await db[TASKS].create_index([("state", 1), ("next_run_at", 1)])
     await db[RUNS].create_index([("run_id", 1)], unique=True)

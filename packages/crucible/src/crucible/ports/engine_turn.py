@@ -54,6 +54,10 @@ class TurnRequest:
     is_from_bot: bool = False
     event: EventReport | None = None
     turn: TurnScope | None = None
+    # The scheduled task this turn runs for, "" for any other engine-started
+    # turn: an application's dispatcher that keeps its own record of whose
+    # request a task was finds it by this.
+    task_id: str = ""
 
 
 class TurnDispatcher(Protocol):
