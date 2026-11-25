@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.57.1 — 2026-11-25
+
 - **A finished task holds neither its name nor a place.** A one-off that has
   run, was missed or was interrupted is `done`, and `done` is left out of what
   the name check and the limits count: a person who asks for "check the
