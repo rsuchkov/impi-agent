@@ -500,10 +500,6 @@ class TaskStore(Protocol):
         first, or another scheduler closed it)."""
         ...
 
-        """Runs left ``running`` by a dead engine (or an expired lease) become
-        ``interrupted``, and their tasks idle again."""
-        ...
-
     async def list_runs(self, task_id: str, *, limit: int = 20) -> list[TaskRunRecord]: ...
 
     async def unnotified_runs(self, *, limit: int = 20) -> list[TaskRunRecord]:
@@ -511,14 +507,14 @@ class TaskStore(Protocol):
         failure always reaches the user" survives the crash that caused it."""
         ...
 
-    async def take_notice(self, run_id: str) -> bool:
+    async def claim_notice(self, run_id: str) -> bool:
         """Claim the telling of a run's notice: True once, for the scheduler
         that will say it; False for every other, so two replicas on one tick
-        do not say it twice. ``untake_notice`` gives the claim back when the
+        do not say it twice. ``unclaim_notice`` gives the claim back when the
         saying failed."""
         ...
 
-    async def untake_notice(self, run_id: str) -> None: ...
+    async def unclaim_notice(self, run_id: str) -> None: ...
 
     async def prune_runs(self, *, keep_per_task: int, before: str) -> int: ...
 

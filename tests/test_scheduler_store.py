@@ -327,13 +327,13 @@ async def test_a_finished_run_waits_to_be_notified_exactly_once(store: Store) ->
 
     assert [r.run_id for r in await store.unnotified_runs()] == ["run_1"]
     # The telling is claimed once: a second scheduler on the same tick gets no.
-    assert await store.take_notice("run_1") is True
-    assert await store.take_notice("run_1") is False
+    assert await store.claim_notice("run_1") is True
+    assert await store.claim_notice("run_1") is False
     assert await store.unnotified_runs() == []
     # A claim given back (the saying failed) is there to take again.
-    await store.untake_notice("run_1")
+    await store.unclaim_notice("run_1")
     assert [r.run_id for r in await store.unnotified_runs()] == ["run_1"]
-    assert await store.take_notice("run_1") is True
+    assert await store.claim_notice("run_1") is True
 
 
 async def test_history_is_pruned_but_the_recent_runs_survive(store: Store) -> None:

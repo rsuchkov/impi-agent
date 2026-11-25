@@ -299,7 +299,7 @@ if it does, the log says so and names the way out:
 impi sessions delete <agent> <conversation>
 ```
 
-That forgets the conversation (inventory row + the runtime's memory for it,
+That forgets the conversation (inventory row + the runtime's memory for it + its scheduled tasks,
 and the conversations agents with `delegation_session: per_conversation` keep
 for its tasks) and the next message starts fresh. See [files.md](files.md).
 

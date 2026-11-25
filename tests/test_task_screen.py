@@ -243,3 +243,19 @@ async def test_a_watch_says_what_it_waits_for(screen) -> None:
     body = _text(details)
     assert "**Mode** watch" in body
     assert "**Watching** `gitlab:pipeline:1234` until 2026-08-07 11:00 (UTC)" in body
+
+
+async def test_the_screen_shows_a_person_their_own_tasks_only(screen) -> None:
+    task_screen, store, admin, session = screen
+    mine = await _add(admin, session, "mine")
+    other, _ = await store.get_or_create("assistant", "ch2", "dm2", KIND_DM, user_id="u2")
+    theirs = await admin.schedule("assistant", other.runtime_session_id, name="theirs", prompt="p", schedule="every 1h")
+
+    view = await task_screen.render(ScreenState(screen="tasks"), user_id="u1")
+    assert "mine" in _text(view) and "theirs" not in _text(view)
+    # Their task is out of reach by id too: the detail falls back to the list.
+    opened = await task_screen.render(ScreenState(screen="tasks", data={"value": f"open:{theirs.id}"}), user_id="u1")
+    assert "that task is gone" in _text(opened) and "mine" in _text(opened)
+    deleted = await task_screen.render(ScreenState(screen="tasks", data={"value": f"delete:{theirs.id}"}), user_id="u1")
+    assert "that task is gone" in _text(deleted)
+    assert await store.get_task(theirs.id) is not None and await store.get_task(mine.id) is not None

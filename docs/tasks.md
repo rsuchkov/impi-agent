@@ -21,11 +21,14 @@ the pipeline" in their own direct messages; a conversation holds
 `SCHEDULER_MAX_TASKS_PER_CONVERSATION` tasks, an agent `SCHEDULER_MAX_TASKS_PER_AGENT`
 in all. The task is the person's whose turn asked for it, not whoever last
 wrote in the conversation. A one-off that has run (or was missed) is finished:
-it holds neither its name nor a place in the limits, and its row goes after the
-retention period.
+it holds neither its name nor a place in the limits, and its row goes, with its
+run history, thirty days after it finished.
 
 **From a terminal.** `impi task add` needs the conversation named outright — the
-CLI takes part in no turn, so it cannot guess which one you mean:
+CLI takes part in no turn, so it cannot guess which one you mean — and has no
+person behind it: its turns run under nobody's id, and an admission rule that
+wants a person ends them `not_admitted`. `impi sessions delete` takes a
+conversation's tasks with it:
 
 ```bash
 impi task list                      # everything, with the next run time
@@ -39,8 +42,9 @@ impi task rm inbox                  # the task and its run history go
 impi task status                    # is the scheduler alive, what is next
 ```
 
-**In chat, with buttons.** `/tasks` lists everything with pause/resume, run-now
-and details beside each one. Register the slash command the same way as
+**In chat, with buttons.** `/tasks` lists the tasks you set — in every
+conversation, of every agent — with pause/resume, run-now and details beside
+each one; everyone's is the operator's view, `impi task list`. Register the slash command the same way as
 `/skills` (see [commands.md](commands.md)); rename it with `TASKS_COMMAND` if the
 word is taken. With `SCHEDULER_ENABLED=false` the command still answers — it says
 scheduling is off rather than handing the word to an agent.
@@ -118,7 +122,7 @@ about those; everything else it reports itself:
 | `timeout` | the turn ran past its time limit, the model stalled, or the engine was full; the conversation got a notice saying which |
 | `error` | the runtime failed |
 | `deadline` | it outlived `SCHEDULER_RUN_DEADLINE_S`; the turn may still finish |
-| `interrupted` | the engine stopped mid-run — reported after it comes back |
+| `interrupted` | the engine running it stopped mid-run — reported when it comes back, or by another replica on its next tick |
 | `no_agent` | the agent is not running: no profile, or no token |
 | `no_conversation` | there was nowhere to post the result |
 | `missed` | too late to be worth running, or the task said not to catch up — or the conversation stayed busy for the whole window |

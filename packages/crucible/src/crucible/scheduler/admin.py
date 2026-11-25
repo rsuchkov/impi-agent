@@ -113,7 +113,7 @@ class TaskAdmin:
             raise TaskError(f"notify must be one of {', '.join(NOTIFY_MODES)}")
         if on_missed not in (ON_MISSED_RUN, ON_MISSED_SKIP):
             raise TaskError(f"on_missed must be {ON_MISSED_RUN} or {ON_MISSED_SKIP}")
-        await self._room_for(agent, name, conversation_id)
+        await self._check_room(agent, name, conversation_id)
 
         now = self._now()
         zone = timezone or self._default_timezone
@@ -192,7 +192,7 @@ class TaskAdmin:
         prompt = prompt.strip() or WATCH_PROMPT
         if len(prompt) > _MAX_PROMPT:
             raise TaskError(f"the prompt is too long ({len(prompt)} > {_MAX_PROMPT})")
-        await self._room_for(agent, name, conversation_id)
+        await self._check_room(agent, name, conversation_id)
         trigger = Trigger(
             kind=TRIGGER_EVERY, spec=f"every {every_s}s", anchor_at=now,
             interval_s=every_s, timezone=self._default_timezone,
@@ -220,7 +220,7 @@ class TaskAdmin:
         )
         return _view(task)
 
-    async def _room_for(self, agent: str, name: str, conversation_id: str) -> None:
+    async def _check_room(self, agent: str, name: str, conversation_id: str) -> None:
         """A name is unique within its conversation; a conversation holds so
         many tasks, an agent so many in all."""
         if await self._store.find_task(agent, name, conversation_id=conversation_id) is not None:

@@ -813,7 +813,7 @@ async def test_a_gone_watch_ends_with_a_row_and_no_turn(store) -> None:
 
 async def test_an_expired_watch_runs_a_turn_saying_nothing_happened(store) -> None:
     from crucible.scheduler.ports import WatchPending
-    from crucible.scheduler.service import WATCH_EXPIRED_SOURCE
+    from crucible.scheduler.service import SCHEDULER_SOURCE
     from crucible.store.base import STATE_DONE
 
     clock = Clock()
@@ -829,7 +829,7 @@ async def test_an_expired_watch_runs_a_turn_saying_nothing_happened(store) -> No
     await _settle()
 
     (request,) = parts["dispatcher"].requests
-    assert request.event is not None and request.event.source == WATCH_EXPIRED_SOURCE
+    assert request.event is not None and request.event.source == SCHEDULER_SOURCE
     assert "gitlab:pipeline:1234" in request.event.text and "ended" in request.event.text
     assert watches.asked == [("assistant", "gitlab:pipeline:1234")]  # not asked once expired
     task = await store.get_task("tsk_1")
@@ -1162,12 +1162,12 @@ async def test_the_turn_hook_gives_a_scheduled_turn_its_scope(store) -> None:
 
 
 async def test_a_refused_turn_ends_the_task_and_tells_the_person_why(store) -> None:
-    from crucible.scheduler.ports import Refused
+    from crucible.scheduler.ports import TurnRefused
     from crucible.store.base import RUN_REFUSED, STATE_DONE
 
     clock = Clock()
     await store.create_task(_task(clock))
-    sched, kw = _scheduler(store, clock, turn_hook=FakeTurnHook(Refused("you are no longer in the project group")))
+    sched, kw = _scheduler(store, clock, turn_hook=FakeTurnHook(TurnRefused("you are no longer in the project group")))
     await sched.tick()
     await _settle()
     assert kw["dispatcher"].requests == []
@@ -1180,11 +1180,11 @@ async def test_a_refused_turn_ends_the_task_and_tells_the_person_why(store) -> N
 
 async def test_a_watch_is_not_asked_of_the_turn_hook(store) -> None:
     from crucible.ports.chat.types import EventReport
-    from crucible.scheduler.ports import Refused, WatchDone
+    from crucible.scheduler.ports import TurnRefused, WatchDone
 
     clock = Clock()
     await store.create_task(_watch(clock))
-    hook = FakeTurnHook(Refused("never asked"))
+    hook = FakeTurnHook(TurnRefused("never asked"))
     sched, kw = _scheduler(store, clock, turn_hook=hook, watches=FakeWatches(WatchDone(EventReport(source="gitlab", text="done"))))
     await sched.tick()
     await _settle()

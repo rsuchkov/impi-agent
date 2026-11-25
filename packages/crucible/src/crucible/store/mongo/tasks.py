@@ -279,12 +279,12 @@ class MongoTaskMixin(MongoBase):
         )
         return True
 
-    async def take_notice(self, run_id: str) -> bool:
+    async def claim_notice(self, run_id: str) -> bool:
         db = await self._ready()
         taken = await db[RUNS].update_one({"run_id": run_id, "notified": 0}, {"$set": {"notified": 1}})
         return taken.matched_count == 1
 
-    async def untake_notice(self, run_id: str) -> None:
+    async def unclaim_notice(self, run_id: str) -> None:
         db = await self._ready()
         await db[RUNS].update_one({"run_id": run_id}, {"$set": {"notified": 0}})
 

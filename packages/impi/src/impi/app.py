@@ -1058,11 +1058,11 @@ def build_app(settings: ImpiSettings) -> App:
 
             # A task runs where its conversation lives: a free or lapsed
             # conversation is taken, a live replica's is left to it.
-            async def _owns_conversation(task: TaskRecord) -> bool:
+            async def _claim_conversation_for(task: TaskRecord) -> bool:
                 owner = await sessions.claim_conversation(task.agent, task.conversation_id, me)
                 return owner.replica == me
 
-            owns = _owns_conversation
+            owns = _claim_conversation_for
 
         scheduler = Scheduler(
             sessions, telemetry=telemetry,

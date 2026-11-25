@@ -164,6 +164,13 @@ class ToolContext:
             raise ToolError("sending files is turned off in this deployment")
         return self.file_svc
 
+    def require_conversation(self) -> str:
+        """The conversation's key, or a ToolError when the call is not from a
+        conversation — for a tool that keeps a thing to this one."""
+        if not self.conversation_id:
+            raise ToolError("this call is not from a conversation")
+        return self.conversation_id
+
     def require_tasks(self) -> TaskService:
         """The scheduling service, or a ToolError if this deployment has the
         scheduler off (declare CAP_SCHEDULER so this can't happen for an

@@ -431,7 +431,7 @@ class TaskStoreMixin(SqliteBase):
             self._conn.commit()
         return True
 
-    def take_notice_sync(self, run_id: str) -> bool:
+    def claim_notice_sync(self, run_id: str) -> bool:
         with self._lock:
             cursor = self._conn.execute(
                 "UPDATE task_runs SET notified = 1 WHERE run_id = ? AND notified = 0", (run_id,)
@@ -439,7 +439,7 @@ class TaskStoreMixin(SqliteBase):
             self._conn.commit()
         return cursor.rowcount == 1
 
-    def untake_notice_sync(self, run_id: str) -> None:
+    def unclaim_notice_sync(self, run_id: str) -> None:
         with self._lock:
             self._conn.execute("UPDATE task_runs SET notified = 0 WHERE run_id = ?", (run_id,))
             self._conn.commit()
@@ -603,11 +603,11 @@ class TaskStoreMixin(SqliteBase):
     async def unnotified_runs(self, *, limit: int = 20) -> list[TaskRunRecord]:
         return await asyncio.to_thread(self.unnotified_runs_sync, limit=limit)
 
-    async def take_notice(self, run_id: str) -> bool:
-        return await asyncio.to_thread(self.take_notice_sync, run_id)
+    async def claim_notice(self, run_id: str) -> bool:
+        return await asyncio.to_thread(self.claim_notice_sync, run_id)
 
-    async def untake_notice(self, run_id: str) -> None:
-        await asyncio.to_thread(self.untake_notice_sync, run_id)
+    async def unclaim_notice(self, run_id: str) -> None:
+        await asyncio.to_thread(self.unclaim_notice_sync, run_id)
 
     async def prune_runs(self, *, keep_per_task: int, before: str) -> int:
         return await asyncio.to_thread(

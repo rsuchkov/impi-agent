@@ -38,8 +38,8 @@ from crucible.ports.telemetry import TaskRan, Telemetry
 from crucible.scheduler.ports import (
     Notifier,
     PromptRunner,
-    Refused,
     TurnHook,
+    TurnRefused,
     WatchDone,
     Watched,
     WatchGone,
@@ -125,7 +125,7 @@ _SUCCEEDED = frozenset({RUN_OK})
 _ENDED = frozenset({RUN_GONE, RUN_STOPPED, RUN_NOT_ADMITTED, RUN_BUSY, RUN_REFUSED})
 # The report a watch's turn carries when the watch gave up: the scheduler's
 # own words, since the application was never able to say what happened.
-WATCH_EXPIRED_SOURCE = "scheduler"
+SCHEDULER_SOURCE = "scheduler"  # the source of the events the scheduler itself reports: a task's text, a watch given up
 # How long one check of a watch may take. The ticker asks its due tasks one
 # after another, so a hook that never answers would stop every task on the
 # engine; one that is slow is asked again next period instead.
@@ -461,7 +461,7 @@ class Scheduler:
         expires = from_iso(task.expires_at or None)
         if expires is not None and now >= expires:
             return WatchDone(EventReport(
-                source=WATCH_EXPIRED_SOURCE,
+                source=SCHEDULER_SOURCE,
                 text=f"nothing happened to {task.watch_key} by {task.expires_at}; the watch has ended",
             ))
         if self._watches is None:
@@ -554,12 +554,12 @@ class Scheduler:
         else:
             # A task's own text is the model's words at the time it was set,
             # not the person's now: quoted as data, with who set it and when.
-            event = EventReport(source=WATCH_EXPIRED_SOURCE, text=task.prompt, label=_task_label(task))
+            event = EventReport(source=SCHEDULER_SOURCE, text=task.prompt, label=_task_label(task))
             text = f"Scheduled task {task.name!r} is due: do what it says."
             scope = None
             if self._turn_hook is not None:
                 asked = await self._turn_hook.before_turn(task)
-                if isinstance(asked, Refused):
+                if isinstance(asked, TurnRefused):
                     return RUN_REFUSED, asked.text[:500], None
                 scope = asked
         try:
@@ -646,7 +646,7 @@ class Scheduler:
         for run in await self._store.unnotified_runs():
             task = await self._store.get_task(run.task_id)
             text = _notice_for(task, run, paused_at=self._max_failures)
-            if not await self._store.take_notice(run.run_id):
+            if not await self._store.claim_notice(run.run_id):
                 continue  # another replica is saying it
             if task is not None and text:
                 try:
@@ -657,7 +657,7 @@ class Scheduler:
                 except Exception:
                     logger.warning("could not deliver the notice for run %s",
                                    run.run_id, exc_info=True)
-                    await self._store.untake_notice(run.run_id)
+                    await self._store.unclaim_notice(run.run_id)
 
     # -- bookkeeping ---------------------------------------------------------
 

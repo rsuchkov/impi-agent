@@ -37,7 +37,8 @@ means UTC, so `0 9 * * 1-5` is nine in the morning UTC unless
 common complaint ("it ran at the wrong time") and the first thing to check.
 
 Two run modes a person picks: `turn` (default) is an ordinary turn in that
-conversation, with its memory; `prompt` is a fresh memoryless run whose answer
+conversation, with its memory — the task's text reaches the model as an event
+("scheduled task «name» set by whom at when"), not as the person's words; `prompt` is a fresh memoryless run whose answer
 the engine posts. A third, `watch`, is opened by a program, never by hand: the
 application waits for something outside the conversation and the scheduler asks
 its hook every period; the agent gets one turn when it has happened. `impi task
@@ -100,10 +101,10 @@ Run statuses and what each one means:
 | `timeout` | the turn ran past its time limit, the model stalled, or the engine was full; the conversation already got a notice saying which |
 | `error` | the runtime or the dispatch path failed |
 | `deadline` | the engine stopped waiting (`SCHEDULER_RUN_DEADLINE_S`); the turn may still be running |
-| `interrupted` | the engine died mid-run; the occurrence is **not** re-run |
+| `interrupted` | the engine running it stopped mid-run (among replicas: its lease lapsed, told by another replica); the occurrence is **not** re-run |
 | `no_agent` | the agent isn't live — no profile, or no token |
 | `no_conversation` | nowhere to post the result |
-| `missed` | later than its grace window, or late and the task has `on_missed: skip` |
+| `missed` | later than its grace window, or late and the task has `on_missed: skip`, or the conversation stayed busy for the whole window |
 | `overlap` | the previous run outlasted the task's own period |
 | `cancelled` | shutdown, or the task was removed mid-run |
 | `stopped` | a person stopped the run's turn (`/stop`, Slack's Stop button); the turn said so itself; not a failure, does not pause the task |

@@ -97,7 +97,7 @@ class TaskScreen:
             if verb == _OPEN:
                 selected = task_id
             else:
-                note = await self._apply(verb, task_id)
+                note = await self._apply(verb, task_id, user_id=user_id)
                 if verb == _DELETE:
                     selected = ""  # it is gone; go back to the list
                 else:
@@ -105,18 +105,18 @@ class TaskScreen:
 
         state = state.with_data(page=page, task=selected, value="")
         if selected:
-            return await self._detail(state, selected, note=note)
-        return await self._index(state, page, note=note)
+            return await self._detail(state, selected, user_id=user_id, note=note)
+        return await self._index(state, page, user_id=user_id, note=note)
 
     # -- acting -------------------------------------------------------------
 
-    async def _apply(self, verb: str, task_id: str) -> str:
+    async def _apply(self, verb: str, task_id: str, *, user_id: str) -> str:
         task = await self._store.get_task(task_id)
-        if task is None:
+        if task is None or task.created_by != user_id:
             return "⚠️ that task is gone"
         try:
             if verb == _DELETE:
-                await self._admin.cancel(task.agent, task.id)
+                await self._admin.cancel(task.agent, task.id, created_by=user_id)
                 return f"🗑 **{task.name}** deleted, with its run history"
             if verb == _RUN_NOW:
                 # Asked, not run: the ticker owns firing, and it will pick this
@@ -130,15 +130,18 @@ class TaskScreen:
                     else f"⚠️ **{task.name}** is paused or already running"
                 )
             paused = verb == _PAUSE
-            await self._admin.set_paused(task.agent, task.id, paused)
+            await self._admin.set_paused(task.agent, task.id, paused, created_by=user_id)
             return f"{'⏸' if paused else '▶️'} **{task.name}** {'paused' if paused else 'resumed'}"
         except TaskError as exc:
             return f"⚠️ {exc}"
 
     # -- views --------------------------------------------------------------
 
-    async def _index(self, state: ScreenState, page: int, *, note: str = "") -> View:
-        tasks = await self._store.list_tasks()
+    async def _index(self, state: ScreenState, page: int, *, user_id: str, note: str = "") -> View:
+        # The person's own tasks, in every conversation and of every agent: the
+        # screen is theirs, as the tools are their conversation's. Everyone's
+        # is the operator's view (`impi task list`).
+        tasks = await self._store.list_tasks(created_by=user_id)
         header = await self._header(len(tasks), page, tasks)
         if not tasks:
             return View.of(
@@ -172,10 +175,10 @@ class TaskScreen:
             )
         return View(cards=tuple(cards))
 
-    async def _detail(self, state: ScreenState, task_id: str, *, note: str = "") -> View:
+    async def _detail(self, state: ScreenState, task_id: str, *, user_id: str, note: str = "") -> View:
         task = await self._store.get_task(task_id)
-        if task is None:
-            return await self._index(state.with_data(task=""), 0,
+        if task is None or task.created_by != user_id:
+            return await self._index(state.with_data(task=""), 0, user_id=user_id,
                                      note=note or "⚠️ that task is gone")
         base = state.with_data(task=task.id, value="")
         runs = await self._store.list_runs(task.id, limit=RUNS_SHOWN)

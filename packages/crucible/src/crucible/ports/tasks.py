@@ -55,7 +55,7 @@ class TaskService(Protocol):
     ) -> TaskView:
         """``created_by`` is the person whose turn asks — the tool passes the
         turn's user — and falls back to whoever last wrote in the conversation
-        when nobody is named (the CLI)."""
+        when a caller names nobody."""
         ...
 
     async def watch(

@@ -113,7 +113,8 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   later" and "watch this until it happens", kept apart from the chat ports
   because scheduling is not a chat idea. The scheduler's own ports
   (`scheduler/ports`) add `WatchHook`: the application's answer to "has it
-  happened yet?" for a `watch` task.
+  happened yet?" for a `watch` task — and `TurnHook`, its word right before a
+  `turn` task runs: the scope the turn runs under, or `TurnRefused`.
 - **Engine turn** (`ports/engine_turn`): `TurnRequest` (a turn the engine
   starts by itself — a scheduled task, an event the application reports, the
   answer to a task one agent handed another — with the `EventReport` it is
@@ -136,8 +137,8 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   (`EngineDelegationService.forget`). The engine's own gateways,
   `GATEWAY_DELEGATION` and `GATEWAY_TRUSTED_DELEGATION`, are the doors such a
   turn runs through — the second as the person, with what the asker's trust
-  (`AgentSpec.trusted_agents`) hands over; `ACCOUNTS_HANDED_ATTRIBUTE` says
-  the person's accounts go with the task, and `on_behalf_of_gateway` names the
+  (`AgentSpec.trusted_agents`) hands over; `ACCOUNTS_HANDED_ATTRIBUTE` names
+  the providers whose accounts of the person's go with the task, and `on_behalf_of_gateway` names the
   gateway the person came through. The door's client puts what is the
   person's to see in the asker's conversation: a card on every gateway it is
   live in, the wait on the one the asker's turn runs on (it is a
@@ -585,9 +586,11 @@ model in the loop would only add latency and a chance to name a skill that isn't
 there. See [skills.md](skills.md).
 
 **Scheduled task.** `crucible.scheduler` is one ticker over the task tables in
-the same store. Each pass reads what is due and decides one of four things
+the same store. Each pass reads what is due and decides one of six things
 — the previous run is still going (`overlap`), the process only just started
-(defer), it is later than its grace window (`missed`), or it runs — and every
+(defer), it is later than its grace window (`missed`), it is another replica's
+to run (`owns`, left due), its conversation has a turn going (`busy`, tried a
+tick later), or it runs — and every
 decision writes a row, so "why didn't it run" always has an answer. An occurrence
 is claimed with a compare-and-swap that advances the schedule in the same
 transaction, which is what makes a double fire impossible; the next occurrence is

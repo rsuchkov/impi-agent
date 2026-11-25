@@ -19,12 +19,12 @@ when a release is cut, and `impi update` shows the target version's section.
   seen. A turn into a busy conversation (`ConversationBusy`) is a `busy` run,
   not a failure: the task is tried again a tick later inside its window, and
   `missed` past it. A finished run's notice is claimed before it is said
-  (`take_notice`), so two replicas on one tick say it once. `stop(drain_s=)`
+  (`claim_notice`), so two replicas on one tick say it once. `stop(drain_s=)`
   lets runs in flight finish before cancelling them (`SCHEDULER_DRAIN_S`).
   The tool server logs the reason of a `ToolError` a tool raised after
   running, as it did for `CannotRun`. **Breaks:** `TaskStore.reclaim_orphans`
   and `mark_notified` are gone — `running_runs`, `interrupt_run`,
-  `take_notice`, `untake_notice` in their place; `TaskRunRecord.replica`
+  `claim_notice`, `unclaim_notice` in their place; `TaskRunRecord.replica`
   (a column added on open); the run status `busy`.
 - **Tasks belong to a conversation and a person.** One agent serves many
   people, and its tasks were one list: a name was unique per agent, the
@@ -40,9 +40,9 @@ when a release is cut, and `impi update` shows the target version's section.
   (`ToolContext.conversation_id`) and record the turn's person as the task's
   creator (`created_by=` on `schedule`/`watch`), not whoever last wrote. A
   one-off that ran or was missed is `done`, and finished tasks are pruned
-  after the retention period. **The person behind a scheduled turn.**
+  thirty days after it finished. **The person behind a scheduled turn.**
   `Scheduler(turn_hook=)` asks the application right before a `turn` task
-  runs (`TurnHook.before_turn(task) -> TurnScope | Refused`): the scope the
+  runs (`TurnHook.before_turn(task) -> TurnScope | TurnRefused`): the scope the
   turn runs under, or a refusal that ends the task (`refused`, not a failure)
   and tells the person why. `TurnRequest.task_id` names the task, and
   `TaskRecord.data` carries the application's own note, given at
@@ -57,7 +57,8 @@ when a release is cut, and `impi update` shows the target version's section.
   conversation now (rebuilt on open); `TaskRecord.data` and
   `TaskView.data`; `TurnRequest.task_id`; `TaskAdmin(max_per_conversation=)`;
   the run status `refused`; a scheduled turn's `text` is the engine's
-  phrase and the prompt is its `event`.
+  phrase and the prompt is its `event`; the `/tasks` screen shows the person
+  the tasks they set, not everyone's.
 - **A trusted agent is handed the person's accounts at named providers.**
   `trusted_agents.<name>.connections` names the providers (`[jira]`) whose
   connected accounts go with a task, where it was all of them or none — an

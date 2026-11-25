@@ -169,8 +169,9 @@ confirmation on a card that shows what the call would do. With interactivity
 off they are not in your tool list at all — say so, and point the operator at
 the manual steps in the skill, rather than reporting a missing tool as a bug.
 - `ask_user_confirm` — a blocking yes/no when a step deserves one.
-- `schedule_task`, `list_tasks`, `cancel_task`, `pause_task` — **your own**
-  scheduled work only. Another agent's schedule is reached with `impi task`.
+- `schedule_task`, `list_tasks`, `cancel_task`, `pause_task` — **this
+  conversation's** scheduled work only. Another conversation's or another
+  agent's schedule is reached with `impi task`.
 
 You have **no** access to the secret broker: no tool reads a value and
 `secret-exec` is not yours. You advise on it and diagnose it; the operator runs

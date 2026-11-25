@@ -206,6 +206,10 @@ agent-containers skill's "forgot everything" diagnosis does not apply.
 
 ## 3. A tool is missing or refused
 
+- **`tool <name> refused after running (agent <a>): <reason>`** in the engine
+  log — the tool ran (after a yes, if it asked) and the system it spoke to
+  turned it down; the reason is the one the model read. Not a bug in the
+  engine: the words are the system's.
 - **A skill says something is not configured that plainly is** — a user's
   agent's process inherits only a base set (PATH, HOME, locale, proxies,
   certificates, `PI_*`) plus what is named: `runtime.env` in its `agent.yaml`
@@ -485,6 +489,15 @@ Two or more engines on one store — pods behind a balancer. What the log says:
   The turn still ran, here, and the conversation moved.
 - `replica <id>: another process holds our lease` — two processes drew the same
   id, or one was started twice with one store; restart one.
+- `task <id>: the ownership rule failed; leaving it for another replica` — the
+  application's `owns` rule raised (the registry down, say); the task stays
+  due and another tick asks again.
+- `task <id>: run <id> was lost with its engine` — a scheduled run's replica
+  let its lease lapse (the pod died); another replica closed the run as
+  `interrupted` and told the person. A restart of one pod beside a live one
+  closes nothing of the live one's. `task <id>: nobody owned it for <time>;
+  running here` — a due task no replica took for three ticks (the conversation's
+  owner is gone or the ownership rule says no everywhere) ran where it was seen.
 
 Symptoms: a card's buttons "no longer active" right after a click, on a
 deployment with several pods — the click reached a pod that does not hold the

@@ -183,7 +183,7 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   appends a digest whenever it had to coerce a character, and the store
   enforces uniqueness), so an application may key whatever it holds per
   running turn by that id and resolve it from a tool. What a tool usually
-  needs is already resolved — `ToolContext.channel_id`, `user_id` (who spoke
+  needs is already resolved — `ToolContext.channel_id`, `conversation_id`, `user_id` (who spoke
   last), `files_dir` (where what people sent was saved) and `received_files`
   (what the conversation received, with digests; `read` hands the bytes over
   only while the file is the one that arrived) — when the server was built
@@ -667,10 +667,10 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   while its window lasts. `stop(drain_s=)` lets runs in flight finish before
   cancelling them. **The person behind a scheduled turn** is yours to prove:
   `Scheduler(turn_hook=)` takes a `TurnHook` whose `before_turn(task) ->
-  TurnScope | Refused` is asked right before a `turn` task runs (never for a
+  TurnScope | TurnRefused` is asked right before a `turn` task runs (never for a
   watch, which brought its scope, nor a `prompt` task) — the scope the turn
   runs under, the person proven again with their attributes and secrets as
-  you hold them now, or `Refused(text)`, which ends the task with a `refused`
+  you hold them now, or `TurnRefused(text)`, which ends the task with a `refused`
   row and tells the person your words. The request carries `task_id`, and
   the task carries `data` — an opaque string of yours given to
   `TaskAdmin.schedule_in(data=)` / `watch_in(data=)` (which message was the

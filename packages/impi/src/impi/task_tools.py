@@ -32,13 +32,6 @@ def _describe(view: TaskView) -> dict[str, Any]:
     return described
 
 
-def _conversation_of(ctx: ToolContext) -> str:
-    """The conversation a task tool acts in: the tools never reach past it."""
-    if not ctx.conversation_id:
-        raise ToolError("this call is not from a conversation; tasks belong to one")
-    return ctx.conversation_id
-
-
 @tool
 class ScheduleTask(Tool):
     name: ClassVar[str] = "schedule_task"
@@ -113,7 +106,7 @@ class ListTasks(Tool):
     parameters: ClassVar[dict[str, Any]] = {"type": "object", "properties": {}}
 
     async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
-        views = await ctx.require_tasks().list_tasks(ctx.agent_name, conversation_id=_conversation_of(ctx))
+        views = await ctx.require_tasks().list_tasks(ctx.agent_name, conversation_id=ctx.require_conversation())
         return {"tasks": [_describe(view) for view in views]}
 
 
@@ -133,7 +126,7 @@ class CancelTask(Tool):
     async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
         try:
             view = await ctx.require_tasks().cancel(
-                ctx.agent_name, _require_str(args, "task"), conversation_id=_conversation_of(ctx)
+                ctx.agent_name, _require_str(args, "task"), conversation_id=ctx.require_conversation()
             )
         except TaskError as exc:
             raise ToolError(str(exc)) from exc
@@ -161,7 +154,7 @@ class PauseTask(Tool):
         paused = not bool(args.get("resume"))
         try:
             view = await ctx.require_tasks().set_paused(
-                ctx.agent_name, _require_str(args, "task"), paused, conversation_id=_conversation_of(ctx)
+                ctx.agent_name, _require_str(args, "task"), paused, conversation_id=ctx.require_conversation()
             )
         except TaskError as exc:
             raise ToolError(str(exc)) from exc

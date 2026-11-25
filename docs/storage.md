@@ -35,8 +35,9 @@ at rest; that is the volume's or the disk's to do.
 **Conversation memory is kept until somebody deletes it**, unless you say
 otherwise: `SESSION_RETENTION_DAYS=N` makes the engine forget, at startup,
 every conversation idle for N days or more — its record, the runtime's files
-for it and the files it received, exactly what `impi sessions purge-idle --days N`
-does by hand. An agent in a container of its own keeps its memory in that
+for it and the files it received, what `impi sessions purge-idle --days N`
+does by hand (`impi sessions delete` takes the conversation's scheduled tasks
+along too; the purge leaves them). An agent in a container of its own keeps its memory in that
 container's volume; only its record and its attachments are forgotten there.
 A conversation an agent with `delegation_session: per_conversation` keeps for
 another's tasks (`delegated:<asker>-<digest>` in `impi sessions list`) idles
@@ -149,7 +150,7 @@ One per subject, named the way the SQLite tables are:
 | `processed_posts` | dedup, so a redelivered message is not answered twice; forgotten after `PROCESSED_POSTS_RETENTION_DAYS` |
 | `agents` | the registry, synced from profiles at boot |
 | `tasks` | scheduled work |
-| `task_runs` | run history |
+| `task_runs` | run history, and which replica ran each |
 | `scheduler_heartbeat` | one document; the scheduler's own liveness |
 | `approval_grants` | windows a human left open |
 | `approval_audit` | the ledger of what was asked and how it came out |

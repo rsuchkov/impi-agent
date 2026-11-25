@@ -384,7 +384,7 @@ deployment configured; the engine makes no model calls itself.
 | tool **results** | — | **never stored** by the engine | — |
 | telemetry (a turn ended, a tool ran, what it cost — names, ids, numbers, outcome words) | the log, and with `TELEMETRY_OTLP_ENDPOINT` the tracing collector named | the collector's | the collector's retention |
 | telemetry **content** — what the person wrote, what the agent answered, tool arguments — only with `TELEMETRY_CONTENT=text`, scrubbed of the turn's secrets and of what looks like one (a heuristic, as the log scrub is: a secret in prose or under an innocent name passes), cut at 8000 characters; tool results and the model's thinking never as fields, though an answer may quote one | the same log and collector | the collector's | the collector's retention |
-| a scheduled task's prompt | the provider, at each run | the inventory | until the task is removed |
+| a scheduled task's prompt, who set it, the application's note on it (`data`) | the provider, at each run (the prompt) | the inventory | until the task is removed, or thirty days after a one-off finished |
 | an MCP client's call: what was asked of the agent (as a digest), the turn's steps, and the agent's answer to it ([mcp-gateway.md](mcp-gateway.md)) | the client's model, as the call's result | the inventory (`mcp_turns`), so any replica answers a poll or a wait | ten minutes after the turn ends |
 | who said what to whom (conversation ↔ session, last user) | nowhere | the inventory | until the session is deleted |
 | the broker's ledger (which agent asked for which secret, the command, the decision) | nowhere | the broker's own database | until removed by hand; never holds a value |
@@ -542,7 +542,9 @@ Things the design does not solve, stated so nobody relies on them by accident.
   never in a conversation several people share, whom a turn there would act
   for being unsettled. They are not offered at all
   on the ws and http gateways, whose user ids are whatever the calling program
-  says, nor in a scheduled turn. A connection outlives its owner's chat
+  says, nor in a scheduled turn — unless the application's `TurnHook` proves
+  the person again and gives the turn their scope right before it runs
+  ([tasks.md](tasks.md)); impi wires none. A connection outlives its owner's chat
   account until they disconnect or the provider revokes it, and what the
   provider said of the person at the connect (`account.extra`, a groups
   claim) stays as said until they connect again: a group taken away at the

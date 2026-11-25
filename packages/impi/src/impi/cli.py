@@ -1453,7 +1453,7 @@ def _build_parser() -> argparse.ArgumentParser:
                 "--conversation", required=True,
                 help="conversation id the task belongs to (see `impi task list`)",
             )
-            cmd.add_argument("--name", required=True, help="short name, unique per agent")
+            cmd.add_argument("--name", required=True, help="short name, unique within the conversation")
             cmd.add_argument("--prompt", required=True, help="what the agent should do")
             cmd.add_argument(
                 "--schedule", required=True,
