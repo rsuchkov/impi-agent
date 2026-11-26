@@ -5,6 +5,10 @@ what will ship next; `scripts/release.sh` stamps it with the version and date
 when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
+
+_Nothing yet._
+
+## v0.58.0 — 2026-11-26
 - **`ask_agent` waits by default.** A trusted task ends with the turn that
   asked, so a model that asked without waiting and promised to come back had
   its task called off a second after it answered, and nobody knew. `wait`
