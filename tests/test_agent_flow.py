@@ -2999,3 +2999,49 @@ async def test_the_agents_a_conversation_may_ask_ride_on_the_turns_scope(tmp_pat
         assert runtime.seen == [("jira",), None, ("coder",)]
     finally:
         await store.close()
+
+
+async def test_the_application_is_told_of_the_turn_and_its_flags_a_missing_account_among_them(tmp_path: Path) -> None:
+    """A missing account is the application's to act on (a Connect button
+    under the answer), not a sentence the flow posts; every other flag is said
+    as before, and the hook hears them all."""
+    from crucible.ports.chat.flow import EndedTurn
+    from crucible.turns import TurnRegistry
+
+    registry = TurnRegistry()
+    told: list[EndedTurn] = []
+
+    async def after(ended: EndedTurn) -> None:
+        told.append(ended)
+
+    class _ToolFlags(FakeRuntime):
+        async def run_stateful(self, profile, session_id, message, **kw):
+            scope = registry.current(session_id)
+            assert scope is not None
+            scope.flag("connection_wanted:jira")
+            scope.flag("session_expired")
+            return await super().run_stateful(profile, session_id, message, **kw)
+
+    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    flow = AgentFlow(_ToolFlags(), PROFILE, store, agent_name="assistant", turns=registry, after_turn=after)
+    chat = FakeChat()
+    msg, _ = _scoped("do it", "p1")
+    assert await flow.handle(msg, chat) is TurnOutcome.REPLIED
+    assert chat.notice_codes == ["session_expired"]  # the account is not said; the application shows a button
+    (ended,) = told
+    assert ended.flags == {"connection_wanted:jira", "session_expired"}
+    assert (ended.agent, ended.outcome, ended.user_id, ended.ref) == ("assistant", TurnOutcome.REPLIED, msg.user_id, msg.ref)
+    assert ended.turn_id == "t-1" and ended.conversation_id
+    await store.close()
+
+
+async def test_a_failing_after_turn_hook_costs_the_turn_nothing(tmp_path: Path) -> None:
+    async def broken(ended) -> None:
+        raise RuntimeError("panel down")
+
+    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    flow = AgentFlow(FakeRuntime(), PROFILE, store, agent_name="assistant", after_turn=broken)
+    chat = FakeChat()
+    assert await flow.handle(_dm("hi"), chat) is TurnOutcome.REPLIED
+    assert chat.replies and not chat.notices
+    await store.close()

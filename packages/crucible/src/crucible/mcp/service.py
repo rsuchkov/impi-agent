@@ -39,7 +39,7 @@ from crucible.mcp.protocol import (
     Transport,
 )
 from crucible.mcp.snapshot import Snapshot, digest
-from crucible.mcp.tools import McpTool
+from crucible.mcp.tools import CONNECT_HINT, McpTool
 from crucible.ports.telemetry import McpChecked, Telemetry
 from crucible.tools.base import Tool
 
@@ -88,9 +88,11 @@ class McpServers:
         *,
         transport_factory: TransportFactory = default_transport,
         telemetry: Telemetry | None = None,
+        connect_hint: str = CONNECT_HINT,
     ) -> None:
         self._library = library
         self._telemetry = telemetry  # where a call's and a check's events go (None = nobody listens)
+        self._connect_hint = connect_hint  # what a tool tells the model when the person's account is missing
         self._values = values  # what ${NAME} in a server entry is filled from
         self._transport_factory = transport_factory
         self._servers: dict[str, McpServer] = {}
@@ -109,7 +111,8 @@ class McpServers:
             self._servers[server.name] = server
             snapshot = library.snapshot(server.name)
             self._tools[server.name] = (
-                [McpTool(server, definition, self._caller(server.name), telemetry=telemetry) for definition in snapshot.tools]
+                [McpTool(server, definition, self._caller(server.name), telemetry=telemetry, connect_hint=connect_hint)
+                 for definition in snapshot.tools]
                 if snapshot is not None
                 else []
             )

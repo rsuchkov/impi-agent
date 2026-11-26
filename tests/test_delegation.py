@@ -1500,3 +1500,22 @@ async def test_the_running_tasks_of_a_conversation_are_listed_and_called_off(sto
     await _settled(svc)
     assert await svc.running("assistant", record.runtime_session_id) == []
     assert svc.progress.calls_for(key) is None  # forgotten with the run
+
+
+async def test_a_trusted_tasks_flags_reach_the_askers_turn(store) -> None:
+    """A missing account the specialist ran into is the asker's turn's flag
+    too, for the application to act on after the asker answers."""
+    async def script(msg, chat) -> TurnOutcome:
+        msg.turn.flag("connection_wanted:jira")
+        await chat.post_reply(msg.ref, "I could not reach Jira.")
+        return TurnOutcome.REPLIED
+
+    turns = TurnRegistry()
+    svc, _, _ = _trusting(ScriptedSink(script), store, turns, trust=TrustedAgent("coder"), asker_chat=FakeChat())
+    record, _ = await store.get_or_create("assistant", "d1", "d1", KIND_DM, user_id="u1", gateway=GATEWAY_SLACK)
+    rsid = record.runtime_session_id
+    scope = TurnScope(turn_id="t1")
+    async with turns.bind(rsid, scope, place=TurnPlace(GATEWAY_SLACK, "")):
+        task_id = await svc.ask("assistant", rsid, "coder", "x")
+        (view,) = await svc.await_answers("assistant", rsid, [task_id])
+    assert view.status == DELEGATION_ANSWERED and scope.flags == {"connection_wanted:jira"}

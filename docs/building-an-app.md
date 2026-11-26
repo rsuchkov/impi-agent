@@ -787,7 +787,16 @@ credential, is another user's credential.
   tool leaves a note for the turn: when the turn is over — answered or failed —
   the flow posts one notice per flag, with the flag as its `code` and the
   sentence from `AgentFlow(flag_notices={"session_expired": "…"})` as its text
-  (the flag itself when none is given). The registry also holds **where the
+  (the flag itself when none is given). **After every turn** the flow tells
+  your `AgentFlow(after_turn=async (ended: EndedTurn) -> None)` what ran:
+  the agent, the gateway and the address it answered at, the person, the
+  outcome and the flags its tools left — including the ones the engine itself
+  leaves: a person's missing account at a provider a tool wanted is
+  `connection_wanted:<provider>` (`wanted_connections(ended.flags)` in
+  `crucible.ports.connections`), which the flow posts no notice for, so your
+  hook can put a Connect button under the answer by the fact rather than by
+  the model's words. The flags a trusted task's turn is left reach the
+  asker's turn too, while it is still there. The registry also holds **where the
   turn answers** (`TurnPlace`: the gateway and the thread, bound whether or
   not the message carried a scope): the tool gate, the widgets, the UI bridge
   and the file service post there — in the thread under the person's message
@@ -978,7 +987,9 @@ credential, is another user's credential.
   (Slack: the session `suspended`, its own status for "cannot go on until the
   user intervenes") and busy again once it is answered.
 - **Tools from MCP servers.** `crucible.mcp` ([mcp.md](mcp.md)) is a source
-  of tools for the registry: `mcp = McpServers(McpLibrary(Path(agents) /
+  of tools for the registry (`connect_hint=` is what a tool tells the model to
+  tell a person whose account is missing, in your words — where to connect in
+  your application): `mcp = McpServers(McpLibrary(Path(agents) /
   "_mcp"), values)` reads the servers an operator declared and their pinned
   snapshots, `values` being what a `${MCP_…}` in a server's entry is filled
   from (`impi`: `Settings.mcp_values()`, the process environment then `.env`);
@@ -1141,7 +1152,9 @@ credential, is another user's credential.
   `build_server(connections=connection_access(service, owner_for))`, with
   `owner_for(agent, user_id, turn)` saying whose connections a turn uses — or
   None where nobody's: a gateway whose user ids your calling programs assert,
-  a turn no person started (mark yours in its `TurnScope`). What a tool sees
+  a turn no person started (mark yours in its `TurnScope`). The access a turn
+  gets flags that turn `connection_wanted:<provider>` when `grant` finds no
+  account, for your `after_turn` hook (above). What a tool sees
   (`ConnectionAccess`, `TokenGrant`, `ProviderAccount`) is
   `crucible.ports.connections`, so the tool layer never loads the store. Name
   your settings families in `Settings.APP_SECRET_PREFIXES` (and

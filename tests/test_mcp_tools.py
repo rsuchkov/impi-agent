@@ -161,6 +161,10 @@ async def test_a_header_that_is_the_persons_token_is_filled_per_call_from_their_
     with pytest.raises(ToolError, match="^the user has not connected their gitlab account.*never ask them for a token"):
         await tool.execute(_ctx(connections=_Connections({"gitlab": None}), conversation_kind="dm", direct=True), {"text": "x"})
     assert len(calls.seen) == 1  # nothing was sent without the token
+    # ...in the application's words, when it has its own place to connect.
+    own_words = McpTool(server, ECHO, calls, connect_hint="Ask them to open Accounts on the Home tab.")
+    with pytest.raises(ToolError, match="gitlab account, which gitlab acts as them at. Ask them to open Accounts on the Home tab.$"):
+        await own_words.execute(_ctx(connections=_Connections({"gitlab": None}), conversation_kind="dm", direct=True), {"text": "x"})
 
 
 async def test_a_token_the_server_no_longer_takes_ends_the_connection() -> None:

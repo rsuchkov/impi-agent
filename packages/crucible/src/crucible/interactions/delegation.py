@@ -778,6 +778,7 @@ class EngineDelegationService:
             self._progress.end(entry.to_conversation_id)
             self._in_flight.discard(entry.id)
             if entry.trusted:
+                self._hand_flags_back(entry, message)
                 self._links.release(entry.to_conversation_id)
         ended = replace(
             entry,
@@ -833,6 +834,20 @@ class EngineDelegationService:
                 except Exception:  # noqa: BLE001 - the turn was told to stop; how it ended is nobody's
                     return TurnOutcome.STOPPED
         return await running
+
+    def _hand_flags_back(self, entry: DelegationRecord, message: IncomingMessage) -> None:
+        """The flags the task's turn was left (a missing account, a session
+        gone) are the asker's turn's too, while that turn is still there: what
+        the application acts on after a turn, it acts on for the specialist's
+        as well."""
+        link = self._links.link_for(entry.to_conversation_id)
+        if link is None or link.released or self._turns is None or message.turn is None or not message.turn.flags:
+            return
+        asker = self._turns.current(link.asker_session_id)
+        if asker is None:
+            return
+        for flag in message.turn.flags:
+            asker.flag(flag)
 
     async def _say_called_off(self, entry: DelegationRecord) -> None:
         """Tell the person, where the asker's turn was: a task called off with

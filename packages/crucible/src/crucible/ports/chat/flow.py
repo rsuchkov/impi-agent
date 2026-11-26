@@ -7,7 +7,25 @@ from enum import Enum, auto
 from typing import Protocol, runtime_checkable
 
 from crucible.ports.chat.client import ChatClient
-from crucible.ports.chat.types import IncomingMessage
+from crucible.ports.chat.types import ConversationRef, IncomingMessage
+
+
+@dataclass(frozen=True)
+class EndedTurn:
+    """One turn as the application is told of it right after it ran, whatever
+    it came to: whose it was, where it answered, how it ended, and the flags
+    its tools left (``TurnScope.flag``) — codes the application acts on, a
+    missing account among them (``connection_wanted:<provider>``, from
+    ``crucible.ports.connections``)."""
+
+    agent: str
+    gateway: str
+    ref: ConversationRef
+    conversation_id: str
+    user_id: str
+    outcome: "TurnOutcome"
+    flags: frozenset[str]
+    turn_id: str
 
 
 class TurnOutcome(Enum):

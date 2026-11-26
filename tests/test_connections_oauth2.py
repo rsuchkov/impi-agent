@@ -18,6 +18,7 @@ from crucible.connections import (
 from crucible.connections.oauth2 import OAuth2Config, OAuth2Provider, gitlab
 from crucible.connections.sealing import FernetSealer, new_sealing_key
 from crucible.connections.service import connection_access
+from crucible.ports.connections import wanted_connections
 from crucible.ports.turn import TurnScope
 from tests.fakes.connections import MemoryConnectionStore, MemoryLinkStore
 
@@ -197,6 +198,14 @@ async def test_a_tool_is_handed_the_connections_of_the_person_its_turn_acts_for(
     assert stranger is not None
     with pytest.raises(NotConnected):
         await stranger.grant("gitlab")
+    # Within a turn, a missing account is flagged on it for the application to
+    # act on afterwards — a Connect button by the fact, not by the model's words.
+    scope = TurnScope("t-1")
+    in_turn = access("assistant", "u2", "mattermost", scope)
+    assert in_turn is not None and in_turn.providers == ("gitlab",)
+    with pytest.raises(NotConnected):
+        await in_turn.grant("gitlab")
+    assert scope.flags == {"connection_wanted:gitlab"} and wanted_connections(scope.flags) == ("gitlab",)
     assert access("assistant", "", "mattermost", None) is None  # a turn that acts for nobody
     await mine.forget(grant)
     assert await service.connected("mattermost:u1") == {}

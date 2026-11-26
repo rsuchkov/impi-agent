@@ -8,7 +8,7 @@ Values a tool must never repeat — an access token — travel as ``AccessToken`
 which shows nothing of itself in a log line, a traceback or a pickle.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any, NoReturn, Protocol
 
@@ -104,6 +104,23 @@ class ConnectionAccess(Protocol):
         ...
 
     async def account(self, provider: str) -> ProviderAccount | None: ...
+
+
+# The flag a tool's turn is left when the person has no account at a provider
+# the tool wanted (``NotConnected`` out of ``grant``): ``connection_wanted:``
+# and the provider's name. The flow posts no notice for it; an application
+# reads it after the turn (``AgentFlow(after_turn=)``) and puts a "Connect"
+# button under the answer, by the fact rather than by the model's words.
+CONNECTION_WANTED_FLAG = "connection_wanted:"
+
+
+def connection_wanted(provider: str) -> str:
+    return f"{CONNECTION_WANTED_FLAG}{provider}"
+
+
+def wanted_connections(flags: Collection[str]) -> tuple[str, ...]:
+    """The providers a turn's flags say the person had no account at, in order."""
+    return tuple(sorted(f[len(CONNECTION_WANTED_FLAG):] for f in flags if f.startswith(CONNECTION_WANTED_FLAG)))
 
 
 # (agent, the user the turn acts for, the gateway the conversation is on, the

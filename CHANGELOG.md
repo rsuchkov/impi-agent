@@ -72,6 +72,17 @@ when a release is cut, and `impi update` shows the target version's section.
   The progress is recorded by `DelegationTurnTracer(links, turns, progress)`,
   the tracer for both doors, into the `TaskProgress` the service is handed.
 
+- **A missing account is a fact the application acts on.** A tool's turn is
+  flagged `connection_wanted:<provider>` when `grant` finds the person has no
+  account there (`crucible.ports.connections.wanted_connections` reads the
+  flags); the flow posts no notice for it and tells the application of every
+  turn that ran through `AgentFlow(after_turn=async (EndedTurn) -> None)` —
+  the agent, the address, the person, the outcome, the flags — so a Connect
+  button goes under the answer by the fact, not by the model's words. The
+  flags a trusted task's turn is left reach the asker's turn too, while it is
+  there. What an MCP tool tells the model to tell the person whose account is
+  missing is the application's to word: `McpServers(connect_hint=)`.
+
   **Breaks:** a `Notifier` of your own takes `task` and `run` on
   `announce`; `ask_agent` waits unless `wait: false` is passed;
   `TrustedTurnTracer` is `DelegationTurnTracer(links, turns, progress)` and

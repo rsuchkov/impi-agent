@@ -10,7 +10,7 @@ import contextlib
 import logging
 import secrets
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -50,7 +50,7 @@ from crucible.ports.agent.runtime import TokenUsage
 from crucible.ports.attachments import FileKeeper, ReceivedFiles
 from crucible.ports.chat.client import ChatClient, ConversationView, WhisperedNotices
 from crucible.ports.chat.context import ContextSource, HistorySource
-from crucible.ports.chat.flow import Joined, TurnOutcome, TurnStop
+from crucible.ports.chat.flow import EndedTurn, Joined, TurnOutcome, TurnStop
 from crucible.ports.chat.keying import ConversationKey, PlatformKey
 from crucible.ports.chat.types import (
     KIND_CHANNEL,
@@ -60,6 +60,7 @@ from crucible.ports.chat.types import (
     IncomingMessage,
     PostSnippet,
 )
+from crucible.ports.connections import CONNECTION_WANTED_FLAG
 from crucible.ports.delegation import parent_turn_of
 from crucible.ports.entitlement import (
     ConversationProfiles,
@@ -326,6 +327,7 @@ class AgentFlow:
         tracer: TurnTracer | None = None,
         turns: TurnBinding | None = None,
         flag_notices: Mapping[str, str] | None = None,
+        after_turn: Callable[[EndedTurn], Awaitable[None]] | None = None,
         control: RuntimeControl | None = None,
         history: HistorySource | None = None,
         context: ContextSource | None = None,
@@ -376,6 +378,9 @@ class AgentFlow:
         # has expired"): flag -> sentence. A flag with no sentence is still
         # reported, as itself — the code is what a program acts on.
         self._flag_notices = dict(flag_notices or {})
+        # The application's word after a turn: told of every turn that ran,
+        # with the flags its tools left, once the answer and the notices are out.
+        self._after_turn = after_turn
         # Asked, on a conversation the store already knows, whether the runtime
         # still remembers it, and told to interrupt a turn a person stops. None
         # = trust the store, and nothing here can be stopped.
@@ -556,11 +561,23 @@ class AgentFlow:
         if facts.scope.flags:
             # After the answer or the failure notice: a tool's note about the turn
             # ("your session expired") reads as the footnote it is. Read from the
-            # scope the turn ran under — the one the registry published.
+            # scope the turn ran under — the one the registry published. A
+            # missing account is the application's to act on, not a sentence.
             for flag in sorted(facts.scope.flags):
+                if flag.startswith(CONNECTION_WANTED_FLAG):
+                    continue
                 await chat.post_notice(
                     anchor.ref, self._flag_notices.get(flag, flag), code=flag
                 )
+        if self._after_turn is not None:
+            try:
+                await self._after_turn(EndedTurn(
+                    agent=self._agent_name, gateway=anchor.gateway, ref=anchor.ref,
+                    conversation_id=anchor.conversation_id, user_id=facts.user_id, outcome=outcome,
+                    flags=frozenset(facts.scope.flags), turn_id=facts.scope.turn_id,
+                ))
+            except Exception:  # noqa: BLE001 - the application's hook must not cost the turn
+                logger.exception("the after_turn hook raised for %s/%s", self._agent_name, key)
         return outcome
 
     async def _first_not_admitted(self, msgs: list[IncomingMessage], chat: ChatClient) -> NotAdmitted | None:

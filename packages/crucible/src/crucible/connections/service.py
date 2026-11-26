@@ -98,11 +98,13 @@ from crucible.connections.types import (
 )
 from crucible.ports.connections import (
     AccessToken,
+    ConnectionAccess,
     ConnectionAccessFactory,
     NotConnected,
     ProviderAccount,
     ProviderUnavailable,
     TokenGrant,
+    connection_wanted,
 )
 from crucible.ports.telemetry import ConnectionChanged, Telemetry
 from crucible.ports.turn import TurnScope
@@ -685,9 +687,41 @@ def connection_access(
     a caller's realm — or None for a turn that acts for nobody it can name;
     ``gateway`` is the conversation's."""
 
-    def access(agent: str, user_id: str, gateway: str, turn: TurnScope | None) -> OwnerConnections | None:
+    def access(agent: str, user_id: str, gateway: str, turn: TurnScope | None) -> ConnectionAccess | None:
         owner = owner_for(agent, user_id, gateway, turn)
-        return service.for_owner(owner) if owner else None
+        if not owner:
+            return None
+        owned = service.for_owner(owner)
+        return TurnConnections(owned, turn) if turn is not None else owned
 
     return access
+
+
+class TurnConnections:
+    """A person's connections as one turn's tools get them: the same, and a
+    provider the person turns out to have no account at is flagged on the turn
+    (``connection_wanted:<provider>``) for the application to act on once the
+    turn is over — a Connect button under the answer — by the fact, not by
+    what the model made of the tool's words."""
+
+    def __init__(self, inner: ConnectionAccess, turn: TurnScope) -> None:
+        self._inner = inner
+        self._turn = turn
+
+    @property
+    def providers(self) -> tuple[str, ...]:
+        return self._inner.providers
+
+    async def grant(self, provider: str) -> TokenGrant:
+        try:
+            return await self._inner.grant(provider)
+        except NotConnected:
+            self._turn.flag(connection_wanted(provider))
+            raise
+
+    async def forget(self, grant: TokenGrant) -> None:
+        await self._inner.forget(grant)
+
+    async def account(self, provider: str) -> ProviderAccount | None:
+        return await self._inner.account(provider)
 

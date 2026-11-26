@@ -123,6 +123,14 @@ def requires_confirmation(server: McpServer, definition: ToolDefinition) -> bool
     return destructive(definition) if server.trusted else True
 
 
+# What the model is told to tell the person whose account at a provider is
+# missing, unless the application says it in its own words (``connect_hint``).
+CONNECT_HINT = (
+    "Ask them to connect it in a direct message with you (the connections command); "
+    "never ask them for a token or a password"
+)
+
+
 class McpTool:
     """One definition, as the registry holds it. Not a class per tool: the
     definition is data, so the tool is an instance whose attributes carry it."""
@@ -133,11 +141,15 @@ class McpTool:
     returns_untrusted = True
 
     def __init__(
-        self, server: McpServer, definition: ToolDefinition, call: Caller, *, telemetry: Telemetry | None = None
+        self, server: McpServer, definition: ToolDefinition, call: Caller, *, telemetry: Telemetry | None = None,
+        connect_hint: str = CONNECT_HINT,
     ) -> None:
         self.server = server
         self._call = call
         self._telemetry = telemetry
+        # What the model is told to tell the person when their account at a
+        # provider is missing: the application's words for where to connect.
+        self._connect_hint = connect_hint
         self.name = mcp_tool_name(server.name, definition.name)
         # The headers that are a person's token are filled per call: the tool
         # then needs the connections capability to be advertised at all.
@@ -256,8 +268,7 @@ class McpTool:
                 raise _Declined(
                     "not_connected",
                     f"the user has not connected their {provider} account, which {self.server.name} acts "
-                    "as them at. Ask them to connect it in a direct message with you (the connections "
-                    "command); never ask them for a token or a password"
+                    f"as them at. {self._connect_hint}"
                 ) from exc
             except ProviderUnavailable as exc:
                 raise _Declined("provider_unavailable", f"{provider} did not answer; try again in a minute") from exc
