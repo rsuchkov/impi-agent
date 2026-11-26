@@ -1329,10 +1329,20 @@ async def test_the_ask_and_await_tools_go_through_the_service() -> None:
                 raise self._error
             return [DelegationView(task_id=t, to="jira", status=DELEGATION_ANSWERED, started_at="s", answer="ok") for t in task_ids]
 
+        outlives = False
+
+        def outlives_turn(self, agent, to):
+            return self.outlives
+
     svc = _Trusting()
     asked = await AskAgent().execute(_ctx(svc), {"agent": "jira", "task": "Status of PROJ-7?", "files": ["/tmp/a.md"], "wait": False})
     assert asked["task_id"] == "trusted01" and asked["asked"] == "jira"
     assert '{"task_ids": ["trusted01"]}' in asked["note"] and "ends with your turn" in asked["note"]
+    # A trust whose tasks outlive the turn: the model may promise to report back.
+    svc.outlives = True
+    later = await AskAgent().execute(_ctx(svc), {"agent": "jira", "task": "x", "wait": False})
+    assert "outlives your turn" in later["note"] and "later turn of yours" in later["note"]
+    svc.outlives = False
     # Waiting is the default: the call waits and answers itself, one call, not
     # two — a model that asks and goes on to answer has the answer in hand.
     waited_now = await AskAgent().execute(_ctx(svc), {"agent": "jira", "task": "And PROJ-8?"})
@@ -1420,15 +1430,20 @@ async def test_the_answer_turn_runs_under_the_scope_the_application_gives_or_is_
     sink = ScriptedSink(await _said("fine"))
     dispatcher = FakeTurnDispatcher()
     asker_chat = FakeChat()
-    svc, _, _ = _trusting(sink, store, TurnRegistry(), trust=None, asker_chat=asker_chat, dispatcher=dispatcher, answer_scope=proven)
+    turns = TurnRegistry()
+    svc, _, _ = _trusting(sink, store, turns, trust=None, asker_chat=asker_chat, dispatcher=dispatcher, answer_scope=proven)
     record, _ = await store.get_or_create("assistant", "d1", "d1", KIND_DM, user_id="u1", gateway=GATEWAY_SLACK)
-    task_id = await svc.delegate("assistant", record.runtime_session_id, "coder", "x")
+    # The asker's turn then: a realm since changed, a step-up since gone.
+    async with turns.bind(record.runtime_session_id, TurnScope(turn_id="t0", attributes={"realm": "old", "stepped_up": "1"})):
+        task_id = await svc.delegate("assistant", record.runtime_session_id, "coder", "x")
     await _settled(svc)
     assert asked == [task_id]
     (request,) = dispatcher.requests
     assert request.turn is not None and request.turn.turn_id == f"{task_id}-answer"
-    assert request.turn.secrets.get("jira_token") == "fresh" and request.turn.attributes["realm"] == "acme"
-    assert request.turn.attributes[DELEGATION_TASK_ATTRIBUTE] == task_id  # the task's own facts stay
+    assert request.turn.secrets.get("jira_token") == "fresh"
+    assert request.turn.attributes["realm"] == "acme"  # what the application says now, not what the record kept
+    assert request.turn.attributes["stepped_up"] == "1"  # a fact the hook did not speak to stays as it was
+    assert request.turn.attributes[DELEGATION_TASK_ATTRIBUTE] == task_id  # the task's own mark, always
 
     async def gone(record):
         return TurnRefused("you left the group this assistant serves")

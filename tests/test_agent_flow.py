@@ -3005,13 +3005,13 @@ async def test_the_application_is_told_of_the_turn_and_its_flags_a_missing_accou
     """A missing account is the application's to act on (a Connect button
     under the answer), not a sentence the flow posts; every other flag is said
     as before, and the hook hears them all."""
-    from crucible.ports.chat.flow import EndedTurn
+    from crucible.ports.chat.flow import AfterTurn
     from crucible.turns import TurnRegistry
 
     registry = TurnRegistry()
-    told: list[EndedTurn] = []
+    told: list[AfterTurn] = []
 
-    async def after(ended: EndedTurn) -> None:
+    async def after(ended: AfterTurn) -> None:
         told.append(ended)
 
     class _ToolFlags(FakeRuntime):
@@ -3045,3 +3045,25 @@ async def test_a_failing_after_turn_hook_costs_the_turn_nothing(tmp_path: Path) 
     assert await flow.handle(_dm("hi"), chat) is TurnOutcome.REPLIED
     assert chat.replies and not chat.notices
     await store.close()
+
+
+def test_a_message_joining_a_turn_carries_the_event_it_reports(tmp_path: Path) -> None:
+    """An answer another agent gave reaches a running turn as the prompt would
+    carry it: the quoted report ahead of the speaker line, under the agent's
+    name — not a one-liner with the answer dropped."""
+    from dataclasses import replace
+
+    from crucible.ports.chat.types import EventReport
+
+    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    flow = AgentFlow(FakeRuntime(), PROFILE, store, agent_name="assistant", envelope_tag=lambda: "tag1")
+    plain = _dm("hello")
+    assert flow._render_joined(plain).endswith(": hello")  # noqa: SLF001 - the rendering is what is tested
+    answer = replace(
+        _dm("coder finished task abc123"), username="coder", is_from_bot=True,
+        event=EventReport(source="coder (agent)", text="PROJ-7 is in review."),
+    )
+    rendered = flow._render_joined(answer)  # noqa: SLF001
+    assert "PROJ-7 is in review." in rendered and "event reported by" in rendered and "tag1" in rendered
+    assert rendered.endswith("[@coder (agent)]: coder finished task abc123") or "(agent)" in rendered
+    assert rendered.index("PROJ-7") < rendered.index("coder finished")

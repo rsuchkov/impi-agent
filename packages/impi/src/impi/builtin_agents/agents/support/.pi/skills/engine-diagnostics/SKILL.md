@@ -187,7 +187,9 @@ agent-containers skill's "forgot everything" diagnosis does not apply.
   (120 by default; the clock does not run while a tool runs or a card is up).
   Log line: `pi reported nothing for N.Ns; aborting the stalled turn`. A hang,
   not long work — raising `timeout` would not help; retry, or look at the
-  provider.
+  provider. The fallback models do not take over from a stall unless the
+  runtime's own request timeout (`httpIdleTimeoutMs`, 300 s unless set) comes
+  before `idle_timeout`; `impi health` says so (below).
 - "I thought about it but produced no answer — please try rephrasing" / "I
   looked things up but came back without an answer — please ask again"
   (`empty_answer`) — the model ended the turn with no text: the second sentence
@@ -382,7 +384,12 @@ And from the session check:
   person's conversation ask it, and `list_agents` leaves it out for them
   (working as designed; the application's rule, not the engine's), `asker_turn_ended` in `delegation_status` (the asker answered or
   was stopped before `await_agents`; the trusted task was called off, and the conversation got a notice saying so —
-  `ask_agent` waits for the answer unless called with `wait: false`), a message a person sent while a turn ran
+  `ask_agent` waits for the answer unless called with `wait: false`; a trust with `outlives_turn: true` lets the task
+  go on instead, answered as a later turn), `answer_refused` (the application's `answer_scope` would not have the turn on
+  the answer run — the person left the group, say; they were told in its words; log `task <id>: the turn on the answer
+  was refused: …`), `X is still on task <id> from this conversation; await or cancel that task first` (an agent that
+  keeps one conversation per asking conversation takes one task at a time), `delegation_status` with no id listing the
+  tasks still running from the conversation and what each agent is doing, a message a person sent while a turn ran
   that got no answer until the next one (`JOIN_RUNNING_TURNS` is off, the default — on, it joins the running turn
   and the log says `a message joined the running turn in <agent>/<conversation>`; one the turn never read is
   queued as the next turn), `conversation_forgotten` (the application
@@ -431,6 +438,13 @@ And from the session check:
   in `_extensions/` loads only when named in `RUNTIME_EXTENSIONS`.
 - `fallback models: a: p/m → q/n; …` — the models each running agent moves on
   to when its own fails the way a service fails, as configured.
+- `! a stalled turn is ended by idle_timeout before the runtime's own request
+  timeout (httpIdleTimeoutMs) fails the request … <agent> (idle_timeout Ns,
+  request Ns)` — a model that takes the request and never answers is stopped by
+  the engine as stalled, never failed by the runtime, so the fallback models
+  never run. Set `httpIdleTimeoutMs` below the agent's `idle_timeout` in its
+  `.pi/settings.json` (beside `agent.yaml`) or the runtime's `settings.json`, or
+  raise `idle_timeout`.
 - `! fallback models with no login or definition for their provider where the
   agent runs: a → q/n …` — the runtime will not switch to that model. A login
   in `auth.json` (`impi login`) or, for an agent the engine runs, a definition

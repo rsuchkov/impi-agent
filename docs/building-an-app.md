@@ -611,7 +611,7 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   `DelegationTurnTracer(links, turns, progress)` in the agent's
   `TracerByGateway` for both doors, `GATEWAY_DELEGATION` and
   `GATEWAY_TRUSTED_DELEGATION` (it records what every task's turn is on in the
-  `TaskProgress` you also hand the service as `progress=`, and feeds a trusted
+  `DelegationProgress` you also hand the service as `progress=`, and feeds a trusted
   task's steps into the asker's turn), and let your connection owner rule read
   `ACCOUNTS_HANDED_ATTRIBUTE` with `ON_BEHALF_OF_GATEWAY_ATTRIBUTE`
   (`crucible.ports.delegation`) from the turn: the person's own gateway when a
@@ -788,7 +788,7 @@ credential, is another user's credential.
   the flow posts one notice per flag, with the flag as its `code` and the
   sentence from `AgentFlow(flag_notices={"session_expired": "…"})` as its text
   (the flag itself when none is given). **After every turn** the flow tells
-  your `AgentFlow(after_turn=async (ended: EndedTurn) -> None)` what ran:
+  your `AgentFlow(after_turn=async (ended: AfterTurn) -> None)` what ran:
   the agent, the gateway and the address it answered at, the person, the
   outcome and the flags its tools left — including the ones the engine itself
   leaves: a person's missing account at a provider a tool wanted is

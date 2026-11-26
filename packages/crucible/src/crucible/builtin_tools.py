@@ -518,10 +518,11 @@ class AskAgent(Tool):
         "told to hand over, with no card — its own confirmed tools still ask the person, here in this "
         "conversation. The call waits and returns the agent's answer; with wait: false it returns at "
         "once with a task id, so you can ask several agents in a row and then call await_agents with "
-        "the ids before you answer — a task ends with your turn, so never promise to come back with "
-        "its answer later. Give files by absolute path, from your own working directory, your "
-        "attachments directory or /tmp. An agent you do not trust is handed a task with delegate, "
-        "which asks first."
+        "the ids before you answer. Unless the deployment lets this trust's tasks outlive your turn "
+        "(the answer to a wait: false call says which), a task ends with your turn: never promise to "
+        "come back with its answer later. Give files by absolute path, from your own working "
+        "directory, your attachments directory or /tmp. An agent you do not trust is handed a task "
+        "with delegate, which asks first."
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -555,14 +556,15 @@ class AskAgent(Tool):
         try:
             task_id = await service.ask(ctx.agent_name, ctx.runtime_session_id, other, task, files)
             if not wait:
-                return {
-                    "task_id": task_id,
-                    "asked": other,
-                    "note": (
-                        f"{other} works on it now; the task ends with your turn, so call await_agents with "
-                        f'{{"task_ids": ["{task_id}"]}} before you reply — its answer comes in this turn or not at all'
-                    ),
-                }
+                note = (
+                    f"{other} works on it now and the task outlives your turn: its answer arrives as a later "
+                    "turn of yours, so you may tell the person it is being looked into — or call await_agents "
+                    f'with {{"task_ids": ["{task_id}"]}} to have it in this turn'
+                ) if service.outlives_turn(ctx.agent_name, other) else (
+                    f"{other} works on it now; the task ends with your turn, so call await_agents with "
+                    f'{{"task_ids": ["{task_id}"]}} before you reply — its answer comes in this turn or not at all'
+                )
+                return {"task_id": task_id, "asked": other, "note": note}
             (view,) = await service.await_answers(ctx.agent_name, ctx.runtime_session_id, [task_id])
         except DelegationError as exc:
             raise ToolError(str(exc)) from exc

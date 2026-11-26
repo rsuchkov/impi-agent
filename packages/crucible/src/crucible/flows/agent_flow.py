@@ -50,7 +50,7 @@ from crucible.ports.agent.runtime import TokenUsage
 from crucible.ports.attachments import FileKeeper, ReceivedFiles
 from crucible.ports.chat.client import ChatClient, ConversationView, WhisperedNotices
 from crucible.ports.chat.context import ContextSource, HistorySource
-from crucible.ports.chat.flow import EndedTurn, Joined, TurnOutcome, TurnStop
+from crucible.ports.chat.flow import AfterTurn, Joined, TurnOutcome, TurnStop
 from crucible.ports.chat.keying import ConversationKey, PlatformKey
 from crucible.ports.chat.types import (
     KIND_CHANNEL,
@@ -327,7 +327,7 @@ class AgentFlow:
         tracer: TurnTracer | None = None,
         turns: TurnBinding | None = None,
         flag_notices: Mapping[str, str] | None = None,
-        after_turn: Callable[[EndedTurn], Awaitable[None]] | None = None,
+        after_turn: Callable[[AfterTurn], Awaitable[None]] | None = None,
         control: RuntimeControl | None = None,
         history: HistorySource | None = None,
         context: ContextSource | None = None,
@@ -571,7 +571,7 @@ class AgentFlow:
                 )
         if self._after_turn is not None:
             try:
-                await self._after_turn(EndedTurn(
+                await self._after_turn(AfterTurn(
                     agent=self._agent_name, gateway=anchor.gateway, ref=anchor.ref,
                     conversation_id=anchor.conversation_id, user_id=facts.user_id, outcome=outcome,
                     flags=frozenset(facts.scope.flags), turn_id=facts.scope.turn_id,
@@ -657,10 +657,19 @@ class AgentFlow:
 
     def _render_joined(self, msg: IncomingMessage) -> str:
         """One message as the model is to read it mid-turn: its speaker line,
-        as in a prompt — the conversation is already in the session."""
+        as in a prompt — the conversation is already in the session — with the
+        event it reports, when it reports one (an answer another agent gave),
+        quoted as data ahead of the line, as the prompt renders it."""
         author = f"@{speaker(msg.username)}" if msg.username else speaker(msg.user_id)
+        if msg.is_from_bot:
+            author = f"{author} (agent)"
         when = f" · {_format_time(msg.timestamp)}" if msg.timestamp else ""
-        return f"[{author}{when}]: {quoted(msg.text, inline=True)}"
+        line = f"[{author}{when}]: {quoted(msg.text, inline=True)}"
+        if msg.event is None:
+            return line
+        tag = self._envelope_tag()
+        label = msg.event.label or _LABEL_EVENT.format(source=speaker(msg.event.source))
+        return f"{_context_open(tag, label)}\n{quoted(msg.event.text)}\n{_context_close(tag)}\n{line}"
 
     @staticmethod
     async def _await_posts(facts: _TurnFacts) -> None:

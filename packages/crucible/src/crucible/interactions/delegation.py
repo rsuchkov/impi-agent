@@ -97,6 +97,7 @@ from crucible.ports.delegation import (
     DelegationView,
     FilePreview,
     TrustedLink,
+    TrustedLinks,
     delegated_conversation_key,
     delegation_id,
     per_conversation_key,
@@ -189,15 +190,13 @@ class TrustedLinkRegistry:
         self._links[conversation_id] = link
 
     def release(self, conversation_id: str) -> None:
-        link = self._links.pop(conversation_id, None)
-        if link is not None:
-            link.released = True
+        self._links.pop(conversation_id, None)
 
     def link_for(self, conversation_id: str) -> TrustedLink | None:
         return self._links.get(conversation_id)
 
 
-class TaskProgress:
+class DelegationProgress:
     """What the turn on each task in flight is on, by the conversation key the
     turn runs in: the calls as they come (``TurnCalls``), kept while the task
     runs here, so the asker — or a panel — can be told what the asked agent is
@@ -223,7 +222,7 @@ class DelegationTurnTracer:
     asked agent's name, where the person is watching. It draws nothing of
     its own."""
 
-    def __init__(self, links: TrustedLinkRegistry, turns: TurnFeed, progress: TaskProgress | None = None) -> None:
+    def __init__(self, links: TrustedLinkRegistry, turns: TurnFeed, progress: DelegationProgress | None = None) -> None:
         self._links = links
         self._turns = turns
         self._progress = progress
@@ -232,26 +231,29 @@ class DelegationTurnTracer:
         self, record: SessionRecord, chat: ChatClient, *, anchor: ConversationRef | None = None, gateway: str = "",
     ) -> "ForwardedTrace":
         calls = self._progress.calls_for(record.conversation_id) if self._progress is not None else None
-        return ForwardedTrace(self._turns, self._links.link_for(record.conversation_id), calls)
+        return ForwardedTrace(self._turns, self._links, record.conversation_id, calls)
 
 
 class ForwardedTrace:
     """One task's turn, as the asker's turn sees it: a call started or
     finished, a remark, a call waiting on the person — each under the asked
-    agent's name — and as the task's progress records it. The link is read
-    at every event: a task that outlives the asker's turn loses it mid-way,
-    and feeds nobody from then on."""
+    agent's name — and as the task's progress records it. The link is asked
+    of the registry at every event: a task that outlives the asker's turn
+    loses it mid-way, and feeds nobody from then on."""
 
-    def __init__(self, turns: TurnFeed, link: TrustedLink | None, calls: TurnCalls | None = None) -> None:
+    def __init__(
+        self, turns: TurnFeed, links: TrustedLinks, conversation_id: str, calls: TurnCalls | None = None,
+    ) -> None:
         self._turns = turns
-        self._link = link
+        self._links = links
+        self._conversation_id = conversation_id
         self._calls = calls
 
     def on_event(self, event: object) -> None:
         if self._calls is not None:
             self._calls.on_event(event)
-        link = self._link
-        if link is None or link.released:
+        link = self._links.link_for(self._conversation_id)
+        if link is None:
             return
         if isinstance(event, ToolStarted):
             event = replace(event, caption=f"{link.to} · {event.caption or event.tool}")
@@ -313,7 +315,7 @@ class EngineDelegationService:
         replicas: Replicas | None = None,
         control: RuntimeControl | None = None,
         answer_scope: Callable[[DelegationRecord], Awaitable[TurnScope | TurnRefused]] | None = None,
-        progress: TaskProgress | None = None,
+        progress: DelegationProgress | None = None,
     ) -> None:
         self._presence = presence
         self._sessions = sessions
@@ -340,10 +342,10 @@ class EngineDelegationService:
         # What each task running here is on, as its tracer records it
         # (``DelegationTurnTracer``): the application hands the same registry
         # to both, or reads the service's own.
-        self._progress = progress if progress is not None else TaskProgress()
-        # The trusted tasks that went on past the asker's turn: answered as a
-        # turn of the asker's, as a task handed through a card is.
-        self._detached: set[str] = set()
+        self._progress = progress if progress is not None else DelegationProgress()
+        # The trusted tasks that outlived the asker's turn: answered as a turn
+        # of the asker's, as a task handed through a card is.
+        self._outlived: set[str] = set()
         self._running: set[asyncio.Task] = set()
         # The ends of the trusted tasks in flight, for the turns that await them.
         self._ends: dict[str, asyncio.Future[None]] = {}
@@ -362,7 +364,7 @@ class EngineDelegationService:
         return self._links
 
     @property
-    def progress(self) -> TaskProgress:
+    def progress(self) -> DelegationProgress:
         """What each task running here is on — for the tracer that records it."""
         return self._progress
 
@@ -509,6 +511,10 @@ class EngineDelegationService:
 
     async def status(self, agent: str, runtime_session_id: str, task_id: str) -> DelegationView:
         return self._view(await self._own(agent, runtime_session_id, task_id))
+
+    def outlives_turn(self, agent: str, to: str) -> bool:
+        trust = self._trust_for(agent, to) if self._trust_for is not None else None
+        return trust is not None and trust.outlives_turn
 
     async def running(self, agent: str, runtime_session_id: str) -> Sequence[DelegationView]:
         record = await self._sessions.get_by_runtime_session(runtime_session_id)
@@ -793,9 +799,9 @@ class EngineDelegationService:
         end = self._ends.pop(entry.id, None)
         if end is not None and not end.done():
             end.set_result(None)
-        detached = entry.id in self._detached
-        self._detached.discard(entry.id)
-        if written and (not entry.trusted or detached):
+        outlived = entry.id in self._outlived
+        self._outlived.discard(entry.id)
+        if written and (not entry.trusted or outlived):
             await self._answer(ended)
 
     async def _watched(
@@ -820,7 +826,7 @@ class EngineDelegationService:
                     logger.info("task %s: the asker's turn ended before %s answered; the task goes on, its answer a turn of %s's",
                                 entry.id, entry.to, entry.agent)
                     self._links.release(entry.to_conversation_id)
-                    self._detached.add(entry.id)
+                    self._outlived.add(entry.id)
                     return await running
                 logger.info("task %s: the asker's turn ended before %s answered; the task is called off", entry.id, entry.to)
                 written = await self._store.end_delegation(
@@ -841,7 +847,7 @@ class EngineDelegationService:
         the application acts on after a turn, it acts on for the specialist's
         as well."""
         link = self._links.link_for(entry.to_conversation_id)
-        if link is None or link.released or self._turns is None or message.turn is None or not message.turn.flags:
+        if link is None or self._turns is None or message.turn is None or not message.turn.flags:
             return
         asker = self._turns.current(link.asker_session_id)
         if asker is None:
@@ -879,6 +885,9 @@ class EngineDelegationService:
         report = ended.answer or f"(no answer: the turn ended with {ended.notice or ended.status})"
         # The asker's own facts come back with the answer; the turn it asked
         # from does not — the answer is a turn of the asker's, nobody's child.
+        # What the application says now wins over what the record kept from
+        # then: the person is proven again, and a fact that has since changed
+        # (a step-up gone, a narrower scope) must not come back as it was.
         own = {
             **{k: v for k, v in _attributes_of(ended).items() if k != DELEGATED_FROM_TURN_ATTRIBUTE},
             DELEGATION_TASK_ATTRIBUTE: ended.id,
@@ -896,7 +905,10 @@ class EngineDelegationService:
                 await self._store.save_delegation(replace(ended, notice=ended.notice or NOTICE_ANSWER_REFUSED))
                 await self._say_refused(ended, asked.text)
                 return
-            scope = replace(asked, turn_id=scope.turn_id, attributes={**asked.attributes, **own})
+            scope = replace(
+                asked, turn_id=scope.turn_id,
+                attributes={**own, **asked.attributes, DELEGATION_TASK_ATTRIBUTE: ended.id},
+            )
         request = TurnRequest(
             agent=ended.agent, channel_id=ended.channel_id, conversation_id=ended.conversation_id,
             kind=ended.kind, text=text, message_id=f"{ended.id}-answer",
@@ -1082,6 +1094,6 @@ __all__ = [
     "DelegationTurnTracer",
     "EngineDelegationService",
     "ForwardedTrace",
-    "TaskProgress",
+    "DelegationProgress",
     "TrustedLinkRegistry",
 ]

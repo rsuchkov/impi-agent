@@ -110,6 +110,9 @@ not installed yet.
 - `RUNTIME_FALLBACK_MODELS` — the agent's fallback models, `provider/model`
   comma-separated, without its own model and repeats; only for an agent that
   names some.
+- `RUNTIME_FALLBACK_ON` — the failure texts that move a turn on as well
+  (`runtime.fallback_on`), a JSON list of regular expressions; only beside a
+  chain, and only when the profile names any (the default does).
 - For engine-owned agents (`support`): `AGENTS_PATH` (their editable workspace) and
   `IMPI_ROOT` (the engine checkout, read-only, so `support` can diagnose the engine).
 
@@ -123,7 +126,10 @@ retry continues the turn with the session's *current* model, and an extension
 may change that model between the failure and the retry.
 
 The fallback extension does exactly that. On a run that failed in a way `pi`
-will retry (`isRetryableAssistantError`, the same classifier), it calls
+will retry (`isRetryableAssistantError`, the same classifier) — or whose error
+text matches one of `RUNTIME_FALLBACK_ON`, a failure the runtime would not
+retry but that is, to the person, a service down (a gateway's `There are no
+healthy deployments`) — it calls
 `pi.setModel` with the next model of `RUNTIME_FALLBACK_MODELS`, and `pi`'s own
 retry goes there. Nothing is prompted again, so the conversation's memory
 holds the person's message once; the failed attempt stays in it as an answer

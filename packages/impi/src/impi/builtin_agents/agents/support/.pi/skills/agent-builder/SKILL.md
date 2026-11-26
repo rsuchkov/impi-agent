@@ -42,6 +42,7 @@ runtime:
   model: gpt-6.1-sol         # optional; omit to inherit the engine default — but a
                              # provider needs a model, here or in DEFAULT_MODEL
   # fallback_models: [other-provider/other-model]   # optional; when the model is down
+  # fallback_on: ['There are no healthy deployments']  # optional; error texts that move the turn on too (the default)
   timeout: 180               # seconds of active time per turn (waiting on a person does not count)
   # idle_timeout: 120        # optional; seconds without a word from the model before the turn is stopped as stalled
   # wrap_up_after: 0         # optional; active seconds after which the model is told once to round off (below timeout)
@@ -60,8 +61,9 @@ runtime:
   # confinement: agent        # optional; conversation (default) | agent | off
   # confinement_write: [/srv/reports]   # optional; paths beyond its own
   # network_ports: [8080]      # optional; TCP ports beside RUNTIME_NETWORK_PORTS it may connect to
-  # trusted_agents: {jira: {secrets: [jira_token], connections: [jira], context: conversation}}
-  #                            # optional; agents asked with no card, as the person, with what each is handed
+  # trusted_agents: {jira: {secrets: [jira_token], connections: [jira], context: conversation, outlives_turn: false}}
+  #                            # optional; agents asked with no card, as the person, with what each is handed;
+  #                            # outlives_turn: true lets a task not awaited go on after the asker's turn
   # delegation_session: per_task  # optional; per_conversation = one session per asking conversation for tasks handed to it
                                   # (its memory outlives the asker's; an application starting a conversation over forgets both)
   # shared_dirs: [crm-code]    # optional; directories shared with every agent naming the same —
@@ -211,8 +213,15 @@ mounted and reloads as usual.
 - `runtime.fallback_models` in `agent.yaml` (`provider/model`, in order) /
   `AGENTS_FALLBACK_MODELS__<NAME>` / `DEFAULT_FALLBACK_MODELS` for every agent —
   where a turn goes when the agent's model is overloaded, rate-limited,
-  failing or unreachable. Not for a spent quota or a refused key. Each model needs a login
-  the runtime has; `impi health` names one that does not.
+  failing or unreachable — or answers with a text `runtime.fallback_on` names
+  (regular expressions; by default LiteLLM's `There are no healthy deployments`,
+  a 400 the runtime would not retry on its own). Not for a spent quota or a
+  refused key. Each model needs a login the runtime has; `impi health` names
+  one that does not. A model that takes the request and never answers reaches
+  the fallbacks only if the runtime's own request timeout (`httpIdleTimeoutMs`,
+  300 s unless set) comes before `idle_timeout`: `impi health` warns when it
+  does not — set `httpIdleTimeoutMs` below `idle_timeout` in the agent's
+  `.pi/settings.json`, or raise `idle_timeout`.
 - Shared extensions live at `$AGENTS_PATH/_extensions/<name>/index.ts` and load only
   when the operator names them in `RUNTIME_EXTENSIONS` in `.env` — writing one is
   not enabling it; say so, and that a restart follows. Once named, it loads for

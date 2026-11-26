@@ -114,7 +114,8 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   because scheduling is not a chat idea. The scheduler's own ports
   (`scheduler/ports`) add `WatchHook`: the application's answer to "has it
   happened yet?" for a `watch` task — and `TurnHook`, its word right before a
-  `turn` task runs: the scope the turn runs under, or `TurnRefused`.
+  `turn` task runs: the scope the turn runs under, or `TurnRefused`
+  (`ports/turn`; the delegation service's `answer_scope` answers with the same).
 - **Engine turn** (`ports/engine_turn`): `TurnRequest` (a turn the engine
   starts by itself — a scheduled task, an event the application reports, the
   answer to a task one agent handed another — with the `EventReport` it is
@@ -147,7 +148,7 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   of such codes), which the asker reads from the task instead.
   `interactions/delegation` is the service over the sinks, the store
   (`DelegationRecord`) and the turn dispatcher, with `TrustedLinkRegistry`,
-  `TaskProgress` (what each task's turn is on, for the asker to ask after) and
+  `DelegationProgress` (what each task's turn is on, for the asker to ask after) and
   the `DelegationTurnTracer` that records it and feeds a trusted task's steps
   into the asker's turn.
 - **Entitlement** (`ports/entitlement`): `Entitlement` (what one conversation

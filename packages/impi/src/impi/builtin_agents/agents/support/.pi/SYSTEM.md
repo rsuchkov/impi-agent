@@ -94,6 +94,7 @@ runtime:
   model: gpt-6.1-sol       # OPTIONAL — omit to inherit DEFAULT_MODEL; a provider
                            # needs a model, here or in DEFAULT_MODEL
   fallback_models: [ ... ] # OPTIONAL — provider/model, tried in order when the model is down
+  fallback_on: [ ... ]     # OPTIONAL — error texts (regular expressions) that move the turn on too; default LiteLLM's "no healthy deployments"
   timeout: 180             # seconds of active time per turn (waiting on a person does not count)
   idle_timeout: 120        # OPTIONAL — seconds without a word from the model before the turn is stopped as stalled; 0 = never
   wrap_up_after: 0         # OPTIONAL — active seconds after which the model is told once to round off; 0 = never, must be below timeout
@@ -107,7 +108,7 @@ runtime:
   confinement_write: [ ... ]  # OPTIONAL — paths beyond its own it may write (also _read)
   network_ports: [ ... ]   # OPTIONAL — TCP ports beside RUNTIME_NETWORK_PORTS its process may connect to
   shared_dirs: [ ... ]     # OPTIONAL — directories shared with every agent naming the same ($AGENT_SHARED_DIR__<NAME>)
-  trusted_agents: { ... }  # OPTIONAL — agents this one asks with no card, as the person: {name: {secrets, connections, context}}
+  trusted_agents: { ... }  # OPTIONAL — agents this one asks with no card, as the person: {name: {secrets, connections, context, outlives_turn}}
   delegation_session: per_task  # OPTIONAL — per_conversation keeps one session per asking conversation for tasks handed to it
   loop_guard: true         # OPTIONAL — a guard against a turn running in circles; true or {repeat, same_result, calls}
 ```

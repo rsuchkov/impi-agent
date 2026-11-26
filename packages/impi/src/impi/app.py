@@ -71,9 +71,9 @@ from crucible.interactions import (
     TraceScreen,
 )
 from crucible.interactions.delegation import (
+    DelegationProgress,
     DelegationTurnTracer,
     EngineDelegationService,
-    TaskProgress,
     TrustedLinkRegistry,
 )
 from crucible.interactions.files import ChatFileService, default_roots
@@ -435,7 +435,7 @@ def _build_unit(
     replicas: Replicas | None = None,
     forwarder: HubForwarder | None = None,
     trusted: TrustedLinkRegistry,
-    task_progress: TaskProgress,
+    delegation_progress: DelegationProgress,
 ) -> AgentUnit:
     profile = profiles.build(spec)
     # An agent whose profile gives a gateway fewer tools runs each conversation
@@ -525,7 +525,7 @@ def _build_units(
     replicas: Replicas | None = None,
     forwarder: HubForwarder | None = None,
     trusted: TrustedLinkRegistry,
-    task_progress: TaskProgress,
+    delegation_progress: DelegationProgress,
 ) -> list[AgentUnit]:
     units: list[AgentUnit] = []
     for spec in specs:
@@ -578,8 +578,8 @@ def _build_units(
             tracer=TracerByGateway(
                 {
                     **({GATEWAY_HTTP: http_turns} if http_turns is not None and GATEWAY_HTTP in handles else {}),
-                    GATEWAY_DELEGATION: DelegationTurnTracer(trusted, turns, task_progress),
-                    GATEWAY_TRUSTED_DELEGATION: DelegationTurnTracer(trusted, turns, task_progress),
+                    GATEWAY_DELEGATION: DelegationTurnTracer(trusted, turns, delegation_progress),
+                    GATEWAY_TRUSTED_DELEGATION: DelegationTurnTracer(trusted, turns, delegation_progress),
                 },
                 default=tracer,
             ),
@@ -588,7 +588,7 @@ def _build_units(
             posting_tools=_posting_tools(tools), tools=tools,
             file_keeper=file_keeper, received_files_of=received_files_of, telemetry=telemetry,
             telemetry_content=telemetry_content, join_running_turns=settings.join_running_turns, keying=_keying(settings),
-            replica=replica, replicas=replicas, forwarder=forwarder, trusted=trusted, task_progress=task_progress,
+            replica=replica, replicas=replicas, forwarder=forwarder, trusted=trusted, delegation_progress=delegation_progress,
         )
         for kind in handles:
             if kind in CONNECTION_GATEWAYS:
@@ -930,9 +930,9 @@ def build_app(settings: ImpiSettings) -> App:
     # asker is, the tracer shows their steps in the asker's turn — and records
     # what every task's turn is on, for the asker to ask after.
     trusted = TrustedLinkRegistry()
-    task_progress = TaskProgress()
+    delegation_progress = DelegationProgress()
     units = _build_units(
-        specs, configs, engine_names, trusted=trusted, task_progress=task_progress,
+        specs, configs, engine_names, trusted=trusted, delegation_progress=delegation_progress,
         settings=settings, runtime=runtime, control=runtime, sessions=sessions,
         gateway_factory=gateway_factory, tools=tools, file_keeper=attachments,
         received_files_of=attachments.received_files_of if attachments is not None else None,
@@ -1002,7 +1002,7 @@ def build_app(settings: ImpiSettings) -> App:
             # Among replicas a task's record names the one running it, and a
             # restart here ends only the tasks of replicas whose lease lapsed.
             replica=replica.id if replica is not None else "", replicas=sessions if replica is not None else None,
-            control=runtime, progress=task_progress,
+            control=runtime, progress=delegation_progress,
         )
         if delegation_on else None
     )

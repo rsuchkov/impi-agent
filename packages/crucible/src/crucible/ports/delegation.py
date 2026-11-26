@@ -145,7 +145,7 @@ class FilePreview:
     digest: str = ""
 
 
-@dataclass
+@dataclass(frozen=True)
 class TrustedLink:
     """A trusted task in flight, as the door's chat client and the tracer see
     it: whose turn asked (the asker and its runtime session), whom it went to,
@@ -153,9 +153,9 @@ class TrustedLink:
     the asker's own client and the place its turn answers. ``elsewhere`` is
     the conversation on the other gateways it is live in, each as the asker's
     client there and its address: a card is copied to each, as the asker's
-    own card is, and nothing else goes there. ``released`` is set when the
-    task went on past the asker's turn: whoever still holds the link feeds
-    that turn nothing more."""
+    own card is, and nothing else goes there. The registry drops the link
+    when the task ends or goes on past the asker's turn: whoever asks for it
+    then finds none, and feeds that turn nothing more."""
 
     asker: str
     asker_session_id: str
@@ -163,7 +163,6 @@ class TrustedLink:
     poster: ChatClient
     ref: ConversationRef
     elsewhere: tuple[tuple[ChatClient, ConversationRef], ...] = ()
-    released: bool = False
 
 
 class TrustedLinks(Protocol):
@@ -234,6 +233,12 @@ class DelegationService(Protocol):
     async def running(self, agent: str, runtime_session_id: str) -> Sequence[DelegationView]:
         """The tasks this conversation handed on that are still running, oldest
         first, each with what its agent is on right now."""
+        ...
+
+    def outlives_turn(self, agent: str, to: str) -> bool:
+        """Whether a task ``agent`` asks ``to`` for and does not await goes on
+        once the asker's turn ends (the trust's ``outlives_turn``), or is
+        called off with it."""
         ...
 
     async def cancel(self, agent: str, runtime_session_id: str, task_id: str) -> bool:
