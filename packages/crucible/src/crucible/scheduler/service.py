@@ -666,6 +666,7 @@ class Scheduler:
                     await self._notifier.announce(
                         run.agent, channel_id=task.channel_id,
                         conversation_id=task.conversation_id, kind=task.kind, text=text,
+                        task=task, run=run,
                     )
                 except Exception:
                     logger.warning("could not deliver the notice for run %s",

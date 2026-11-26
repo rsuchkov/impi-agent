@@ -1097,3 +1097,48 @@ def test_the_loop_guard_reaches_the_drivers_profile() -> None:
     )
     assert build_pi_profile(spec).loop_guard == {"repeat": 2, "same_result": 2, "calls": 5}
     assert build_pi_profile(dataclasses.replace(spec, loop_guard=None)).loop_guard is None
+
+
+async def test_the_named_failures_go_to_the_process_beside_the_chain(monkeypatch) -> None:
+    from crucible.runtimes.pi.runtime import FALLBACK_MODELS_ENV, FALLBACK_ON_ENV
+
+    captured: list = []
+
+    async def fake_open(self, request):
+        captured.append(request)
+        return SimpleNamespace()
+
+    monkeypatch.setattr("crucible.runtimes.pi.hosts.local.LocalHost.open", fake_open)
+    rt = PiRuntime()
+    await rt._spawn_session(
+        dataclasses.replace(_profile(), fallback_models=("a/x",), fallback_on=("no healthy deployments", "down$")), "assistant--c1",
+    )
+    await rt._spawn_session(dataclasses.replace(_profile(), fallback_models=("a/x",), fallback_on=()), "assistant--c2")
+    await rt._spawn_session(dataclasses.replace(_profile(), fallback_on=("no healthy deployments",)), "assistant--c3")
+    named, bare, no_chain = captured
+    assert named.env[FALLBACK_MODELS_ENV] == "a/x" and named.env[FALLBACK_ON_ENV] == '["no healthy deployments", "down$"]'
+    assert FALLBACK_ON_ENV not in bare.env  # the runtime's classifier alone
+    assert FALLBACK_ON_ENV not in no_chain.env and FALLBACK_MODELS_ENV not in no_chain.env  # nothing to move on to
+
+
+def test_the_runtimes_request_timeout_is_read_from_its_settings(tmp_path: Path) -> None:
+    from crucible.runtimes.pi.settings import (
+        DEFAULT_REQUEST_IDLE_TIMEOUT_S,
+        request_idle_timeout_s,
+    )
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    profile = tmp_path / "profiles" / "assistant"
+    (profile / ".pi").mkdir(parents=True)
+    assert request_idle_timeout_s(profile, agent_dir) == DEFAULT_REQUEST_IDLE_TIMEOUT_S  # nothing written: the runtime's own
+    (agent_dir / "settings.json").write_text('{"httpIdleTimeoutMs": 90000, "cacheWarming": "off"}')
+    assert request_idle_timeout_s(profile, agent_dir) == 90.0
+    (profile / ".pi" / "settings.json").write_text('{"httpIdleTimeoutMs": 15000}')
+    assert request_idle_timeout_s(profile, agent_dir) == 15.0  # the profile's over the global
+    (profile / ".pi" / "settings.json").write_text('{"httpIdleTimeoutMs": 0}')
+    assert request_idle_timeout_s(profile, agent_dir) is None  # never
+    (profile / ".pi" / "settings.json").write_text('{"httpIdleTimeoutMs": "soon"}')
+    assert request_idle_timeout_s(profile, agent_dir) == DEFAULT_REQUEST_IDLE_TIMEOUT_S  # refused by the runtime too
+    (profile / ".pi" / "settings.json").write_text("not json")
+    assert request_idle_timeout_s(profile, agent_dir) == 90.0  # unreadable: as if absent

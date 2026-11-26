@@ -14,7 +14,7 @@ from typing import Protocol
 from crucible.ports.agent.runtime import AgentResult
 from crucible.ports.chat.types import EventReport
 from crucible.ports.turn import TurnScope
-from crucible.store.base import TaskRecord
+from crucible.store.base import TaskRecord, TaskRunRecord
 
 
 class PromptRunner(Protocol):
@@ -30,14 +30,18 @@ class Notifier(Protocol):
     Two verbs, for the same reason ChatClient has both: ``deliver`` carries the
     agent's own prose from a memoryless run and is rendered as a reply, while
     ``announce`` is engine chrome — why a run did not happen — and goes out
-    verbatim."""
+    verbatim. ``announce`` is handed the task and the run the text is about
+    (its name, its creator, the application's ``data``; the run's status and
+    detail), for an application that says it in words of its own: the task
+    may be finished (``done``) by then, and found by nothing but its record."""
 
     async def deliver(
         self, agent: str, *, channel_id: str, conversation_id: str, kind: str, text: str
     ) -> None: ...
 
     async def announce(
-        self, agent: str, *, channel_id: str, conversation_id: str, kind: str, text: str
+        self, agent: str, *, channel_id: str, conversation_id: str, kind: str, text: str,
+        task: TaskRecord, run: TaskRunRecord,
     ) -> None: ...
 
 

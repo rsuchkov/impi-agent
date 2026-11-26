@@ -59,10 +59,6 @@ ASSISTANT_TEXT_END = "text_end"
 ASSISTANT_TEXT_DONE = "text_done"
 ASSISTANT_TEXT_DELTA = "text_delta"
 
-# Unicode line separators are not valid JSONL framing and must be rejected.
-_FORBIDDEN_LINE_SEPARATORS = ("\u2028", "\u2029")
-
-
 def new_command_id() -> str:
     return uuid.uuid4().hex
 
@@ -176,12 +172,10 @@ class PiEvent:
 def parse_line(line: str) -> PiEvent:
     """Parse one stdout line into a ``PiEvent``.
 
-    Strips an optional trailing ``\\r`` (CRLF tolerance) but rejects Unicode
-    line separators, which are not valid JSONL framing.
+    Strips an optional trailing ``\\r`` (CRLF tolerance). A line is what the
+    transport cut at ``\\n``; a Unicode line separator (U+2028, U+2029) inside
+    it is a character of a JSON string, which the runtime writes as it is.
     """
-    if any(sep in line for sep in _FORBIDDEN_LINE_SEPARATORS):
-        raise PiProtocolError("Line contains a forbidden Unicode line separator")
-
     stripped = line.rstrip("\r\n")
     if not stripped.strip():
         raise PiProtocolError("Empty line")

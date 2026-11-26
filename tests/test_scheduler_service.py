@@ -102,12 +102,14 @@ class FakePrompts:
 class FakeNotifier:
     def __init__(self) -> None:
         self.posts: list[tuple[str, str]] = []  # (agent, text), either verb
+        self.about: list[tuple[str, str, str]] = []  # (task id, task state, run status) announce was handed
 
     async def deliver(self, agent, *, channel_id, conversation_id, kind, text) -> None:
         self.posts.append((agent, text))
 
-    async def announce(self, agent, *, channel_id, conversation_id, kind, text) -> None:
+    async def announce(self, agent, *, channel_id, conversation_id, kind, text, task, run) -> None:
         self.posts.append((agent, text))
+        self.about.append((task.id, task.state, run.status))
 
 
 def _task(clock: Clock, **over) -> TaskRecord:
@@ -1252,6 +1254,9 @@ async def test_a_busy_window_is_measured_from_the_first_attempt(store) -> None:
     task = await store.get_task("tsk_1")
     assert task is not None and (task.state, task.busy_since, task.next_run_at) == (STATE_DONE, "", None)
     assert any("did not run" in text for _, text in kw["notifier"].posts)
+    # The notice comes with its task and run: the task is done by now, and an
+    # application saying this in its own words finds it by nothing else.
+    assert kw["notifier"].about == [("tsk_1", STATE_DONE, RUN_MISSED)]
 
 
 async def test_finished_tasks_are_forgotten_on_the_tick_hourly(store) -> None:

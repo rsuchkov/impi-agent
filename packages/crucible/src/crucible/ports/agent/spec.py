@@ -14,6 +14,10 @@ from pathlib import Path
 from crucible.ports.agent.confinement import ConfinementLevel
 
 DEFAULT_IDLE_TIMEOUT_S = 120.0
+# The failure texts a turn moves on to a fallback model for, beside what the
+# runtime retries on its own: a gateway answering a request error for a model
+# it cannot reach (LiteLLM's wording) is, to the person, a service that is down.
+DEFAULT_FALLBACK_ON = ("There are no healthy deployments",)
 # The levels ``AgentSpec.thinking`` may name, least to most. The scale is the
 # port's; a runtime driver maps it onto its own setting (one driver's happens
 # to spell the same words).
@@ -129,6 +133,10 @@ class AgentSpec:
     # ``provider/model`` (``model_ref.check_model_ref``). The runtime skips
     # the agent's own model and repeats when it starts a process.
     fallback_models: tuple[str, ...] = ()
+    # Regular expressions over a failure's text: one that matches moves the
+    # turn on to the fallback models as a retried failure does, whatever the
+    # runtime's own classifier says of it (``runtime.fallback_on``).
+    fallback_on: tuple[str, ...] = DEFAULT_FALLBACK_ON
     # How much the model reasons before it answers, one of ``THINKING_LEVELS``;
     # "" = the runtime's own default. A level, not a token count: the runtime
     # knows what each means for the model at hand.

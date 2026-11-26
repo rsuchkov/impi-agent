@@ -31,6 +31,8 @@ runtime:
   model: gpt-6.1-sol      # OPTIONAL — omit for the default; agents may run different models.
                           # A provider needs a model, here or in DEFAULT_MODEL
   fallback_models: [other-provider/other-model]  # optional; tried in order when the model is down
+  fallback_on: ['There are no healthy deployments']  # optional; failure texts (regular expressions)
+                          # that move the turn on too, beside what the runtime retries; this is the default
   timeout: 180            # seconds per turn (active time: waiting on a person does not count)
   idle_timeout: 120       # optional; seconds without a sign of life from the model — no text,
                           # no reasoning, no tool activity — before the turn is called stalled and
@@ -87,6 +89,22 @@ still ends the turn. Each model needs a login or a definition the runtime has
 where the agent runs (`impi doctor` — `impi health` in a source checkout —
 names one that does not). The deployment can set one list for every agent
 (`DEFAULT_FALLBACK_MODELS`); `AGENTS_FALLBACK_MODELS__<AGENT>` overrides an agent.
+
+`fallback_on` names failures the runtime would not retry but that are, to the
+person, a service that is down: regular expressions over the error's text, and
+one that matches moves the turn on as a retried failure does. The default is a
+gateway's word for a model it cannot reach (LiteLLM's `There are no healthy
+deployments`); `[]` leaves the runtime's own judgement alone.
+
+A model that takes the request and never answers is a failure only once the
+runtime's own request timeout fails it — `httpIdleTimeoutMs` in the runtime's
+`settings.json`, 300 seconds unless set — and `idle_timeout` ends the turn as
+stalled before that, so the fallback models never get their turn. For an agent
+with `fallback_models`, keep `httpIdleTimeoutMs` below its `idle_timeout`: in
+the agent's own `.pi/settings.json` beside `agent.yaml` (that file is the
+runtime's, read for the agent's process alone), or in the runtime's global
+settings. `impi doctor` and the engine's start-up log warn when the order is
+the other way round.
 
 ### Loop guard
 
@@ -322,11 +340,11 @@ the person's; an agent named that does not run here is refused when asked.
 The tools need what `delegate` needs — `INTEGRATIONS_ENABLED=true`, and a
 gateway other than `ws`. The asker then has two more
 tools: **`ask_agent`** (agent, task, files, wait) hands a task to a trusted
-agent with **no card**; with `wait: true` it waits and returns the answer in
-the same call, without it returns a task id at once, so the asker can ask
-several agents in a row; **`await_agents`** (task ids) waits until they have
-ended and returns each one's status, answer and notice — the asker's turn waits on
-them the way it waits on a card, its own timeout paused. The trusted agent's
+agent with **no card**; it waits and returns the answer in the same call, and
+with `wait: false` returns a task id at once, so the asker can ask several
+agents in a row; **`await_agents`** (task ids) waits until they have ended and
+returns each one's status, answer and notice — the asker's turn waits on them
+the way it waits on a card, its own timeout paused. The trusted agent's
 turn runs through its own door, `trusted-delegation`, **as the person**: with
 the named secrets of the asker's turn (the same values, in memory, never
 stored), the person's connected accounts at the providers `connections`
@@ -355,8 +373,10 @@ which keep no thread the engine can read; a direct message answered in a thread
 hands that thread. **A trusted task ends
 with the asker's turn**: if the asker answers without awaiting, or is stopped,
 the tasks still running are called off (`asker_turn_ended`), since what they
-were handed was that turn's. `delegate` to a trusted agent still works as to
-any other — with a card, as a turn of its own, nothing of the person's.
+were handed was that turn's — and the person is told so in the conversation,
+since the asker may have promised an answer. `delegate` to a trusted agent
+still works as to any other — with a card, as a turn of its own, nothing of
+the person's.
 
 An agent asked again and again from one conversation — with `ask_agent` or
 `delegate` — can keep

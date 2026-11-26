@@ -381,7 +381,8 @@ And from the session check:
   the application's entitlement (`Entitlement.agents`) does not let this
   person's conversation ask it, and `list_agents` leaves it out for them
   (working as designed; the application's rule, not the engine's), `asker_turn_ended` in `delegation_status` (the asker answered or
-  was stopped before `await_agents`; the trusted task was called off), a message a person sent while a turn ran
+  was stopped before `await_agents`; the trusted task was called off, and the conversation got a notice saying so —
+  `ask_agent` waits for the answer unless called with `wait: false`), a message a person sent while a turn ran
   that got no answer until the next one (`JOIN_RUNNING_TURNS` is off, the default — on, it joins the running turn
   and the log says `a message joined the running turn in <agent>/<conversation>`; one the turn never read is
   queued as the next turn), `conversation_forgotten` (the application

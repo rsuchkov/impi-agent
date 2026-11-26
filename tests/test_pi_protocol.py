@@ -110,9 +110,11 @@ def test_parse_empty_line_raises() -> None:
         protocol.parse_line("   \n")
 
 
-def test_parse_rejects_unicode_line_separator() -> None:
-    with pytest.raises(PiProtocolError):
-        protocol.parse_line('{"type": "agent_start"}' + "\u2028")
+def test_parse_keeps_a_unicode_line_separator_inside_a_string() -> None:
+    """The runtime does not escape U+2028/U+2029 in JSON strings; the line was
+    cut at a newline, so they are text — a task's text, say — not framing."""
+    event = protocol.parse_line('{"type": "message_end", "text": "one\u2028two\u2029three"}\n')
+    assert event.type == "message_end" and event.raw["text"] == "one\u2028two\u2029three"
 
 
 def test_prompt_carries_images_as_base64_content_blocks() -> None:

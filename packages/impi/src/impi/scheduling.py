@@ -21,6 +21,8 @@ from crucible.ports.turn import TurnScope
 from crucible.store.base import (
     GatewayAddress,
     SessionStore,
+    TaskRecord,
+    TaskRunRecord,
     derive_runtime_session_id,
     gateway_addresses,
 )
@@ -143,7 +145,8 @@ class PresenceNotifier:
         )
 
     async def announce(
-        self, agent: str, *, channel_id: str, conversation_id: str, kind: str, text: str
+        self, agent: str, *, channel_id: str, conversation_id: str, kind: str, text: str,
+        task: TaskRecord, run: TaskRunRecord,
     ) -> None:
         poster = self._require(agent)
         await poster.post_notice(

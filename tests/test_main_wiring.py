@@ -865,14 +865,26 @@ def test_the_fallback_report_covers_running_agents_with_a_chain(tmp_path: Path) 
     specs = [spec("a", "p/x", "q/y"), spec("b"), spec("off", "q/y"), spec("boxed", "d/z")]
     # "d" is defined here (models.json) but an agent in its own container
     # gets the credential file alone.
-    line, warning = fallback_report(
+    line, warnings = fallback_report(
         specs, {"a": cfg, "b": cfg, "off": None, "boxed": cfg},
         providers_for=lambda name: {"p"} if name == "boxed" else {"p", "d"},
     )
     assert line == "fallback models: a: p/x → q/y; boxed: d/z"  # b names none, off does not run
-    assert warning is not None and "a → q/y" in warning and "boxed → d/z" in warning
+    (warning,) = warnings
+    assert "a → q/y" in warning and "boxed → d/z" in warning
     assert "p/x" not in warning
-    assert fallback_report([spec("b")], {"b": cfg}, providers_for=lambda name: ()) == (None, None)
+    assert fallback_report([spec("b")], {"b": cfg}, providers_for=lambda name: ()) == (None, [])
+    # The runtime fails a silent request after its own timeout; a turn ended
+    # as stalled before that never reaches the fallback models.
+    _, timing = fallback_report(
+        [spec("a", "p/x")], {"a": cfg}, providers_for=lambda name: {"p"},
+        request_timeout_for=lambda s: 300.0,
+    )
+    assert len(timing) == 1 and "a (idle_timeout 120s, request 300s)" in timing[0] and "httpIdleTimeoutMs" in timing[0]
+    _, never = fallback_report([spec("a", "p/x")], {"a": cfg}, providers_for=lambda name: {"p"}, request_timeout_for=lambda s: None)
+    assert "request never" in never[0]
+    _, fine = fallback_report([spec("a", "p/x")], {"a": cfg}, providers_for=lambda name: {"p"}, request_timeout_for=lambda s: 90.0)
+    assert fine == []
 
 
 def test_configured_providers_are_the_logins_and_the_definitions(tmp_path: Path) -> None:

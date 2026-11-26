@@ -77,7 +77,11 @@ and the `agent.yaml` key behind it:
   (`stalled`) — no text, reasoning or tool activity for `runtime.idle_timeout`
   seconds (120 by default; not counted while a tool runs or a card is up); the
   log says `pi reported nothing for Ns; aborting the stalled turn`. A hang,
-  not long work: raising `timeout` would not have helped.
+  not long work: raising `timeout` would not have helped. The fallback models
+  do not take over from it unless the runtime's own request timeout
+  (`httpIdleTimeoutMs`, 300 s unless set) comes first — `impi doctor` warns
+  when an agent's `idle_timeout` is the shorter of the two
+  ([creating-agents.md](creating-agents.md)).
 - "I thought about it but produced no answer — please try rephrasing" /
   "I looked things up but came back without an answer — please ask again"
   (`empty_answer`) — the model ended the turn with no text: the first when it

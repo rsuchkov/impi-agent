@@ -286,10 +286,11 @@ class EngineDelegationService:
         self._running: set[asyncio.Task] = set()
         # The ends of the trusted tasks in flight, for the turns that await them.
         self._ends: dict[str, asyncio.Future[None]] = {}
-        # The conversations a task's turn is running in right now: one task at a
-        # time in each — a second message into a running conversation would be
-        # folded into the first task's turn, or answered into its client.
-        self._busy: set[str] = set()
+        # The conversations a task's turn is running in right now, each with the
+        # task's id: one task at a time in each — a second message into a running
+        # conversation would be folded into the first task's turn, or answered
+        # into its client.
+        self._busy: dict[str, str] = {}
         # The tasks this process runs right now, by id — from their record's
         # writing until their turn is over: never lost, whatever their record
         # says, so a recovery pass while they run leaves them be.
@@ -570,8 +571,11 @@ class EngineDelegationService:
     def _require_free(self, to: str, key: str) -> None:
         """An agent that keeps one conversation per asking conversation takes
         one task from it at a time: the next waits for this one's answer."""
-        if key in self._busy:
-            raise DelegationError(f"{to} is still on a task from this conversation; await or cancel it first")
+        running = self._busy.get(key)
+        if running is not None:
+            raise DelegationError(
+                f"{to} is still on task {running} from this conversation; await or cancel that task first"
+            )
 
     def _conversation_key(self, to: str, task_id: str, asker: SessionRecord) -> str:
         """Where the asked agent's turn runs: a conversation per task, or — when
@@ -657,7 +661,7 @@ class EngineDelegationService:
         down once; a trusted task also ends when the asker's turn it was asked
         from is gone, and is read by that turn rather than handed back as one."""
         outcome: TurnOutcome
-        self._busy.add(entry.to_conversation_id)
+        self._busy[entry.to_conversation_id] = entry.id
         try:
             running = asyncio.ensure_future(sink.submit_tracked(message, chat))
             outcome = await (self._watched(entry, running, watch) if watch is not None else running)
@@ -667,7 +671,7 @@ class EngineDelegationService:
             logger.exception("task %s: the asked agent's turn raised", entry.id)
             outcome = TurnOutcome.ERROR
         finally:
-            self._busy.discard(entry.to_conversation_id)
+            self._busy.pop(entry.to_conversation_id, None)
             self._in_flight.discard(entry.id)
             if entry.trusted:
                 self._links.release(entry.to_conversation_id)
@@ -702,15 +706,33 @@ class EngineDelegationService:
                 break
             if token is None or self._turns.turn_token(asker_session_id) is not token:
                 logger.info("task %s: the asker's turn ended before %s answered; the task is called off", entry.id, entry.to)
-                await self._store.end_delegation(
+                written = await self._store.end_delegation(
                     replace(entry, status=DELEGATION_CANCELLED, finished_at=_now(), notice=NOTICE_ASKER_TURN_ENDED)
                 )
                 await self._stop_turn(entry)
+                if written:
+                    await self._say_called_off(entry)
                 try:
                     return await running
                 except Exception:  # noqa: BLE001 - the turn was told to stop; how it ended is nobody's
                     return TurnOutcome.STOPPED
         return await running
+
+    async def _say_called_off(self, entry: DelegationRecord) -> None:
+        """Tell the person, where the asker's turn was: a task called off with
+        the turn that asked would otherwise end in silence — the asker may have
+        promised an answer that is now not coming."""
+        link = self._links.link_for(entry.to_conversation_id)
+        if link is None:
+            return
+        text = (
+            f"⚠️ {entry.to}'s task {entry.id} was called off: the turn that asked ended before "
+            f"{entry.to} answered, and a task lives as long as that turn. Ask again to have it done."
+        )
+        try:
+            await link.poster.post_notice(link.ref, text, code=NOTICE_ASKER_TURN_ENDED)
+        except Exception:  # noqa: BLE001 - a notice that fails must not cost the cancellation
+            logger.warning("task %s: the person could not be told the task was called off", entry.id, exc_info=True)
 
     async def _answer(self, ended: DelegationRecord) -> None:
         """The asker's turn on how the task ended: the answer as an agent's

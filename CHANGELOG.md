@@ -6,7 +6,44 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **`ask_agent` waits by default.** A trusted task ends with the turn that
+  asked, so a model that asked without waiting and promised to come back had
+  its task called off a second after it answered, and nobody knew. `wait`
+  now defaults to true; `wait: false` still returns the id at once, and its
+  note says the task ends with the turn and how to call `await_agents`
+  (`{"task_ids": ["<id>"]}`); `await_agents` takes one id written as a
+  string; the refusal of a second task to an agent still on one names the
+  task in flight; a task called off because the asker's turn ended is said
+  in the conversation (`asker_turn_ended`), not only written in its record.
+  `cancel_delegation` says it calls off a task of `ask_agent`'s too.
+- **A scheduled task's notice comes with its task and run.**
+  `Notifier.announce(..., task: TaskRecord, run: TaskRunRecord)` hands the
+  application the record the text is about — the name, the creator, the
+  application's `data`, the run's status and detail — so an application that
+  says it in words of its own no longer parses the text and looks the task
+  up by name, which, since v0.57.1, finds no finished task.
+- **A failure a gateway words as a request error moves the turn on.**
+  `runtime.fallback_on` lists regular expressions over the error text; a
+  failure that matches moves the turn to the fallback models as a retried
+  one does (`RUNTIME_FALLBACK_ON` to the process, read by
+  `extension/fallback.ts`). The default is LiteLLM's `There are no healthy
+  deployments`; `[]` turns it off.
+- **A stalled turn that the fallback models never see is warned about.**
+  `idle_timeout` ends a silent turn before the runtime's own request timeout
+  (`httpIdleTimeoutMs`, 300 s unless set) fails the request, so a model that
+  takes the request and never answers never reaches the fallback models.
+  The engine reads the runtime's settings (global, and the agent's
+  `.pi/settings.json`) and `impi doctor` and the start-up log warn for an
+  agent with `fallback_models` whose `idle_timeout` is the shorter of the
+  two, with the fix.
+- **A runtime line with U+2028 or U+2029 is kept.** The protocol rejected a
+  line holding a Unicode line separator, though a line is cut at `\n` and
+  the separator inside a JSON string is text the runtime writes as it is;
+  such a line — a task's text with one in it — lost the event, and with
+  `message_end` the answer.
+
+  **Breaks:** a `Notifier` of your own takes `task` and `run` on
+  `announce`; `ask_agent` waits unless `wait: false` is passed.
 
 ## v0.57.1 — 2026-11-25
 

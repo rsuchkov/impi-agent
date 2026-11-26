@@ -876,7 +876,8 @@ async def test_a_trusted_task_ends_with_the_askers_turn(store, monkeypatch) -> N
 
     sink = ScriptedSink(script)
     turns = TurnRegistry()
-    svc, links, _ = _trusting(sink, store, turns, trust=TrustedAgent("coder"), asker_chat=FakeChat())
+    asker_chat = FakeChat()
+    svc, links, _ = _trusting(sink, store, turns, trust=TrustedAgent("coder"), asker_chat=asker_chat)
     record, _ = await store.get_or_create("assistant", "d1", "d1", KIND_DM, user_id="u1", gateway=GATEWAY_SLACK)
     rsid = record.runtime_session_id
     # Bound with no scope, as every chat gateway's turn is: still a turn.
@@ -899,6 +900,10 @@ async def test_a_trusted_task_ends_with_the_askers_turn(store, monkeypatch) -> N
     kept = await store.get_delegation(task_id)
     assert kept is not None and (kept.status, kept.notice) == (DELEGATION_CANCELLED, NOTICE_ASKER_TURN_ENDED)
     assert links.link_for(delegated_conversation_key(task_id)) is None
+    # Said where the person is: the asker may have promised an answer.
+    ((ref, text),) = asker_chat.notices
+    assert ref.channel_id == "d1" and f"coder's task {task_id} was called off" in text and "Ask again" in text
+    assert asker_chat.notice_codes == [NOTICE_ASKER_TURN_ENDED]
 
 
 async def test_a_trusted_agent_keeps_one_session_per_asking_conversation_when_its_profile_says_so(store) -> None:
@@ -1061,9 +1066,9 @@ async def test_an_agent_keeping_one_conversation_takes_one_task_from_it_at_a_tim
         await sink.started.wait()
         # A second message into the running conversation would be folded into
         # the first task's turn, or answered into its client: refused instead.
-        with pytest.raises(DelegationError, match="coder is still on a task from this conversation; await or cancel it first"):
+        with pytest.raises(DelegationError, match=f"coder is still on task {first} from this conversation; await or cancel that task first"):
             await svc.ask("assistant", rsid, "coder", "two")
-        with pytest.raises(DelegationError, match="still on a task"):
+        with pytest.raises(DelegationError, match="still on task"):
             await svc.delegate("assistant", rsid, "coder", "two")
         release.set()
         await svc.await_answers("assistant", rsid, [first])
@@ -1290,12 +1295,17 @@ async def test_the_ask_and_await_tools_go_through_the_service() -> None:
             return [DelegationView(task_id=t, to="jira", status=DELEGATION_ANSWERED, started_at="s", answer="ok") for t in task_ids]
 
     svc = _Trusting()
-    asked = await AskAgent().execute(_ctx(svc), {"agent": "jira", "task": "Status of PROJ-7?", "files": ["/tmp/a.md"]})
-    assert asked["task_id"] == "trusted01" and asked["asked"] == "jira" and "await_agents" in asked["note"]
-    # With wait the call waits and answers itself: one call, not two.
-    waited_now = await AskAgent().execute(_ctx(svc), {"agent": "jira", "task": "And PROJ-8?", "wait": True})
+    asked = await AskAgent().execute(_ctx(svc), {"agent": "jira", "task": "Status of PROJ-7?", "files": ["/tmp/a.md"], "wait": False})
+    assert asked["task_id"] == "trusted01" and asked["asked"] == "jira"
+    assert '{"task_ids": ["trusted01"]}' in asked["note"] and "ends with your turn" in asked["note"]
+    # Waiting is the default: the call waits and answers itself, one call, not
+    # two — a model that asks and goes on to answer has the answer in hand.
+    waited_now = await AskAgent().execute(_ctx(svc), {"agent": "jira", "task": "And PROJ-8?"})
     assert waited_now == {"task_id": "trusted01", "asked": "jira", "status": DELEGATION_ANSWERED, "answer": "ok"}
     assert svc.calls[-1] == ("await", "assistant", "assistant--conv", ["trusted01"])
+    # One id written on its own is one id.
+    one = await AwaitAgents().execute(_ctx(svc), {"task_ids": "trusted01"})
+    assert one == {"answers": [{"task_id": "trusted01", "agent": "jira", "status": DELEGATION_ANSWERED, "answer": "ok"}]}
     with pytest.raises(ToolError, match="wait must be true or false"):
         await AskAgent().execute(_ctx(svc), {"agent": "jira", "task": "x", "wait": "yes"})
     waited = await AwaitAgents().execute(_ctx(svc), {"task_ids": ["trusted01", "trusted02"]})

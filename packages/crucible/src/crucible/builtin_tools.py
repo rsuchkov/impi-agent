@@ -498,11 +498,12 @@ class AskAgent(Tool):
         "Hand a task to an agent this deployment lets you trust (your profile names them): the engine "
         "opens a turn of that agent on your task, as the same person you act for and with what you were "
         "told to hand over, with no card — its own confirmed tools still ask the person, here in this "
-        "conversation. With wait: true the call waits and returns the agent's answer; without it the "
-        "call returns at once with a task id, so you can ask several agents in a row and then call "
-        "await_agents with the ids before you answer — the tasks end with your turn either way. "
-        "Give files by absolute path, from your own working directory, your attachments directory or "
-        "/tmp. An agent you do not trust is handed a task with delegate, which asks first."
+        "conversation. The call waits and returns the agent's answer; with wait: false it returns at "
+        "once with a task id, so you can ask several agents in a row and then call await_agents with "
+        "the ids before you answer — a task ends with your turn, so never promise to come back with "
+        "its answer later. Give files by absolute path, from your own working directory, your "
+        "attachments directory or /tmp. An agent you do not trust is handed a task with delegate, "
+        "which asks first."
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -514,7 +515,7 @@ class AskAgent(Tool):
                 "items": {"type": "string"},
                 "description": "Absolute paths of files to send with the task",
             },
-            "wait": {"type": "boolean", "description": "Wait for the answer and return it (default: return the task id at once)"},
+            "wait": {"type": "boolean", "description": "Wait for the answer and return it (the default); false returns the task id at once, for await_agents"},
         },
         "required": ["agent", "task"],
     }
@@ -529,7 +530,7 @@ class AskAgent(Tool):
         files = args.get("files") or []
         if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
             raise ToolError("files must be a list of absolute paths")
-        wait = args.get("wait", False)
+        wait = args.get("wait", True)
         if not isinstance(wait, bool):
             raise ToolError("wait must be true or false")
         service = ctx.require_delegation()
@@ -539,7 +540,10 @@ class AskAgent(Tool):
                 return {
                     "task_id": task_id,
                     "asked": other,
-                    "note": f"{other} works on it now; call await_agents with this id to read its answer before you reply",
+                    "note": (
+                        f"{other} works on it now; the task ends with your turn, so call await_agents with "
+                        f'{{"task_ids": ["{task_id}"]}} before you reply — its answer comes in this turn or not at all'
+                    ),
                 }
             (view,) = await service.await_answers(ctx.agent_name, ctx.runtime_session_id, [task_id])
         except DelegationError as exc:
@@ -560,7 +564,8 @@ class AwaitAgents(Tool):
     description: ClassVar[str] = (
         "Wait until the tasks you handed to trusted agents with ask_agent have ended, and read their "
         "answers: one entry per task id, with its status (answered, failed, timed_out, cancelled), the "
-        "agent's answer and the notice its turn ended with. Call it once for all the ids you hold."
+        "agent's answer and the notice its turn ended with. Call it once for all the ids you hold, as "
+        'a list: {"task_ids": ["<id>", "<id>"]}.'
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -576,8 +581,10 @@ class AwaitAgents(Tool):
 
     async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
         ids = args.get("task_ids")
+        if isinstance(ids, str) and ids:
+            ids = [ids]  # one id, named on its own: what was meant is plain
         if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
-            raise ToolError("task_ids must be a list of the ids ask_agent returned")
+            raise ToolError('task_ids must be a list of the ids ask_agent returned, like {"task_ids": ["abc123def456"]}')
         try:
             views = await ctx.require_delegation().await_answers(ctx.agent_name, ctx.runtime_session_id, ids)
         except DelegationError as exc:
@@ -601,8 +608,8 @@ class CancelDelegation(Tool):
     destructive: ClassVar[bool] = False  # ends a turn of the engine's own making; nothing outside changes
     requires: ClassVar[frozenset[str]] = frozenset({CAP_DELEGATION})
     description: ClassVar[str] = (
-        "Call off a task you handed on with delegate, by its task id: the other agent's turn is "
-        "stopped and no answer comes. Says whether it was still running."
+        "Call off a task you handed on with delegate or ask_agent, by its task id: the other agent's "
+        "turn is stopped and no answer comes. Says whether it was still running."
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",

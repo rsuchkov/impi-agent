@@ -128,14 +128,20 @@ def fallback_report(
     configs: Mapping[str, GatewayConfig | None],
     *,
     providers_for: Callable[[str], Collection[str]],
-) -> tuple[str | None, str | None]:
+    request_timeout_for: Callable[[AgentSpec], float | None] | None = None,
+) -> tuple[str | None, list[str]]:
     """Which running agents move on to which models when theirs fails, as the
-    operator wrote it — and the fallback models whose provider the runtime
-    that agent runs on has no login or definition for (``providers_for``):
-    it would refuse to switch to them. (None, None) when no agent names any."""
+    operator wrote it — and the warnings: the fallback models whose provider
+    the runtime that agent runs on has no login or definition for
+    (``providers_for``), which it would refuse to switch to; and an agent whose
+    ``idle_timeout`` ends a stalled turn before the runtime's own request
+    timeout (``request_timeout_for``, seconds, None = never) would fail the
+    request — a model that takes the request and never answers is then never
+    a failure the fallback models take over from. (None, []) when no agent
+    names any fallback models."""
     with_fallbacks = {s.name: s for s in specs if configs.get(s.name) is not None and s.fallback_models}
     if not with_fallbacks:
-        return None, None
+        return None, []
     # Not "fallback: " — that is how the runtime words a switch, and an
     # operator searching the log for switches should find switches.
     line = "fallback models: " + "; ".join(
@@ -145,13 +151,35 @@ def fallback_report(
         f"{name} → {ref}" for name, spec in sorted(with_fallbacks.items())
         for ref in spec.fallback_models if ref.partition("/")[0] not in providers_for(name)
     ]
-    warning = (
-        "fallback models with no login or definition for their provider where the agent "
-        "runs: " + ", ".join(missing) + " — the runtime will not switch to them (an agent "
-        "in its own container has the credential file alone, not models.json; a key taken "
-        "from the environment is not seen here)"
-    ) if missing else None
-    return line, warning
+    warnings: list[str] = []
+    if missing:
+        warnings.append(
+            "fallback models with no login or definition for their provider where the agent "
+            "runs: " + ", ".join(missing) + " — the runtime will not switch to them (an agent "
+            "in its own container has the credential file alone, not models.json; a key taken "
+            "from the environment is not seen here)"
+        )
+    if request_timeout_for is not None:
+        stalled = []
+        for name, spec in sorted(with_fallbacks.items()):
+            if not spec.idle_timeout:
+                continue
+            request = request_timeout_for(spec)
+            if request is None or request >= spec.idle_timeout:
+                stalled.append(f"{name} (idle_timeout {spec.idle_timeout:g}s, request {_seconds(request)})")
+        if stalled:
+            warnings.append(
+                "a stalled turn is ended by idle_timeout before the runtime's own request timeout "
+                "(httpIdleTimeoutMs) fails the request, so a model that takes the request and never "
+                "answers is never a failure the fallback models take over from: " + ", ".join(stalled)
+                + " — set httpIdleTimeoutMs below idle_timeout in the agent's .pi/settings.json "
+                "(or the runtime's settings.json), or raise idle_timeout"
+            )
+    return line, warnings
+
+
+def _seconds(value: float | None) -> str:
+    return "never" if value is None else f"{value:g}s"
 
 
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})

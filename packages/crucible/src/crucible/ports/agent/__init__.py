@@ -40,6 +40,7 @@ from crucible.ports.agent.runtime import (
     TurnClock,
 )
 from crucible.ports.agent.spec import (
+    DEFAULT_FALLBACK_ON,
     DEFAULT_IDLE_TIMEOUT_S,
     THINKING_LEVELS,
     AgentSpec,
@@ -48,6 +49,7 @@ from crucible.ports.agent.spec import (
 from crucible.ports.agent.ui import UiBridge, UiOutcome, UiRequest
 
 __all__ = [
+    "DEFAULT_FALLBACK_ON",
     "DEFAULT_IDLE_TIMEOUT_S",
     "THINKING_LEVELS",
     "WRAP_UP_NOTE",

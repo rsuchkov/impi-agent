@@ -556,3 +556,24 @@ def test_runtime_shared_dirs_are_names_each_once(tmp_path: Path) -> None:
         (tmp_path / "agents" / "assistant" / "agent.yaml").write_text(_yaml_with_runtime(bad), encoding="utf-8")
         with pytest.raises(ProfileError, match="runtime.shared_dirs must be a list of names"):
             FsProfileStore(tmp_path, library=None).get("assistant")
+
+
+def test_fallback_on_names_the_failure_texts_that_move_a_turn_on(tmp_path: Path) -> None:
+    from crucible.ports.agent import DEFAULT_FALLBACK_ON
+
+    def agent(root: Path, name: str, runtime: str) -> None:
+        _write_agent(root, name, _yaml_with_runtime(runtime).replace("name: assistant", f"name: {name}"))
+
+    agent(tmp_path, "plain", "  fallback_models: [other/big]\n")
+    agent(tmp_path, "named", "  fallback_models: [other/big]\n  fallback_on: ['no healthy deployments', '^upstream .* down$']\n")
+    agent(tmp_path, "none", "  fallback_models: [other/big]\n  fallback_on: []\n")
+    store = FsProfileStore(tmp_path, library=None)
+    assert store.get("plain").fallback_on == DEFAULT_FALLBACK_ON  # the gateway's wording, unless the profile says
+    assert store.get("named").fallback_on == ("no healthy deployments", "^upstream .* down$")
+    assert store.get("none").fallback_on == ()
+    agent(tmp_path / "b1", "bad", "  fallback_on: ['(']\n")
+    with pytest.raises(ProfileError, match=r"fallback_on: '\(' is not a regular expression"):
+        FsProfileStore(tmp_path / "b1", library=None).get("bad")
+    agent(tmp_path / "b2", "shape", "  fallback_on: nope\n")
+    with pytest.raises(ProfileError, match="fallback_on must be a list of regular expressions"):
+        FsProfileStore(tmp_path / "b2", library=None).get("shape")

@@ -51,6 +51,7 @@ from crucible.process_scopes import AgentProcessScopes
 from crucible.profiles.errors import ProfileError
 from crucible.profiles.loader import FsProfileStore
 from crucible.runtimes.pi.auth_file import configured_providers
+from crucible.runtimes.pi.settings import request_idle_timeout_s
 from crucible.scheduler.admin import TaskAdmin, local_time
 from crucible.scheduler.health import ALIVE, liveness
 from crucible.scheduler.triggers import from_iso, to_iso, utc_now
@@ -995,13 +996,14 @@ def _cmd_health(args: argparse.Namespace) -> int:
             _ok(shared)
         # An agent in its own container is handed the credential file alone.
         here, own_container = configured_providers(), configured_providers(definitions=False)
-        fallback_line, fallback_warning = fallback_report(
+        fallback_line, fallback_warnings = fallback_report(
             specs, configs,
             providers_for=lambda name: own_container if settings.agent_host_for(name)[0] else here,
+            request_timeout_for=lambda spec: request_idle_timeout_s(spec.profile_dir),
         )
         if fallback_line:
             _ok(fallback_line)
-        if fallback_warning:
+        for fallback_warning in fallback_warnings:
             _warn(fallback_warning)
         ext_root = Path(settings.agents_path) / "_extensions"
         present, enabled = agents_dir_extensions(ext_root, settings.runtime_extension_names())

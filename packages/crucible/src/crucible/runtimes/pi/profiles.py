@@ -56,6 +56,8 @@ class PiProfile:
     # Models the process turns to, in order, when its own fails in a way the
     # runtime retries ("provider/model"); see extension/fallback.ts.
     fallback_models: tuple[str, ...] = ()
+    # Failure texts (regular expressions) the process moves on for as well.
+    fallback_on: tuple[str, ...] = ()
     # The runtime's thinking level (``--thinking``); "" = its default.
     thinking: str = ""
     # Read per turn like ``timeout``, so neither is part of the spawn
@@ -88,6 +90,7 @@ def build_pi_profile(spec: AgentSpec) -> PiProfile:
         model=spec.model,
         inherit=spec.inherit,
         fallback_models=spec.fallback_models,
+        fallback_on=spec.fallback_on,
         thinking=spec.thinking,
         idle_timeout=spec.idle_timeout,
         wrap_up_after=spec.wrap_up_after,

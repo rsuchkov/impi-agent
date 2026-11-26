@@ -15,6 +15,7 @@ from pathlib import Path
 import yaml
 
 from crucible.ports.agent import (
+    DEFAULT_FALLBACK_ON,
     DEFAULT_IDLE_TIMEOUT_S,
     AgentSpec,
     check_thinking_level,
@@ -274,6 +275,7 @@ class FsProfileStore:
         except ValueError as exc:
             raise ProfileError(f"{manifest}: {exc} (or the deployment's default model)") from exc
         fallback_models = self._fallback_models(name, runtime, manifest)
+        fallback_on = _fallback_on(runtime, manifest)
         idle_timeout = runtime.get("idle_timeout", DEFAULT_IDLE_TIMEOUT_S)
         if not isinstance(idle_timeout, (int, float)) or idle_timeout < 0:
             raise ProfileError(f"{manifest}: runtime.idle_timeout must be a number of seconds, 0 for never")
@@ -317,6 +319,7 @@ class FsProfileStore:
             network_ports=network_ports,
             shared_dirs=shared_dirs,
             fallback_models=fallback_models,
+            fallback_on=fallback_on,
             headless=headless,
             trusted_agents=trusted_agents,
             delegation_session=delegation_session,
@@ -351,6 +354,22 @@ def _read_override[T](read: Callable[[str], T | None] | None, agent: str) -> T |
         return read(agent)
     except ValueError as exc:
         raise ProfileError(str(exc)) from exc
+
+
+def _fallback_on(runtime: dict, manifest: Path) -> tuple[str, ...]:
+    """The failure texts the profile names as patterns, each one that compiles;
+    the default list when the profile says nothing, none for an empty list."""
+    if runtime.get("fallback_on") is None:
+        return DEFAULT_FALLBACK_ON
+    raw = runtime["fallback_on"]
+    if not isinstance(raw, list) or not all(isinstance(r, str) and r for r in raw):
+        raise ProfileError(f"{manifest}: runtime.fallback_on must be a list of regular expressions over the error text")
+    for pattern in raw:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ProfileError(f"{manifest}: runtime.fallback_on: {pattern!r} is not a regular expression ({exc})") from exc
+    return tuple(raw)
 
 
 def _loop_guard(runtime: dict, manifest: Path) -> bool | dict[str, int] | None:

@@ -67,6 +67,7 @@ FALLBACK_EXTENSION_PATH = Path(__file__).with_name("extension") / "fallback.ts"
 LOOP_GUARD_EXTENSION_PATH = Path(__file__).with_name("extension") / "loopguard.ts"
 LOOP_GUARD_ENV = "RUNTIME_LOOP_GUARD"
 FALLBACK_MODELS_ENV = "RUNTIME_FALLBACK_MODELS"
+FALLBACK_ON_ENV = "RUNTIME_FALLBACK_ON"
 # Granted to every process, wherever it runs. PI_OFFLINE stops the runtime's
 # own network calls — its version check, downloading rg/fd, installing a
 # package its settings name; a model call is not one of them.
@@ -123,6 +124,7 @@ def spawn_fingerprint(profile: PiProfile) -> str:
         "append_system_prompt": profile.append_system_prompt,
         "envelope_note": profile.envelope_note,
         "fallback_models": list(profile.fallback_models),
+        "fallback_on": list(profile.fallback_on),
         "thinking": profile.thinking,
         "loop_guard": profile.loop_guard,
     }
@@ -587,6 +589,8 @@ class PiRuntime:
         chain = _fallback_chain(profile)
         if chain:
             env[FALLBACK_MODELS_ENV] = ",".join(chain)
+            if profile.fallback_on:
+                env[FALLBACK_ON_ENV] = json.dumps(list(profile.fallback_on), ensure_ascii=False)
             extensions.append(str(FALLBACK_EXTENSION_PATH))
         if profile.loop_guard:
             env[LOOP_GUARD_ENV] = json.dumps(profile.loop_guard, separators=(",", ":"))

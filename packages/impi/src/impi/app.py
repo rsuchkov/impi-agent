@@ -123,6 +123,7 @@ from crucible.runtimes.pi.auth_file import configured_providers
 from crucible.runtimes.pi.auth_refresh import AuthRefresher
 from crucible.runtimes.pi.captions import PiBuiltinCaptions
 from crucible.runtimes.pi.runtime import PiRuntime
+from crucible.runtimes.pi.settings import request_idle_timeout_s
 from crucible.scheduler.admin import TaskAdmin
 from crucible.scheduler.service import Scheduler
 from crucible.skills import SkillLibrary
@@ -786,13 +787,14 @@ def build_app(settings: ImpiSettings) -> App:
         logger.info(shared)
     # An agent in its own container is handed the credential file alone.
     here, own_container = configured_providers(), configured_providers(definitions=False)
-    fallback_line, fallback_warning = fallback_report(
+    fallback_line, fallback_warnings = fallback_report(
         specs, defaults,
         providers_for=lambda name: own_container if name in hosts.remote_agents else here,
+        request_timeout_for=lambda spec: request_idle_timeout_s(spec.profile_dir),
     )
     if fallback_line:
         logger.info(fallback_line)
-    if fallback_warning:
+    for fallback_warning in fallback_warnings:
         logger.warning(fallback_warning)
     runtime = PiRuntime(
         pi_bin=settings.pi_bin,
