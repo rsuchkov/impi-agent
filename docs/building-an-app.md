@@ -583,7 +583,21 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   the service as `ctx.require_delegation()` and declares `CAP_DELEGATION`.
   `AgentInfo.model` is what the card shows as the model the task goes to;
   fill it in your directory, and list a headless agent with an empty
-  `username`/`user_id`. For agents an asker **trusts** (`AgentSpec.trusted_agents`,
+  `username`/`user_id`. **The turn on an answer** — a delegated task's, or a
+  trusted task's that outlived the asker's turn (`TrustedAgent.outlives_turn`)
+  — runs under the scope your `answer_scope=(record) -> TurnScope | TurnRefused`
+  gives it, asked right before: prove the person again (`record.user_id`,
+  `record.gateway`), hand the turn the secrets you hold for them, or refuse
+  in words the person reads as a notice (`answer_refused` in the record);
+  without the hook the turn runs under the task's attributes alone. When the
+  asker's conversation has a turn running, the answer is put to that turn as a
+  message (`TurnJoiner.join` on the asker's sink) before the service falls
+  back to offering the turn again. **A panel of your own** lists what a
+  conversation's agent has running with `running_for(agent, conversation_id)`
+  (each `DelegationView` with `progress` — the asked agent's latest remark or
+  call — and `calls`, known on the replica running the task) and stops one
+  with `call_off(task_id)`, the engine's own authority: the person pressing
+  Stop. For agents an asker **trusts** (`AgentSpec.trusted_agents`,
   `ask_agent`/`await_agents`): hand the service `trust_for=(asker, to) ->
   TrustedAgent | None` (read from the asker's live profile), `links=TrustedLinkRegistry()`,
   `trusted_chat=lambda: TrustedDelegationChatClient(links)`, `clock=` the runtime
@@ -593,9 +607,12 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   `GATEWAY_TRUSTED_DELEGATION` (its cards go to the asker's conversation — every
   gateway it is live in — through the asker's own clients, `TrustedLink`; the
   wait on a card is shown on the asker's conversation; a notice goes there
-  unless its code is one of `TURN_END_NOTICES`), put `TrustedTurnTracer(links, turns)`
-  in the agent's `TracerByGateway` for that door (its steps feed the asker's
-  turn), and let your connection owner rule read
+  unless its code is one of `TURN_END_NOTICES`), put
+  `DelegationTurnTracer(links, turns, progress)` in the agent's
+  `TracerByGateway` for both doors, `GATEWAY_DELEGATION` and
+  `GATEWAY_TRUSTED_DELEGATION` (it records what every task's turn is on in the
+  `TaskProgress` you also hand the service as `progress=`, and feeds a trusted
+  task's steps into the asker's turn), and let your connection owner rule read
   `ACCOUNTS_HANDED_ATTRIBUTE` with `ON_BEHALF_OF_GATEWAY_ATTRIBUTE`
   (`crucible.ports.delegation`) from the turn: the person's own gateway when a
   trusted task hands their accounts over, nobody's on either door otherwise —

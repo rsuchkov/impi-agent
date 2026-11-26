@@ -223,9 +223,13 @@ The boundary is a different one: the same person, the same deployment, an
 agent that knows more of one area. Nothing crosses that was not already the
 person's to give — and only what the trust names: the turn secrets listed
 (the same values the asker's turn holds, in memory, never stored, gone with
-the asker's turn), the person's connected accounts at the providers
-`connections` names — those alone,
-the conversation so far when `context` says so. No card on the hand-off; the
+the asker's turn — or, for a trust whose tasks outlive the turn
+(`outlives_turn`), with the task: name no secrets for such a trust and hand
+accounts through `connections`, read at each call), the person's connected
+accounts at the providers `connections` names — those alone,
+the conversation so far when `context` says so. The turn on such a task's
+answer runs under what the application's `answer_scope` hook gives it — the
+person proven again — or not at all. No card on the hand-off; the
 trusted agent's confirmed tools still ask, and the card goes to the
 asker's conversation — every gateway it is live in, as the asker's own cards
 do, whispered to the person where other people read as the asker's own would

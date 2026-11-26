@@ -73,12 +73,17 @@ class TrustedAgent:
     over (none by default), ``connections`` the providers whose connected
     accounts of the person's are (none by default: a specialist for one
     system gets that system's, not every account the person has), ``context``
-    whether the conversation so far goes with the task."""
+    whether the conversation so far goes with the task, ``outlives_turn``
+    whether a task not awaited goes on once the asker's turn ends — answered
+    as a turn of the asker's later, as ``delegate``'s tasks are — or is
+    called off with that turn (the default: what it was handed was the
+    turn's)."""
 
     name: str
     secrets: tuple[str, ...] = ()
     connections: tuple[str, ...] = ()
     context: str = TRUST_CONTEXT_TASK
+    outlives_turn: bool = False
 
 
 @dataclass(frozen=True)

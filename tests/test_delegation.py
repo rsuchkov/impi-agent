@@ -29,9 +29,9 @@ from crucible.interactions.delegation import (
     DELEGATION_HOP,
     NOTICE_ENGINE_RESTARTED,
     NOTICE_UNDELIVERED,
+    DelegationTurnTracer,
     EngineDelegationService,
     TrustedLinkRegistry,
-    TrustedTurnTracer,
 )
 from crucible.ports.agent.errors import TURN_END_NOTICES
 from crucible.ports.agent.events import (
@@ -44,7 +44,7 @@ from crucible.ports.agent.runtime import RuntimeStats
 from crucible.ports.agent.spec import TrustedAgent
 from crucible.ports.chat.client import ConversationView, NobodyToAnswer
 from crucible.ports.chat.directory import AgentInfo, StaticDirectory
-from crucible.ports.chat.flow import TurnOutcome
+from crucible.ports.chat.flow import Joined, TurnOutcome
 from crucible.ports.chat.gateway import (
     GATEWAY_DELEGATION,
     GATEWAY_HTTP,
@@ -72,6 +72,7 @@ from crucible.ports.delegation import (
     DELEGATION_RUNNING,
     DELEGATION_TASK_ATTRIBUTE,
     DELEGATION_TIMED_OUT,
+    NOTICE_ANSWER_REFUSED,
     NOTICE_ASKER_TURN_ENDED,
     NOTICE_CONVERSATION_FORGOTTEN,
     ON_BEHALF_OF_DIRECT_ATTRIBUTE,
@@ -86,6 +87,7 @@ from crucible.ports.delegation import (
 from crucible.ports.engine_turn import ConversationBusy, DispatchError, TurnRequest
 from crucible.ports.turn import (
     TurnPlace,
+    TurnRefused,
     TurnScope,
     TurnSecrets,
 )
@@ -377,7 +379,7 @@ async def test_the_asker_cancels_a_running_task_and_no_answer_comes(store) -> No
     task_id = await svc.delegate("assistant", record.runtime_session_id, "coder", "x")
     await sink.started.wait()
     view = await svc.status("assistant", record.runtime_session_id, task_id)
-    assert view == DelegationView(task_id=task_id, to="coder", status=DELEGATION_RUNNING, started_at=view.started_at)
+    assert view == DelegationView(task_id=task_id, to="coder", status=DELEGATION_RUNNING, started_at=view.started_at, task="x")
     assert await svc.cancel("assistant", record.runtime_session_id, task_id) is True
     assert sink.stopped == [delegated_conversation_key(task_id)]  # the asked agent's turn is told to end
     assert await svc.cancel("assistant", record.runtime_session_id, task_id) is False  # already over
@@ -441,11 +443,14 @@ async def test_a_restart_ends_what_it_finds_running_and_tells_the_asker(store) -
     await _settled(svc)
     kept = await store.get_delegation("lost1")
     assert kept is not None and (kept.status, kept.notice) == (DELEGATION_FAILED, NOTICE_ENGINE_RESTARTED) and kept.finished_at
-    # A trusted task is ended too, and nobody is told: its asker's turn went with the process.
+    # A trusted task is ended too, and its asker told in a turn as well: the
+    # turn that asked went with the process, so this is the one word the person gets.
     trusted = await store.get_delegation("trusted1")
     assert trusted is not None and trusted.status == DELEGATION_FAILED
-    request, = dispatcher.requests
-    assert request.text == "coder failed at task lost1 (engine restarted)" and request.conversation_id == "d1"
+    assert {r.text for r in dispatcher.requests} == {
+        "coder failed at task lost1 (engine restarted)", "coder failed at task trusted1 (engine restarted)",
+    }
+    assert all(r.conversation_id == "d1" for r in dispatcher.requests)
     done = await store.get_delegation("done1")
     assert done is not None and done.status == DELEGATION_ANSWERED  # not touched
 
@@ -662,6 +667,11 @@ class _Delegation:
             raise self._error
         return self._cancelled
 
+    async def running(self, agent, runtime_session_id):
+        self.calls.append(("running", agent, runtime_session_id))
+        return [DelegationView(task_id="task0002", to="jira", status=DELEGATION_RUNNING, started_at="s",
+                               task="Find the ticket", trusted=True, progress="Searching PROJ", calls=3)]
+
 
 def _ctx(svc) -> ToolContext:
     return ToolContext(agent_name="assistant", directory=AGENTS, runtime_session_id="assistant--conv", delegation_svc=svc)
@@ -740,6 +750,13 @@ async def test_asking_after_and_calling_off_go_by_the_task_id() -> None:
     with pytest.raises(ToolError, match="missing required string argument 'task_id'"):
         await CancelDelegation().execute(_ctx(svc), {})
     assert DelegationStatus().caption({"task_id": "t1"}) == "Asking after task t1"
+    # With no id: what is running from here, and what each agent is doing now.
+    assert await DelegationStatus().execute(_ctx(svc), {}) == {"running": [{
+        "task_id": "task0002", "agent": "jira", "status": DELEGATION_RUNNING, "started_at": "s",
+        "task": "Find the ticket", "progress": "Searching PROJ", "calls": 3,
+    }]}
+    assert svc.calls[-1] == ("running", "assistant", "assistant--conv")
+    assert DelegationStatus().caption({}) == "Asking after the tasks handed on"
     assert CancelDelegation().caption({"task_id": "t1"}) == "Calling task t1 off"
     for tool in (DelegationStatus, CancelDelegation):
         assert not tool.requires_confirmation and not tool.destructive and tool.requires == Delegate.requires
@@ -764,22 +781,40 @@ class _Clock:
             self.paused.append(f"-{session_id}")
 
 
-def _trusting(sink, store, turns, *, trust: TrustedAgent | None, asker_chat: FakeChat, clock=None, session=""):
+def _trusting(
+    sink, store, turns, *, trust: TrustedAgent | None, asker_chat: FakeChat, clock=None, session="",
+    dispatcher=None, asker_sink=None, answer_scope=None,
+):
     links = TrustedLinkRegistry()
     presence = MappingPresence({
         "coder": AgentSink(sink=sink, gateways={
             GATEWAY_DELEGATION: DelegationChatClient(keeps=False),
             GATEWAY_TRUSTED_DELEGATION: TrustedDelegationChatClient(links, keeps=False),
         }, default=GATEWAY_DELEGATION),
-        "assistant": AgentSink(sink=ScriptedSink(), gateways={GATEWAY_SLACK: asker_chat}, default=GATEWAY_SLACK),
+        "assistant": AgentSink(sink=asker_sink or ScriptedSink(), gateways={GATEWAY_SLACK: asker_chat}, default=GATEWAY_SLACK),
     })
     svc = EngineDelegationService(
-        presence, store, AGENTS, store, FakeTurnDispatcher(), DelegationChatClient, turns=turns,
+        presence, store, AGENTS, store, dispatcher or FakeTurnDispatcher(), DelegationChatClient, turns=turns,
         trust_for=lambda asker, to: trust if (asker, to) == ("assistant", "coder") else None,
         trusted_chat=lambda: TrustedDelegationChatClient(links), links=links, clock=clock,
-        session_for=lambda agent: session,
+        session_for=lambda agent: session, answer_scope=answer_scope,
     )
     return svc, links, presence
+
+
+class JoiningSink(ScriptedSink):
+    """The asker's sink with a turn running: a message put to it is read, or not."""
+
+    def __init__(self, *, reads: bool = True) -> None:
+        super().__init__()
+        self.joined: list = []
+        self._reads = reads
+
+    async def join(self, msg, chat):
+        self.joined.append((msg, chat))
+        read: asyncio.Future = asyncio.get_running_loop().create_future()
+        read.set_result(self._reads)
+        return Joined(message=msg, read=read)
 
 
 async def test_a_trusted_agent_is_asked_with_no_card_as_the_person_with_what_the_trust_hands_over(store) -> None:
@@ -1262,7 +1297,7 @@ async def test_a_trusted_tasks_steps_show_in_the_askers_turn_under_the_agents_na
     turns = TurnRegistry()
     seen: list[object] = []
     links.register("delegated:abc", TrustedLink(asker="assistant", asker_session_id="assistant--x", to="jira", poster=FakeChat(), ref=ConversationRef("c", "c", "m", "")))
-    tracer = TrustedTurnTracer(links, turns)
+    tracer = DelegationTurnTracer(links, turns)
     record = SessionRecord("jira", "delegated:abc", "delegated:abc", KIND_DM, "jira--abc", "t", "t")
     async with turns.bind("assistant--x", TurnScope(turn_id="t1"), events=seen.append):
         trace = tracer.begin(record, FakeChat(), gateway=GATEWAY_TRUSTED_DELEGATION)
@@ -1321,3 +1356,147 @@ async def test_the_ask_and_await_tools_go_through_the_service() -> None:
         await AwaitAgents().execute(_ctx(svc), {"task_ids": []})
     assert not AskAgent.requires_confirmation and AskAgent.requires == Delegate.requires == AwaitAgents.requires
     assert AskAgent().caption({"agent": "jira"}) == "Asking jira" and AwaitAgents().caption({"task_ids": ["a", "b"]}) == "Waiting for 2 agent task(s)"
+
+
+# -- a task that outlives the asker's turn -------------------------------------------
+
+
+async def test_a_trusted_task_outlives_the_askers_turn_when_the_trust_says_so(store, monkeypatch) -> None:
+    """The asker answered without awaiting: the task goes on alone — its steps
+    feed nobody, a card finds nobody — and its answer is a turn of the asker's,
+    as a delegated task's is."""
+    monkeypatch.setattr("crucible.interactions.delegation.ASKER_WATCH_S", 0.01)
+    release = asyncio.Event()
+
+    async def script(msg, chat) -> TurnOutcome:
+        await release.wait()
+        await chat.post_reply(msg.ref, "PROJ-7: done.")
+        return TurnOutcome.REPLIED
+
+    sink = ScriptedSink(script)
+    turns = TurnRegistry()
+    asker_chat = FakeChat()
+    dispatcher = FakeTurnDispatcher()
+    trust = TrustedAgent("coder", secrets=("jira_token",), outlives_turn=True)
+    svc, links, _ = _trusting(sink, store, turns, trust=trust, asker_chat=asker_chat, dispatcher=dispatcher)
+    record, _ = await store.get_or_create("assistant", "d1", "d1", KIND_DM, user_id="u1", gateway=GATEWAY_SLACK)
+    rsid = record.runtime_session_id
+    seen: list = []
+    async with turns.bind(rsid, TurnScope(turn_id="t1", secrets=TurnSecrets({"jira_token": "s"})), place=TurnPlace(GATEWAY_SLACK, ""), events=seen.append):
+        task_id = await svc.ask("assistant", rsid, "coder", "x")
+        await sink.started.wait()
+        key = delegated_conversation_key(task_id)
+        link = links.link_for(key)
+        assert link is not None
+        trace = DelegationTurnTracer(links, turns, svc.progress).begin(
+            SessionRecord("coder", key, key, KIND_DM, "coder--x", "t", "t"), FakeChat(),
+        )
+        trace.on_event(ToolStarted("c1", "jira_search", {"q": "x"}, caption="Searching PROJ"))
+        assert len(seen) == 1  # the asker's turn sees the step while it lives
+    await asyncio.sleep(0.05)
+    assert sink.stopped == [] and links.link_for(key) is None  # not called off: let go
+    trace.on_event(TextProgress("Nearly there."))
+    assert len(seen) == 1  # ...and feeds the asker's turn nothing more
+    view = await svc.status("assistant", rsid, task_id)
+    assert (view.status, view.progress, view.calls) == (DELEGATION_RUNNING, "Nearly there.", 1)
+    assert asker_chat.notices == []  # nothing was called off, so nothing to say
+    release.set()
+    await _settled(svc)
+    kept = await store.get_delegation(task_id)
+    assert kept is not None and (kept.status, kept.answer) == (DELEGATION_ANSWERED, "PROJ-7: done.") and kept.delivered_at
+    (request,) = dispatcher.requests
+    assert request.text == f"coder finished task {task_id}" and request.event is not None and request.event.text == "PROJ-7: done."
+    assert request.turn is not None and request.turn.attributes[DELEGATION_TASK_ATTRIBUTE] == task_id
+    assert request.turn.secrets.names() == set()  # nothing of the asker's turn: the application's hook gives the turn its scope
+
+
+async def test_the_answer_turn_runs_under_the_scope_the_application_gives_or_is_refused(store) -> None:
+    asked: list = []
+
+    async def proven(record):
+        asked.append(record.id)
+        return TurnScope(turn_id="ignored", attributes={"realm": "acme"}, secrets=TurnSecrets({"jira_token": "fresh"}))
+
+    sink = ScriptedSink(await _said("fine"))
+    dispatcher = FakeTurnDispatcher()
+    asker_chat = FakeChat()
+    svc, _, _ = _trusting(sink, store, TurnRegistry(), trust=None, asker_chat=asker_chat, dispatcher=dispatcher, answer_scope=proven)
+    record, _ = await store.get_or_create("assistant", "d1", "d1", KIND_DM, user_id="u1", gateway=GATEWAY_SLACK)
+    task_id = await svc.delegate("assistant", record.runtime_session_id, "coder", "x")
+    await _settled(svc)
+    assert asked == [task_id]
+    (request,) = dispatcher.requests
+    assert request.turn is not None and request.turn.turn_id == f"{task_id}-answer"
+    assert request.turn.secrets.get("jira_token") == "fresh" and request.turn.attributes["realm"] == "acme"
+    assert request.turn.attributes[DELEGATION_TASK_ATTRIBUTE] == task_id  # the task's own facts stay
+
+    async def gone(record):
+        return TurnRefused("you left the group this assistant serves")
+
+    svc2, _, _ = _trusting(ScriptedSink(await _said("fine")), store, TurnRegistry(), trust=None, asker_chat=asker_chat,
+                           dispatcher=dispatcher, answer_scope=gone)
+    other, _ = await store.get_or_create("assistant", "d2", "d2", KIND_DM, user_id="u1", gateway=GATEWAY_SLACK)
+    refused_id = await svc2.delegate("assistant", other.runtime_session_id, "coder", "y")
+    await _settled(svc2)
+    assert len(dispatcher.requests) == 1  # no turn ran
+    kept = await store.get_delegation(refused_id)
+    assert kept is not None and (kept.status, kept.notice, kept.delivered_at) == (DELEGATION_ANSWERED, NOTICE_ANSWER_REFUSED, "")
+    ((ref, text),) = asker_chat.notices
+    assert ref.channel_id == "d2" and text == f"⚠️ coder finished task {refused_id}, but its answer will not be given: you left the group this assistant serves"
+    assert asker_chat.notice_codes == [NOTICE_ANSWER_REFUSED]
+
+
+async def test_an_answer_to_a_busy_conversation_joins_the_running_turn(store, monkeypatch) -> None:
+    monkeypatch.setattr("crucible.interactions.delegation.ANSWER_RETRY_S", 0.01)
+    dispatcher = FakeTurnDispatcher(busy_times=1)
+    asker_sink = JoiningSink()
+    svc, _, _ = _trusting(ScriptedSink(await _said("fine")), store, TurnRegistry(), trust=None, asker_chat=FakeChat(),
+                          dispatcher=dispatcher, asker_sink=asker_sink)
+    record, _ = await store.get_or_create("assistant", "d1", "d1", KIND_DM, user_id="u1", gateway=GATEWAY_SLACK)
+    task_id = await svc.delegate("assistant", record.runtime_session_id, "coder", "x")
+    await _settled(svc)
+    assert dispatcher.requests == []  # the turn running there read the answer: no turn of its own
+    ((message, _chat),) = asker_sink.joined
+    assert message.user_id == "u1" and message.event is not None and message.event.text == "fine"
+    assert message.gateway == GATEWAY_SLACK and message.ref.channel_id == "d1" and message.engine_started
+    kept = await store.get_delegation(task_id)
+    assert kept is not None and kept.delivered_at
+    # A turn that ended before reading it: the answer is a turn of its own, as before.
+    dispatcher2 = FakeTurnDispatcher(busy_times=1)
+    unread = JoiningSink(reads=False)
+    svc2, _, _ = _trusting(ScriptedSink(await _said("fine")), store, TurnRegistry(), trust=None, asker_chat=FakeChat(),
+                           dispatcher=dispatcher2, asker_sink=unread)
+    other, _ = await store.get_or_create("assistant", "d2", "d2", KIND_DM, user_id="u1", gateway=GATEWAY_SLACK)
+    await svc2.delegate("assistant", other.runtime_session_id, "coder", "y")
+    await _settled(svc2)
+    assert len(unread.joined) == 1 and len(dispatcher2.requests) == 1
+
+
+async def test_the_running_tasks_of_a_conversation_are_listed_and_called_off(store) -> None:
+    release = asyncio.Event()
+
+    async def script(msg, chat) -> TurnOutcome:
+        await release.wait()
+        return TurnOutcome.REPLIED
+
+    sink = ScriptedSink(script)
+    svc = EngineDelegationService(_presence(sink), store, AGENTS, store, FakeTurnDispatcher(), DelegationChatClient)
+    record, _ = await store.get_or_create("assistant", "d1", "d1", KIND_DM)
+    task_id = await svc.delegate("assistant", record.runtime_session_id, "coder", "look into PROJ-7")
+    await sink.started.wait()
+    key = delegated_conversation_key(task_id)
+    calls = svc.progress.calls_for(key)
+    assert calls is not None
+    calls.on_event(ToolStarted("c1", "jira_search", {}, caption="Searching PROJ"))
+    listed = await svc.running("assistant", record.runtime_session_id)
+    assert [(v.task_id, v.task, v.progress, v.calls, v.trusted) for v in listed] == [(task_id, "look into PROJ-7", "Searching PROJ", 1, False)]
+    assert await svc.running_for("assistant", "d1") == listed
+    assert await svc.running_for("assistant", "elsewhere") == []
+    # The application's own Stop: no session, no asker — the task's id alone.
+    assert await svc.call_off(task_id) is True
+    assert sink.stopped == [key]
+    assert await svc.call_off(task_id) is False and await svc.call_off("nope") is False
+    release.set()
+    await _settled(svc)
+    assert await svc.running("assistant", record.runtime_session_id) == []
+    assert svc.progress.calls_for(key) is None  # forgotten with the run

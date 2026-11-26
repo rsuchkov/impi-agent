@@ -29,3 +29,13 @@ class MongoDelegationMixin(MongoBase):
         db = await self._ready()
         cursor = db[DELEGATIONS].find({"status": DELEGATION_RUNNING}).sort([("started_at", 1), ("_id", 1)])
         return [from_doc(DelegationRecord, doc) async for doc in cursor]
+
+    async def list_delegations(
+        self, agent: str, *, conversation_id: str, running_only: bool = False
+    ) -> list[DelegationRecord]:
+        db = await self._ready()
+        query: dict = {"agent": agent, "conversation_id": conversation_id}
+        if running_only:
+            query["status"] = DELEGATION_RUNNING
+        cursor = db[DELEGATIONS].find(query).sort([("started_at", 1), ("_id", 1)])
+        return [from_doc(DelegationRecord, doc) async for doc in cursor]

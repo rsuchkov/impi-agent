@@ -577,3 +577,14 @@ def test_fallback_on_names_the_failure_texts_that_move_a_turn_on(tmp_path: Path)
     agent(tmp_path / "b2", "shape", "  fallback_on: nope\n")
     with pytest.raises(ProfileError, match="fallback_on must be a list of regular expressions"):
         FsProfileStore(tmp_path / "b2", library=None).get("shape")
+
+
+def test_a_trust_may_let_its_tasks_outlive_the_turn(tmp_path: Path) -> None:
+    _write_agent(tmp_path, "assistant", _yaml_with_runtime(
+        "  trusted_agents:\n    jira: {outlives_turn: true}\n    coder: {}\n"
+    ))
+    trusts = {t.name: t for t in FsProfileStore(tmp_path, library=None).get("assistant").trusted_agents}
+    assert trusts["jira"].outlives_turn is True and trusts["coder"].outlives_turn is False
+    _write_agent(tmp_path / "b", "assistant", _yaml_with_runtime("  trusted_agents:\n    jira: {outlives_turn: yes please}\n"))
+    with pytest.raises(ProfileError, match="outlives_turn must be true or false"):
+        FsProfileStore(tmp_path / "b", library=None).get("assistant")

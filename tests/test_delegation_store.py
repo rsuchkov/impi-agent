@@ -78,3 +78,14 @@ async def test_the_running_tasks_are_listed_oldest_first(store: Store) -> None:
     await store.save_delegation(_record("first"))
     await store.save_delegation(_record("over", status=DELEGATION_ANSWERED))
     assert [r.id for r in await store.running_delegations()] == ["first", "later"]
+
+
+async def test_a_conversations_tasks_are_listed_oldest_first_running_or_all(store: Store) -> None:
+    await store.save_delegation(_record("later", started_at="2026-11-06T10:05:00+00:00"))
+    await store.save_delegation(_record("first"))
+    await store.save_delegation(_record("over", status=DELEGATION_ANSWERED, started_at="2026-11-06T09:00:00+00:00"))
+    await store.save_delegation(_record("elsewhere", conversation_id="root2"))
+    await store.save_delegation(_record("theirs", agent="other"))
+    assert [r.id for r in await store.list_delegations("assistant", conversation_id="root1")] == ["over", "first", "later"]
+    assert [r.id for r in await store.list_delegations("assistant", conversation_id="root1", running_only=True)] == ["first", "later"]
+    assert await store.list_delegations("assistant", conversation_id="root3") == []

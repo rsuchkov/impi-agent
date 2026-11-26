@@ -852,6 +852,13 @@ class DelegationStore(Protocol):
         """Every task still ``running`` — what a restart finds unfinished."""
         ...
 
+    async def list_delegations(
+        self, agent: str, *, conversation_id: str, running_only: bool = False
+    ) -> list[DelegationRecord]:
+        """The tasks ``agent`` handed on from one conversation, oldest first —
+        the running ones alone with ``running_only``."""
+        ...
+
 
 # -- what the MCP gateway's authorization server issues ----------------------
 

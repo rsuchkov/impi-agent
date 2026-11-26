@@ -21,7 +21,7 @@ from crucible.ports.chat.types import (
     FormField,
     PreviewRow,
 )
-from crucible.ports.delegation import DelegationError, FilePreview
+from crucible.ports.delegation import DelegationError, DelegationView, FilePreview
 from crucible.tools.base import (
     CAP_DELEGATION,
     CAP_EPHEMERAL,
@@ -458,34 +458,52 @@ class DelegationStatus(Tool):
     destructive: ClassVar[bool] = False  # reads the task's record; changes nothing
     requires: ClassVar[frozenset[str]] = frozenset({CAP_DELEGATION})
     description: ClassVar[str] = (
-        "Where a task you handed on with delegate stands, by its task id: running, answered, failed, "
-        "timed_out or cancelled — and, once it ended, the other agent's answer and the notice its turn "
-        "ended with. The answer also arrives as a turn of yours; ask here when it has not, or to "
+        "Where a task you handed on with delegate or ask_agent stands, by its task id: running, "
+        "answered, failed, timed_out or cancelled — while it runs, what the other agent is doing right "
+        "now (its latest remark or call, and how many calls so far); once it ended, its answer and the "
+        "notice its turn ended with. With no task id: every task still running from this conversation, "
+        "each with what its agent is on — the way to answer \"what is the specialist doing?\". The "
+        "answer of a delegated task also arrives as a turn of yours; ask here when it has not, or to "
         "see it again."
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
-        "properties": {"task_id": {"type": "string", "description": "The id delegate returned"}},
-        "required": ["task_id"],
+        "properties": {
+            "task_id": {"type": "string", "description": "The id delegate or ask_agent returned; omit for every task still running"},
+        },
     }
 
     def caption(self, args: Mapping[str, Any]) -> str | None:
         task_id = args.get("task_id")
-        return f"Asking after task {task_id}" if isinstance(task_id, str) and task_id else None
+        return f"Asking after task {task_id}" if isinstance(task_id, str) and task_id else "Asking after the tasks handed on"
 
     async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
-        task_id = _require_str(args, "task_id")
+        task_id = args.get("task_id")
+        if task_id is not None and not isinstance(task_id, str):
+            raise ToolError("task_id must be a string")
+        service = ctx.require_delegation()
         try:
-            view = await ctx.require_delegation().status(ctx.agent_name, ctx.runtime_session_id, task_id)
+            if not task_id:
+                views = await service.running(ctx.agent_name, ctx.runtime_session_id)
+                return {"running": [_task_view(v) for v in views]}
+            view = await service.status(ctx.agent_name, ctx.runtime_session_id, task_id)
         except DelegationError as exc:
             raise ToolError(str(exc)) from exc
-        return {
-            "task_id": view.task_id, "agent": view.to, "status": view.status,
-            "started_at": view.started_at,
-            **({"finished_at": view.finished_at} if view.finished_at else {}),
-            **({"answer": view.answer} if view.answer else {}),
-            **({"notice": view.notice} if view.notice else {}),
-        }
+        return _task_view(view)
+
+
+def _task_view(view: DelegationView) -> dict[str, Any]:
+    """One task as the status tool answers it: the fields that have a value."""
+    return {
+        "task_id": view.task_id, "agent": view.to, "status": view.status,
+        "started_at": view.started_at,
+        **({"task": view.task} if view.task else {}),
+        **({"progress": view.progress} if view.progress else {}),
+        **({"calls": view.calls} if view.calls else {}),
+        **({"finished_at": view.finished_at} if view.finished_at else {}),
+        **({"answer": view.answer} if view.answer else {}),
+        **({"notice": view.notice} if view.notice else {}),
+    }
 
 
 @tool

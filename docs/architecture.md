@@ -146,8 +146,10 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   ended (`TURN_END_NOTICES` in `ports/agent/errors` — the engine's closed set
   of such codes), which the asker reads from the task instead.
   `interactions/delegation` is the service over the sinks, the store
-  (`DelegationRecord`) and the turn dispatcher, with `TrustedLinkRegistry` and the
-  `TrustedTurnTracer` that feeds a trusted task's steps into the asker's turn.
+  (`DelegationRecord`) and the turn dispatcher, with `TrustedLinkRegistry`,
+  `TaskProgress` (what each task's turn is on, for the asker to ask after) and
+  the `DelegationTurnTracer` that records it and feeds a trusted task's steps
+  into the asker's turn.
 - **Entitlement** (`ports/entitlement`): `Entitlement` (what one conversation
   may do, out of its agent's profile: a subset of its tool names, built-ins
   included, trusted instructions for its system prompt, and the names whose

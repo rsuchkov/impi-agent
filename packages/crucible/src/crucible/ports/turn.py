@@ -92,6 +92,16 @@ class TurnScope:
 
 
 @dataclass(frozen=True)
+class TurnRefused:
+    """The application will not have a turn the engine wants to start run —
+    the person it would act for left the group, say, or no longer proves out.
+    What was to run ends with a record saying so, and the person is told in
+    these words."""
+
+    text: str
+
+
+@dataclass(frozen=True)
 class TurnPlace:
     """Where a turn answers: the gateway its message came through and the
     thread the answer goes in — "" when it goes at the top of the channel or

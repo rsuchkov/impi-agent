@@ -436,7 +436,10 @@ def _trusted_agents(runtime: dict, manifest: Path) -> tuple[TrustedAgent, ...]:
     raw = runtime.get("trusted_agents")
     if raw is None:
         return ()
-    shape = f"{manifest}: runtime.trusted_agents must be a list of agent names or a mapping of name to {{secrets, connections, context}}"
+    shape = (
+        f"{manifest}: runtime.trusted_agents must be a list of agent names or a mapping of name to "
+        "{secrets, connections, context, outlives_turn}"
+    )
     entries: list[tuple[str, dict]] = []
     if isinstance(raw, list):
         if not all(isinstance(n, str) and n.strip() for n in raw):
@@ -451,7 +454,7 @@ def _trusted_agents(runtime: dict, manifest: Path) -> tuple[TrustedAgent, ...]:
         raise ProfileError(shape)
     out: dict[str, TrustedAgent] = {}
     for name, body in entries:
-        unknown = set(body) - {"secrets", "connections", "context"}
+        unknown = set(body) - {"secrets", "connections", "context", "outlives_turn"}
         if unknown:
             raise ProfileError(f"{manifest}: runtime.trusted_agents.{name} has unknown keys: {', '.join(sorted(unknown))}")
         secrets = body.get("secrets") or []
@@ -470,9 +473,13 @@ def _trusted_agents(runtime: dict, manifest: Path) -> tuple[TrustedAgent, ...]:
             raise ProfileError(
                 f"{manifest}: runtime.trusted_agents.{name}.context must be one of {', '.join(TRUST_CONTEXTS)}"
             )
+        outlives = body.get("outlives_turn", False)
+        if not isinstance(outlives, bool):
+            raise ProfileError(f"{manifest}: runtime.trusted_agents.{name}.outlives_turn must be true or false")
         out[name] = TrustedAgent(
             name=name, secrets=tuple(dict.fromkeys(s.strip() for s in secrets)),
             connections=tuple(dict.fromkeys(c.strip() for c in connections)), context=context,
+            outlives_turn=outlives,
         )
     return tuple(out.values())
 

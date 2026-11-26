@@ -275,7 +275,9 @@ Asynchronous: the call ends at once with the task id; the asker goes on, and
 the answer is a later turn. If the asker's conversation is still mid-turn when
 the answer is ready, the engine offers it again every few seconds for ten
 minutes, then leaves it in the task's record (`undelivered` in the log and in
-`delegation_status`) — `delegation_status <id>` says where a task stands and
+`delegation_status`) — `delegation_status <id>` says where a task stands (and,
+while it runs, what the other agent is doing; with no id, every task still
+running from the conversation) and
 gives the answer again; `cancel_delegation <id>` stops the other agent's turn,
 and no answer comes. A task still running when the engine stopped is ended as
 failed when it starts again (`engine restarted`), and the asker is told (a
@@ -332,6 +334,8 @@ runtime:
       secrets: [jira_token]   # turn secrets handed over, by name; default none
       connections: [jira]     # the person's connected accounts at these providers; default none
       context: conversation   # task (default) | conversation: the conversation so far goes too
+      outlives_turn: true     # a task not awaited goes on after the asker's turn, answered
+                              # as a later turn of the asker's; default false: called off with the turn
     notes: {}                 # trusted, handed nothing of the person's
 ```
 
@@ -374,9 +378,28 @@ hands that thread. **A trusted task ends
 with the asker's turn**: if the asker answers without awaiting, or is stopped,
 the tasks still running are called off (`asker_turn_ended`), since what they
 were handed was that turn's — and the person is told so in the conversation,
-since the asker may have promised an answer. `delegate` to a trusted agent
-still works as to any other — with a card, as a turn of its own, nothing of
-the person's.
+since the asker may have promised an answer. A trust may say otherwise:
+`outlives_turn: true` lets a task not awaited **go on after the turn** — "I
+have passed it to the specialist and will report back" is then true. The task
+loses its link to the turn: its steps show nowhere, a card it raises finds
+nobody to answer (its tools get "a task's turn answers to no person who could
+confirm"), and its answer comes back as a turn of the asker's, as a delegated
+task's does — under the scope the application gives that turn (it proves the
+person again and hands the turn the secrets it holds for them), or not at all
+when the application refuses, which the person is told in its words. Note the
+secrets handed with such a task stay with it until it ends; name none for a
+trust that outlives the turn and hand accounts through `connections` instead.
+`delegate` to a trusted agent still works as to any other — with a card, as a
+turn of its own, nothing of the person's.
+
+**Asking after and stopping.** `delegation_status` with a task id says where
+it stands — while it runs, what the other agent is doing right now (its latest
+remark or call) and how many calls it has made; with no id, every task still
+running from this conversation and what each agent is on, which is how an
+asker answers "what is the specialist doing?". `cancel_delegation` calls a
+task off, `ask_agent`'s as well as `delegate`'s. An application's own panel
+lists a conversation's running tasks and stops one through the engine
+([building-an-app.md](building-an-app.md)).
 
 An agent asked again and again from one conversation — with `ask_agent` or
 `delegate` — can keep

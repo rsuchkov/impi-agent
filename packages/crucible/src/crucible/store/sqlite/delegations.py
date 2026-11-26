@@ -36,8 +36,9 @@ CREATE TABLE IF NOT EXISTS delegations (
   trusted         INTEGER NOT NULL DEFAULT 0,
   replica         TEXT NOT NULL DEFAULT ''
 );
--- A restart asks for every task still running; nothing else scans the table.
+-- A restart asks for every task still running; a conversation asks for its own.
 CREATE INDEX IF NOT EXISTS idx_delegations_status ON delegations (status);
+CREATE INDEX IF NOT EXISTS idx_delegations_from ON delegations (agent, conversation_id, started_at);
 """
 
 # Column order comes from the dataclass, so SQL and records cannot drift.
@@ -103,6 +104,18 @@ class DelegationStoreMixin(SqliteBase):
             ).fetchall()
         return [_record(row) for row in rows]
 
+    def list_delegations_sync(
+        self, agent: str, *, conversation_id: str, running_only: bool = False
+    ) -> list[DelegationRecord]:
+        where, args = "agent = ? AND conversation_id = ?", [agent, conversation_id]
+        if running_only:
+            where, args = where + " AND status = ?", [*args, DELEGATION_RUNNING]
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {_COLUMNS} FROM delegations WHERE {where} ORDER BY started_at, id", args
+            ).fetchall()
+        return [_record(row) for row in rows]
+
     # -- async facade (DelegationStore port) -----------------------------------
 
     async def save_delegation(self, record: DelegationRecord) -> None:
@@ -116,3 +129,10 @@ class DelegationStoreMixin(SqliteBase):
 
     async def running_delegations(self) -> list[DelegationRecord]:
         return await asyncio.to_thread(self.running_delegations_sync)
+
+    async def list_delegations(
+        self, agent: str, *, conversation_id: str, running_only: bool = False
+    ) -> list[DelegationRecord]:
+        return await asyncio.to_thread(
+            self.list_delegations_sync, agent, conversation_id=conversation_id, running_only=running_only
+        )

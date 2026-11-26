@@ -13,7 +13,7 @@ from typing import Protocol
 
 from crucible.ports.agent.runtime import AgentResult
 from crucible.ports.chat.types import EventReport
-from crucible.ports.turn import TurnScope
+from crucible.ports.turn import TurnRefused, TurnScope
 from crucible.store.base import TaskRecord, TaskRunRecord
 
 
@@ -70,15 +70,6 @@ class WatchGone:
 
 
 Watched = WatchPending | WatchDone | WatchGone
-
-
-@dataclass(frozen=True)
-class TurnRefused:
-    """The application will not have this task's turn run — the person who
-    asked left the group, say. The task ends with a row saying so, and the
-    person is told in these words."""
-
-    text: str
 
 
 class TurnHook(Protocol):

@@ -42,8 +42,42 @@ when a release is cut, and `impi update` shows the target version's section.
   such a line — a task's text with one in it — lost the event, and with
   `message_end` the answer.
 
+- **A trusted task may outlive the asker's turn.** `trusted_agents.<name>.
+  outlives_turn: true` lets a task not awaited go on once the asker's turn
+  ends — "I have passed it on and will report back" becomes true. The task
+  loses its link to the turn (its steps show nowhere, a card finds nobody to
+  answer) and its answer comes back as a turn of the asker's, as a delegated
+  task's does. The default stays: called off with the turn, and said so.
+- **The application gives the answer turn its scope.**
+  `EngineDelegationService(answer_scope=(record) -> TurnScope | TurnRefused)`
+  is asked right before the asker's turn on a task's answer: the person
+  proven again and the secrets the turn needs, or a refusal said to the
+  person in the application's words (`answer_refused` in the record). Without
+  it the turn runs under the task's attributes alone, as before.
+  `TurnRefused` lives in `crucible.ports.turn` now (the scheduler's hook
+  answers with the same one).
+- **An answer reaches a busy conversation.** When the asker's conversation
+  has a turn running, the answer is put to that turn as a message written
+  while it runs (`join`), and only otherwise offered again as a turn of its
+  own; a restart's `engine_restarted` is said to the asker of a trusted task
+  too, in a turn, as it is to a delegated task's.
+- **What is the specialist doing?** `delegation_status` with no id lists the
+  tasks still running from the conversation, each with what its agent is on
+  — the latest remark or call and how many calls so far — and with an id adds
+  the same to a running task; `cancel_delegation` calls off `ask_agent`'s
+  tasks too. For the application's own panel: `running_for(agent,
+  conversation_id)` and `call_off(task_id)` on the service, `DelegationView`
+  with `task`, `trusted`, `progress` and `calls`, `TaskStore`-side
+  `DelegationStore.list_delegations(agent, conversation_id=, running_only=)`.
+  The progress is recorded by `DelegationTurnTracer(links, turns, progress)`,
+  the tracer for both doors, into the `TaskProgress` the service is handed.
+
   **Breaks:** a `Notifier` of your own takes `task` and `run` on
-  `announce`; `ask_agent` waits unless `wait: false` is passed.
+  `announce`; `ask_agent` waits unless `wait: false` is passed;
+  `TrustedTurnTracer` is `DelegationTurnTracer(links, turns, progress)` and
+  goes on both delegation doors; a `DelegationStore` of your own needs
+  `list_delegations`, a `DelegationService` of your own `running`;
+  `TrustedLink` is no longer frozen (`released`).
 
 ## v0.57.1 — 2026-11-25
 

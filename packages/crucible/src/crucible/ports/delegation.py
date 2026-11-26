@@ -101,12 +101,19 @@ NOTICE_ASKER_TURN_ENDED = "asker_turn_ended"
 # The notice a task carries when the conversation it was asked from was
 # forgotten — started over — while it ran: nobody is left to answer.
 NOTICE_CONVERSATION_FORGOTTEN = "conversation_forgotten"
+# The notice a task carries when it ended but the application would not have
+# the asker's turn on its answer run (``TurnRefused``): the answer stays in
+# the record, and the person was told why in the application's words.
+NOTICE_ANSWER_REFUSED = "answer_refused"
 
 
 @dataclass(frozen=True)
 class DelegationView:
     """One task as the asker may see it: whom it went to, where it stands,
-    and — once it ended — what came back and why it ended as it did."""
+    and — once it ended — what came back and why it ended as it did. While it
+    runs, ``progress`` is the latest word on what the asked agent is on (its
+    remark, or the call it is in) and ``calls`` how many calls it has made —
+    known where the task runs, "" and 0 elsewhere or once it ended."""
 
     task_id: str
     to: str
@@ -115,6 +122,10 @@ class DelegationView:
     finished_at: str = ""
     answer: str = ""
     notice: str = ""  # the notice code the asked agent's turn ended with, "" when none
+    task: str = ""  # the task as it was handed on
+    trusted: bool = False
+    progress: str = ""
+    calls: int = 0
 
 
 @dataclass(frozen=True)
@@ -134,7 +145,7 @@ class FilePreview:
     digest: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass
 class TrustedLink:
     """A trusted task in flight, as the door's chat client and the tracer see
     it: whose turn asked (the asker and its runtime session), whom it went to,
@@ -142,7 +153,9 @@ class TrustedLink:
     the asker's own client and the place its turn answers. ``elsewhere`` is
     the conversation on the other gateways it is live in, each as the asker's
     client there and its address: a card is copied to each, as the asker's
-    own card is, and nothing else goes there."""
+    own card is, and nothing else goes there. ``released`` is set when the
+    task went on past the asker's turn: whoever still holds the link feeds
+    that turn nothing more."""
 
     asker: str
     asker_session_id: str
@@ -150,6 +163,7 @@ class TrustedLink:
     poster: ChatClient
     ref: ConversationRef
     elsewhere: tuple[tuple[ChatClient, ConversationRef], ...] = ()
+    released: bool = False
 
 
 class TrustedLinks(Protocol):
@@ -215,6 +229,11 @@ class DelegationService(Protocol):
     async def status(self, agent: str, runtime_session_id: str, task_id: str) -> DelegationView:
         """Where a task this conversation handed on stands. ``DelegationError``
         for a task that is not this conversation's."""
+        ...
+
+    async def running(self, agent: str, runtime_session_id: str) -> Sequence[DelegationView]:
+        """The tasks this conversation handed on that are still running, oldest
+        first, each with what its agent is on right now."""
         ...
 
     async def cancel(self, agent: str, runtime_session_id: str, task_id: str) -> bool:

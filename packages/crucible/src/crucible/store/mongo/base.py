@@ -146,6 +146,7 @@ async def create_indexes(db: Collections) -> None:
     await db[CONNECTION_LINKS].create_index([("expire_at", 1)], expireAfterSeconds=0)
     # A restart asks for every task still running; nothing else scans them.
     await db[DELEGATIONS].create_index([("status", 1)])
+    await db[DELEGATIONS].create_index([("agent", 1), ("conversation_id", 1), ("started_at", 1)])
     # Summed by agent since a moment before a turn; pruned by age.
     await db[USAGE].create_index([("agent", 1), ("at", 1)])
     # An authorization is found by the code it was answered with, once; a
