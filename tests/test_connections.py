@@ -20,6 +20,7 @@ from crucible.connections import (
     LINK_REJECTED,
     AccessToken,
     Connections,
+    Issued,
     LinkRefused,
     NotConnected,
     OAuthTokens,
@@ -29,6 +30,11 @@ from crucible.connections import (
 )
 from crucible.connections.pkce import code_challenge
 from crucible.connections.sealing import FernetSealer, new_sealing_key
+from crucible.ports.connections import (
+    REASON_DISCONNECTED,
+    REASON_FORGOTTEN,
+    REASON_REJECTED,
+)
 from tests.fakes.connections import MemoryConnectionStore, MemoryLinkStore
 
 OWNER = "mattermost:u1"
@@ -822,3 +828,147 @@ async def test_a_credential_provider_without_a_form_cannot_be_begun_and_an_oauth
     with pytest.raises(LinkRefused) as refused:
         await service.finish_with_credential(state, "tok", "csrf")
     assert refused.value.reason == LINK_EXPIRED
+
+
+# -- a credential the system renews ------------------------------------------------
+
+
+class FakeRenewingProvider(FakeCredentialProvider):
+    """A system that trades what the person entered for a pair that rotates on
+    every renewal, the old ``keep`` dying each time — and that revokes nothing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.issued = 0
+        self.live_keeps: set[str] = set()
+        self.renew_error: Exception | None = None
+        self.renewals: list[str] = []
+
+    def _issue(self) -> Issued:
+        self.issued += 1
+        keep = f"keep-{self.issued}"
+        self.live_keeps.add(keep)
+        secret = f"secret-{self.issued}"
+        self.tokens[secret] = ALICE
+        return Issued(secret=secret, keep=keep, expires_in=3600)
+
+    async def redeem(self, entered: str) -> Issued:
+        if entered != "entered-by-alice":
+            raise ProviderRejected("unknown credential")
+        return self._issue()
+
+    async def renew(self, keep: str) -> Issued:
+        self.renewals.append(keep)
+        if self.renew_error is not None:
+            raise self.renew_error
+        if keep not in self.live_keeps:
+            raise ProviderRejected("keep is dead")
+        self.live_keeps.discard(keep)
+        return self._issue()
+
+
+def _iso(moment: datetime) -> str:
+    return moment.isoformat(timespec="seconds")
+
+
+async def _connect_credential(service: Connections, credential: str, *, owner: str = OWNER, provider: str = "graylog"):
+    state = _state_of(await service.begin(owner, provider))
+    form = await service.form_of(state)
+    assert form is not None
+    return await service.finish_with_credential(state, credential, form.csrf)
+
+
+async def test_a_credential_the_system_renews_is_redeemed_kept_and_renewed_like_a_grant() -> None:
+    provider, store, clock = FakeRenewingProvider(), MemoryConnectionStore(), Clock()
+    ended: list = []
+
+    async def on_ended(e) -> None:
+        ended.append(e)
+
+    service = _credential_service(provider, store=store, clock=clock, refresh_skew_s=60.0, on_ended=on_ended)
+    connected = await _connect_credential(service, "entered-by-alice")
+    assert connected.account == ALICE and provider.identified == ["secret-1"]  # identified by the secret, not what was entered
+    record = await store.get_connection(OWNER, "graylog")
+    assert record is not None and record.refresh_sealed and record.expires_at and record.renewed_at == record.connected_at
+    assert (await service.grant(OWNER, "graylog")).token.reveal() == "secret-1"
+    # Near its end: renewed through the provider, the old keep dead, the record replaced under its version.
+    clock.now += timedelta(seconds=3600 - 30)
+    assert (await service.grant(OWNER, "graylog")).token.reveal() == "secret-2"
+    assert provider.renewals == ["keep-1"] and "keep-1" not in provider.live_keeps
+    renewed = await store.get_connection(OWNER, "graylog")
+    assert renewed is not None and renewed.version == 1 and renewed.renewed_at == _iso(clock.now)
+    # Refused at renewal: the connection ends, with its reason, and the application hears.
+    clock.now += timedelta(seconds=3600 - 30)
+    provider.live_keeps.clear()
+    with pytest.raises(NotConnected) as refused:
+        await service.grant(OWNER, "graylog")
+    assert refused.value.reason == REASON_REJECTED and await store.get_connection(OWNER, "graylog") is None
+    assert [(e.owner, e.provider, e.account, e.reason) for e in ended] == [(OWNER, "graylog", ALICE, REASON_REJECTED)]
+    assert provider.revoked == []  # nothing of the person's is revoked by the engine
+    # A credential the system will not redeem connects nothing.
+    with pytest.raises(LinkRefused) as bad:
+        await _connect_credential(service, "garbage")
+    assert bad.value.reason == CREDENTIAL_REJECTED
+
+
+async def test_the_application_hears_every_way_a_connection_ends() -> None:
+    provider = FakeProvider()
+    ended: list = []
+
+    async def on_ended(e) -> None:
+        ended.append((e.provider, e.account.username, e.reason))
+
+    service = _service(provider, on_ended=on_ended)
+    await _connect(service, provider)
+    grant = await service.grant(OWNER, "gitlab")
+    await service.forget(OWNER, grant)
+    await _connect(service, provider)
+    await service.disconnect(OWNER, "gitlab")
+    # Refused at refresh: the access token still alive is revoked at the provider, and the ending named.
+    await _connect(service, provider)
+    provider.refresh_error = ProviderRejected("revoked at the provider")
+    with pytest.raises(NotConnected) as refused:
+        await service._refresh(OWNER, "gitlab", force=True)  # noqa: SLF001 - the refresh path, without waiting out the clock
+    assert refused.value.reason == REASON_REJECTED
+    assert ended == [("gitlab", "alice", REASON_FORGOTTEN), ("gitlab", "alice", REASON_DISCONNECTED), ("gitlab", "alice", REASON_REJECTED)]
+    assert provider.revoked[-1].startswith("access-")  # the live half of the rejected grant
+    # Nothing there: never, not an ending.
+    with pytest.raises(NotConnected) as never:
+        await service.grant(OWNER, "gitlab")
+    assert never.value.reason == "never"
+
+
+async def test_idle_connections_at_a_renewing_provider_are_renewed_on_request() -> None:
+    provider, store, clock = FakeRenewingProvider(), MemoryConnectionStore(), Clock()
+    service = _credential_service(provider, store=store, clock=clock)
+    await _connect_credential(service, "entered-by-alice")
+    clock.now += timedelta(days=3)
+    await _connect_credential(service, "entered-by-alice", owner="mattermost:u2")
+    clock.now += timedelta(days=5)
+    # Idle for a week: the first; the second was made five days ago.
+    assert await service.renew_idle(timedelta(days=7)) == 1
+    assert provider.renewals == ["keep-1"]
+    first = await store.get_connection(OWNER, "graylog")
+    assert first is not None and first.renewed_at == _iso(clock.now) and first.version == 1
+    assert await service.renew_idle(timedelta(days=7)) == 0  # renewed now
+    # One the system refuses ends, and is not counted.
+    provider.live_keeps.clear()
+    clock.now += timedelta(days=8)
+    assert await service.renew_idle(timedelta(days=7)) == 0
+    assert await store.get_connection(OWNER, "graylog") is None
+    # A plain credential provider has nothing to renew: left alone.
+    plain = _credential_service(FakeCredentialProvider())
+    assert await plain.renew_idle(timedelta(days=1)) == 0
+
+
+async def test_a_providers_connections_are_listed_for_the_application() -> None:
+    provider, store, clock = FakeProvider(), MemoryConnectionStore(), Clock()
+    service = _service(provider, store=store, clock=clock)
+    await _connect(service, provider)
+    clock.now += timedelta(hours=2)
+    await _connect(service, provider, owner="mattermost:u2")
+    listed = await service.connections_at("gitlab")
+    assert [(c.owner, c.account.username) for c in listed] == [(OWNER, "alice"), ("mattermost:u2", "alice")]
+    assert listed[0].connected_at == clock.now - timedelta(hours=2)
+    older = await service.connections_at("gitlab", connected_before=clock.now - timedelta(hours=1))
+    assert [c.owner for c in older] == [OWNER]

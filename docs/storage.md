@@ -155,7 +155,7 @@ One per subject, named the way the SQLite tables are:
 | `approval_grants` | windows a human left open |
 | `approval_audit` | the ledger of what was asked and how it came out |
 | `tool_traces` | one turn's tool calls — arguments and outcomes, never results — for the trace button (`TOOL_TRACE_AFTER=button`) and the http gateway's `GET /v1/traces/{token}`; `owner` is the http caller (realm/user) the record is read by, empty for a chat widget's |
-| `connections` | people's accounts connected at an OAuth provider: the tokens sealed (unreadable without the sealing key), whose and which account, when it was connected and what else the provider said of it (`account_extra`, JSON) readable; one per person and provider |
+| `connections` | people's accounts connected at an OAuth provider, or a credential they entered: the tokens sealed (unreadable without the sealing key), whose and which account, when it was connected and last renewed (`renewed_at`) and what else the provider said of it (`account_extra`, JSON) readable; one per person and provider |
 | `connection_links` | connects started and not yet finished — single use, gone after ten minutes (a TTL index); `sign_in` marks a sign-in, which stores no connection |
 | `mcp_auth_requests` | authorizations in progress at the MCP gateway's authorization server ([mcp-gateway.md](mcp-gateway.md)): what the client asked, who signed in, a digest of the code once consented — ten minutes, single use |
 | `mcp_grants` | the tokens that server issued, as digests (access, refresh and the refresh before it), with the subject, the client, the scopes, when it was last refreshed and the grant's end — twelve hours from the last refresh, a week from the sign-in at most (a TTL index) |

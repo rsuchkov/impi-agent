@@ -46,6 +46,46 @@ class Connected:
 
 
 @dataclass(frozen=True)
+class Issued:
+    """What a system issued for a credential the person entered, or in
+    renewal of one (``RenewingCredentialProvider``): the secret tools act
+    with, what renews it (``keep``, "" when nothing does — the secret is
+    final), and how long the secret lasts (``expires_in`` seconds; None = it
+    does not expire). Kept as an OAuth grant is: the secret and ``keep``
+    sealed, the end in the clear."""
+
+    secret: str = field(repr=False)
+    keep: str = field(default="", repr=False)
+    expires_in: int | None = None
+
+    def tokens(self) -> OAuthTokens:
+        return OAuthTokens(access_token=self.secret, refresh_token=self.keep, expires_in=self.expires_in)
+
+
+@dataclass(frozen=True)
+class Ended:
+    """A connection that ended, for ``Connections(on_ended=)``: whose, where,
+    as whom it was shown, and why (``REASON_*`` in ``crucible.ports.connections``):
+    the provider refused to renew it, a call with it came back 401, the person
+    or the application ended it, the keys no longer open it."""
+
+    owner: str
+    provider: str
+    account: ProviderAccount
+    reason: str
+
+
+@dataclass(frozen=True)
+class ConnectedAccount:
+    """One connection as the application lists them by provider: whose, as
+    whom, since when (None for a record from before the moment was kept)."""
+
+    owner: str
+    account: ProviderAccount
+    connected_at: datetime | None
+
+
+@dataclass(frozen=True)
 class Disconnection:
     """A connection ended. ``revoked`` False = the provider did not confirm the
     revoke, and the person should revoke the application there themselves.

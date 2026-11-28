@@ -155,6 +155,22 @@ system names an email; a system that names none leaves that to the person).
 A browser may offer to remember what was pasted into the password field, as
 browsers do; the engine itself keeps it sealed and never shows it again.
 
+**A credential the system renews.** Some systems take what the person enters
+and hand back something else to work with — a token exchanged for a pair that
+rotates on every renewal, an API key reissued on a schedule — and what was
+entered is not what a tool should carry, nor does it last. A provider of the
+application's own that implements `RenewingCredentialProvider`
+(`redeem(entered) -> Issued`, `renew(keep) -> Issued`, beside `identify`)
+has the engine keep such a credential as it keeps an OAuth grant: the
+`secret` tools act with and the `keep` that renews it, both sealed, the end
+in the clear; `grant()` renews it when it is about to end — once per
+connection however many tools ask, across replicas — and the record is
+replaced under its version. A `keep` the system refuses ends the connection,
+as a refused refresh token does. A system whose `keep` lapses when unused is
+renewed on the application's schedule with `Connections.renew_idle(idle)`.
+The bundled provider kinds do not renew; this is for a provider the
+application writes ([building-an-app.md](building-an-app.md)).
+
 The bundled `connected_api_read`/`connected_api_write` carry a credential as
 a bearer; a system that takes it otherwise (`basic`) gets a tool of the
 application's own, which reads `grant()` and shapes the request as the
@@ -251,15 +267,25 @@ token does not.
   people have connected again.
 - **Refresh** happens when a tool asks for a token that is about to end, once
   per connection however many tools ask, across replicas too. A credential
-  the person entered is never refreshed.
+  the person entered is never refreshed — unless its provider renews it
+  (above). A refresh the provider refuses ends the connection, and the access
+  token still alive is revoked there first.
 - **Disconnect** in the panel ends it here and revokes it at the provider; if
   the provider does not confirm the revoke, the panel says so and the person
   removes the application in their account there. A credential the person
   entered is not revoked: the panel says it still works at the system, for
   them to end there.
+- **Every ending is told.** Whichever way a connection ends — refused at
+  refresh, forgotten after a 401, disconnected, unreadable with the keys —
+  the application hears of it with the reason (`Connections(on_ended=)`,
+  `Ended.reason`), and a tool refused a token learns the reason known at that
+  moment (`NotConnected.reason`): what to tell the person, and what to count.
 - **Someone leaves.** Their connection is not ended by leaving the chat. They
   disconnect, or the provider's administrator revokes the application for
-  them. There is no `impi` command for it yet.
+  them — or the application does, by its own rule: `connections_at(provider,
+  connected_before=…)` lists everyone connected at a provider, oldest connect
+  first, and `disconnect` ends the ones it chooses (a session past its time,
+  an account of somebody who left the group). There is no `impi` command for it.
 
 ## What it does not do
 

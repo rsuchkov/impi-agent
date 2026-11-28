@@ -88,15 +88,22 @@ from crucible.connections.ports import (
     ConnectionsAudit,
     CredentialProvider,
     OAuthProvider,
+    RenewingCredentialProvider,
     Sealer,
 )
 from crucible.connections.types import (
     Connected,
+    ConnectedAccount,
     CredentialForm,
     Disconnection,
+    Ended,
     OAuthTokens,
 )
 from crucible.ports.connections import (
+    REASON_DISCONNECTED,
+    REASON_FORGOTTEN,
+    REASON_REJECTED,
+    REASON_UNREADABLE,
     AccessToken,
     ConnectionAccess,
     ConnectionAccessFactory,
@@ -184,6 +191,7 @@ class Connections:
         clock: Callable[[], datetime] = _utcnow,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         on_connected: Callable[[Connected], Awaitable[None]] | None = None,
+        on_ended: Callable[[Ended], Awaitable[None]] | None = None,
         credential_form_url: str = "",
     ) -> None:
         self._connections = connections
@@ -213,6 +221,10 @@ class Connections:
         # The application's word once a connect is stored — to tell the person
         # where they started it. Its failure is logged; the connect stands.
         self._on_connected = on_connected
+        # And once a connection ended, with the reason: the provider refused to
+        # renew it, a call came back 401, the person ended it. The one durable
+        # word of why: once the record is gone, nothing else says.
+        self._on_ended = on_ended
         # One lock per connection, alive only while someone holds or awaits it.
         self._locks: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = weakref.WeakValueDictionary()
 
@@ -296,15 +308,21 @@ class Connections:
             self._audit_and_tell(EVENT_CONNECT, LINK_FORGED, **where)
             raise LinkRefused(LINK_FORGED, provider=link.provider)
         try:
-            account = await source.identify(credential)
+            if isinstance(source, RenewingCredentialProvider):
+                # What the person entered is redeemed for what is kept: the
+                # secret, what renews it, its end — renewed as a grant is.
+                tokens = (await source.redeem(credential)).tokens()
+            else:
+                # Kept as the token of a grant that never refreshes and never ends.
+                tokens = OAuthTokens(access_token=credential)
+            account = await source.identify(tokens.access_token)
         except ProviderRejected as exc:
             self._audit_and_tell(EVENT_CONNECT, CREDENTIAL_REJECTED, **where)
             raise LinkRefused(CREDENTIAL_REJECTED, provider=link.provider) from exc
         except ProviderUnavailable:
             self._audit_and_tell(EVENT_CONNECT, RESULT_UNAVAILABLE, **where)
             raise
-        # Kept as the token of a grant that never refreshes and never ends.
-        return await self._settle(link, account, OAuthTokens(access_token=credential), issued_by=None, facts=facts)
+        return await self._settle(link, account, tokens, issued_by=None, facts=facts)
 
     async def finish(
         self, state: str, code: str, *, owner: str | None = None,
@@ -442,6 +460,44 @@ class Connections:
             return None
         return _parse(record.connected_at)
 
+    async def connections_at(
+        self, provider: str, *, connected_before: datetime | None = None
+    ) -> list[ConnectedAccount]:
+        """Every person connected at ``provider``, oldest connect first — those
+        connected before the moment when one is given (a record from before
+        the moment was kept counts as older than any): for an application that
+        ends connections by rule, a session past its time or an account of
+        somebody who left."""
+        found = await self._connections.list_connections_at(provider, connected_before=_iso(connected_before) if connected_before else None)
+        return [
+            ConnectedAccount(owner=r.owner, account=_account(r), connected_at=_parse(r.connected_at) if r.connected_at else None)
+            for r in found
+        ]
+
+    async def renew_idle(self, idle: timedelta) -> int:
+        """Renew every connection at a ``RenewingCredentialProvider`` not
+        renewed for ``idle`` — a system whose ``keep`` lapses when unused — and
+        say how many were. One the system refuses ends (``REASON_REJECTED``);
+        one the system could not be asked about is left for the next pass. An
+        application calls this from a loop of its own."""
+        renewed = 0
+        before = _iso(self._clock() - idle)
+        for name, source in self._providers.items():
+            if not isinstance(source, RenewingCredentialProvider):
+                continue
+            for record in await self._connections.list_connections_at(name):
+                if not record.refresh_sealed or (record.renewed_at or record.connected_at) >= before:
+                    continue
+                try:
+                    await self._refresh(record.owner, name, force=True)
+                except NotConnected:
+                    continue  # ended, and said so
+                except ProviderUnavailable:
+                    logger.warning("connections: %s's %s could not be renewed; next pass", record.owner, name)
+                    continue
+                renewed += 1
+        return renewed
+
     async def grant(self, owner: str, provider: str) -> TokenGrant:
         """The token to act as ``owner`` at ``provider`` with — refreshed first
         when it is about to end. ``NotConnected`` when there is none to give."""
@@ -484,6 +540,8 @@ class Connections:
             EVENT_FORGET, RESULT_OK if deleted else RESULT_NOT_CONNECTED,
             owner=owner, provider=grant.provider, account=grant.account.username,
         )
+        if deleted and record is not None:
+            await self._ended(record, REASON_FORGOTTEN)
 
     async def move(self, owner: str, provider: str, *, to: str) -> bool:
         """Hand ``owner``'s connection to ``provider`` to ``to`` — the one
@@ -519,12 +577,14 @@ class Connections:
                     EVENT_DISCONNECT, RESULT_OK if revoked or not revocable else RESULT_REVOKE_FAILED,
                     owner=owner, provider=provider, account=record.account_username,
                 )
+                await self._ended(record, REASON_DISCONNECTED)
                 return Disconnection(account=_account(record), revoked=revoked, revocable=revocable)
         raise ProviderUnavailable(f"{owner}'s connection to {provider} kept changing while it was being ended")
 
     # -- refreshing -----------------------------------------------------------
 
-    async def _refresh(self, owner: str, provider: str) -> ConnectionRecord:
+    async def _refresh(self, owner: str, provider: str, *, force: bool = False) -> ConnectionRecord:
+        """The record renewed: by its end, or now with ``force`` (``renew_idle``)."""
         key = (owner, provider)
         lock = self._locks.get(key)
         if lock is None:
@@ -532,8 +592,9 @@ class Connections:
         async with lock:
             for _ in range(2):
                 record, _ = await self._load(owner, provider)
-                if self._fresh(record):
+                if self._fresh(record) and not force:
                     return record  # somebody ahead of us refreshed it
+                force = False  # a second pass is the ordinary one
                 now = self._clock()
                 if await self._connections.claim_refresh(
                     owner, provider, connect_id=record.connect_id, version=record.version,
@@ -553,22 +614,33 @@ class Connections:
     async def _rotate(self, record: ConnectionRecord) -> ConnectionRecord:
         owner, provider = record.owner, record.provider
         where = {"owner": owner, "provider": provider, "account": record.account_username}
-        oauth = self._oauth(provider)
+        source = self._renewer(provider)
         refresh_token = self._sealer.open(record.refresh_sealed) if record.refresh_sealed else None
         if not refresh_token:
             # Nothing to refresh with: the connection has run its course.
             await self._connections.delete_connection(owner, provider, connect_id=record.connect_id, version=record.version)
             self._audit_and_tell(EVENT_REFRESH, RESULT_NOT_CONNECTED, **where)
-            raise NotConnected(owner, provider)
+            await self._ended(record, REASON_REJECTED)
+            raise NotConnected(owner, provider, reason=REASON_REJECTED)
         try:
-            fresh = await oauth.refresh(refresh_token)
+            fresh = (
+                await source.refresh(refresh_token) if isinstance(source, OAuthProvider)
+                else (await source.renew(refresh_token)).tokens()
+            )
         except ProviderRejected as exc:
             latest = await self._connections.get_connection(owner, provider)
             if latest is not None and _grant_identity(latest) != _grant_identity(record):
                 return latest  # another replica got there and rotated it
-            await self._connections.delete_connection(owner, provider, connect_id=record.connect_id, version=record.version)
-            self._audit_and_tell(EVENT_REFRESH, RESULT_REJECTED, **where)
-            raise NotConnected(owner, provider) from exc
+            if await self._connections.delete_connection(owner, provider, connect_id=record.connect_id, version=record.version):
+                # The refresh token is dead; the access token may not be. Ended
+                # at the provider too, where the engine can end a grant.
+                if isinstance(source, OAuthProvider):
+                    access = self._sealer.open(record.access_sealed)
+                    if access:
+                        await _revoke(source, access)
+                self._audit_and_tell(EVENT_REFRESH, RESULT_REJECTED, **where)
+                await self._ended(record, REASON_REJECTED)
+            raise NotConnected(owner, provider, reason=REASON_REJECTED) from exc
         except BaseException:
             # The lease would lapse anyway; ending it lets the next try in now.
             with contextlib.suppress(Exception):
@@ -582,6 +654,7 @@ class Connections:
             expires_at=_iso(fresh.expires_at(self._clock())),
             scope=fresh.scope or record.scope,
             version=record.version + 1,
+            renewed_at=_iso(self._clock()),
         )
         if await self._connections.replace_connection(rotated, expected_version=record.version):
             self._audit_and_tell(EVENT_REFRESH, RESULT_OK, **where)
@@ -591,7 +664,8 @@ class Connections:
         # it could end the grant the record now holds.
         latest = await self._connections.get_connection(owner, provider)
         if latest is None or latest.connect_id != record.connect_id:
-            await self._revoke_tokens(oauth, fresh)
+            if isinstance(source, OAuthProvider):
+                await self._revoke_tokens(source, fresh)
         record, _ = await self._load(owner, provider)
         return record
 
@@ -608,6 +682,24 @@ class Connections:
         if not isinstance(source, OAuthProvider):
             raise ProviderUnavailable(f"{name} takes a credential the person entered: nothing to refresh it with")
         return source
+
+    def _renewer(self, name: str) -> OAuthProvider | RenewingCredentialProvider:
+        """Who renews a connection at ``name``: the OAuth provider, or a
+        credential provider that renews what the person entered."""
+        source = self._provider(name)
+        if isinstance(source, OAuthProvider | RenewingCredentialProvider):
+            return source
+        raise ProviderUnavailable(f"{name} takes a credential the person entered: nothing to refresh it with")
+
+    async def _ended(self, record: ConnectionRecord, reason: str) -> None:
+        """Tell the application a connection ended, and why. Its failure is
+        logged; the ending stands."""
+        if self._on_ended is None:
+            return
+        try:
+            await self._on_ended(Ended(owner=record.owner, provider=record.provider, account=_account(record), reason=reason))
+        except Exception:  # noqa: BLE001 - the application's hook must not cost the ending
+            logger.warning("connections: the on_ended hook failed", exc_info=True)
 
     def _fresh(self, record: ConnectionRecord) -> bool:
         if not record.expires_at:
@@ -626,8 +718,9 @@ class Connections:
             logger.warning(
                 "%s's connection to %s cannot be opened with the current keys; forgetting it", owner, provider,
             )
-            await self._connections.delete_connection(owner, provider, connect_id=record.connect_id, version=record.version)
-            raise NotConnected(owner, provider)
+            if await self._connections.delete_connection(owner, provider, connect_id=record.connect_id, version=record.version):
+                await self._ended(record, REASON_UNREADABLE)
+            raise NotConnected(owner, provider, reason=REASON_UNREADABLE)
         return record, access
 
     def _record(self, owner: str, provider: str, tokens: OAuthTokens, account: ProviderAccount) -> ConnectionRecord:
@@ -639,7 +732,7 @@ class Connections:
             account_id=account.id, account_username=account.username,
             account_name=account.name, account_email=account.email,
             scope=tokens.scope, connect_id=secrets.token_hex(16),
-            connected_at=_iso(self._clock()),
+            connected_at=_iso(self._clock()), renewed_at=_iso(self._clock()),
             account_extra=json.dumps(dict(account.extra), ensure_ascii=False) if account.extra else "",
         )
 

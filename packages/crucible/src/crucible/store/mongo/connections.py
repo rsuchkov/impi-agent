@@ -51,6 +51,17 @@ class MongoConnectionMixin(MongoBase):
         cursor = db[CONNECTIONS].find({"owner": owner}).sort("provider", 1)
         return [from_doc(ConnectionRecord, doc) async for doc in cursor]
 
+    async def list_connections_at(
+        self, provider: str, *, connected_before: str | None = None
+    ) -> list[ConnectionRecord]:
+        db = await self._ready()
+        query: dict = {"provider": provider}
+        if connected_before is not None:
+            # "" (the moment not kept) is older than any moment, as a string compares.
+            query["connected_at"] = {"$lt": connected_before}
+        cursor = db[CONNECTIONS].find(query).sort([("connected_at", 1), ("owner", 1)])
+        return [from_doc(ConnectionRecord, doc) async for doc in cursor]
+
     async def save_connection(self, record: ConnectionRecord) -> None:
         db = await self._ready()
         await db[CONNECTIONS].replace_one(

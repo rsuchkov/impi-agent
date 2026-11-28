@@ -9,7 +9,7 @@ where the audit trail goes.
 from collections.abc import Mapping
 from typing import Protocol, runtime_checkable
 
-from crucible.connections.types import OAuthTokens
+from crucible.connections.types import Issued, OAuthTokens
 from crucible.ports.connections import ProviderAccount
 
 
@@ -62,6 +62,23 @@ class CredentialProvider(Protocol):
         connection is shown as; the same question ``OAuthProvider.identify``
         asks of an access token."""
         ...
+
+
+@runtime_checkable
+class RenewingCredentialProvider(CredentialProvider, Protocol):
+    """A system whose credential the person enters once but which must then be
+    renewed — a token exchanged for a pair that rotates, an API key reissued
+    on a schedule. ``redeem`` turns what the person entered into what is kept
+    (the secret, what renews it, its end), ``renew`` turns ``keep`` into the
+    next; ``identify`` is asked of the secret. The engine does the keeping:
+    sealed storage, one renewal at a time across replicas, the record
+    replaced under its version — as for an OAuth grant. A ``keep`` the system
+    refuses raises ``ProviderRejected`` and ends the connection
+    (``REASON_REJECTED``)."""
+
+    async def redeem(self, entered: str) -> Issued: ...
+
+    async def renew(self, keep: str) -> Issued: ...
 
 
 class Sealer(Protocol):

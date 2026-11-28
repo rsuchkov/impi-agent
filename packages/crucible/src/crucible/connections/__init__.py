@@ -25,13 +25,17 @@ from crucible.connections.ports import (
     ConnectionsAudit,
     CredentialProvider,
     OAuthProvider,
+    RenewingCredentialProvider,
     Sealer,
 )
 from crucible.connections.service import Connections
 from crucible.connections.types import (
     Connected,
+    ConnectedAccount,
     CredentialForm,
     Disconnection,
+    Ended,
+    Issued,
     OAuthTokens,
 )
 from crucible.ports.connections import (
@@ -50,12 +54,14 @@ __all__ = [
     "AccountPolicy",
     "CREDENTIAL_REJECTED",
     "Connected",
+    "ConnectedAccount",
     "Connections",
     "ConnectionsAudit",
     "ConnectionsError",
     "CredentialForm",
     "CredentialProvider",
     "Disconnection",
+    "Ended",
     "LINK_DENIED",
     "LINK_EXPIRED",
     "LINK_FOREIGN",
@@ -65,10 +71,12 @@ __all__ = [
     "LoggingAudit",
     "NotConnected",
     "OAuthProvider",
+    "Issued",
     "OAuthTokens",
     "ProviderAccount",
     "ProviderRejected",
     "ProviderUnavailable",
+    "RenewingCredentialProvider",
     "Sealer",
     "TokenGrant",
 ]

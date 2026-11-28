@@ -210,3 +210,21 @@ async def test_a_connections_table_from_before_connected_at_gains_the_column_on_
         assert await store.get_connection("mattermost:u1", "jira") == _record(provider="jira", connect_id="g9")
     finally:
         await store.close()
+
+
+async def test_a_providers_connections_are_listed_oldest_connect_first_and_before_a_moment(connections) -> None:
+    await connections.save_connection(_record(owner="mattermost:u2", connected_at=T2))
+    await connections.save_connection(_record(owner="mattermost:u1", connected_at=T1))
+    await connections.save_connection(_record(owner="mattermost:u3", connected_at=""))  # from before the moment was kept
+    await connections.save_connection(_record(owner="mattermost:u1", provider="jira"))
+    listed = await connections.list_connections_at("gitlab")
+    assert [r.owner for r in listed] == ["mattermost:u3", "mattermost:u1", "mattermost:u2"]
+    before = await connections.list_connections_at("gitlab", connected_before=T2)
+    assert [r.owner for r in before] == ["mattermost:u3", "mattermost:u1"]  # the unknown moment counts as older than any
+    assert await connections.list_connections_at("nothing") == []
+
+
+async def test_renewed_at_round_trips_and_an_old_table_gains_it(connections) -> None:
+    await connections.save_connection(_record(renewed_at=T1))
+    kept = await connections.get_connection("mattermost:u1", "gitlab")
+    assert kept is not None and kept.renewed_at == T1

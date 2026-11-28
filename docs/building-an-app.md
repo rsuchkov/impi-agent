@@ -1168,7 +1168,18 @@ credential, is another user's credential.
   To tell the person where they started that it worked, pass
   `begin(owner, provider, return_to=…)` — opaque to the library, kept with
   the link — and `Connections(on_connected=…)`, which is handed a
-  `Connected` carrying it once the connect is stored. A screen that started
+  `Connected` carrying it once the connect is stored. `Connections(on_ended=…)`
+  is handed an `Ended` (owner, provider, account, `reason` — `REASON_*` in
+  `crucible.ports.connections`: `rejected` at refresh, `forgotten` after a
+  401, `disconnected`, `unreadable`) whichever way a connection ends; a tool's
+  `NotConnected.reason` says the same at the moment of refusal, `never` when
+  nothing is there. A provider of your own whose credential must be renewed
+  implements `RenewingCredentialProvider` (`redeem`, `renew`, `identify`; what
+  it issues is an `Issued`: `secret`, `keep`, `expires_in`), and the engine
+  keeps and renews it as a grant; call `renew_idle(timedelta)` from a loop of
+  yours for a system whose `keep` lapses unused. `connections_at(provider,
+  connected_before=)` lists a provider's connections for a rule that ends
+  them by time or by membership. A screen that started
   it knows its own message from `ScreenState.post_id` (set on every click)
   and redraws it through `redraw_screen`. A screen that shows a person's own
   things declares `direct_only = True` and is refused outside a direct

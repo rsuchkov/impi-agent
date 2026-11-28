@@ -141,6 +141,7 @@ async def create_indexes(db: Collections) -> None:
     await db[HELD_CARDS].create_index([("gateway", 1), ("conversation", 1), ("held_at", 1)])
     # One connection per person and provider: a second save is a reconnect.
     await db[CONNECTIONS].create_index([("owner", 1), ("provider", 1)], unique=True)
+    await db[CONNECTIONS].create_index([("provider", 1), ("connected_at", 1)])
     # A link nobody came back for goes on its own; the service checks the
     # expiry too, since the TTL monitor runs when it runs.
     await db[CONNECTION_LINKS].create_index([("expire_at", 1)], expireAfterSeconds=0)

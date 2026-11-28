@@ -685,6 +685,10 @@ class ConnectionRecord:
     # refreshes and a move, new at a reconnect. "" for a record written
     # before it was kept.
     connected_at: str = ""
+    # When the credential was last renewed (ISO): the connect, then every
+    # refresh; "" for a record written before it was kept. What
+    # ``Connections.renew_idle`` goes by.
+    renewed_at: str = ""
     # What else the provider said of the account that the application keeps
     # (``ProviderAccount.extra``), as JSON; "" for none. Not sealed: it is
     # the account's shape, like its email, not a credential.
@@ -725,6 +729,14 @@ class ConnectionStore(Protocol):
     async def get_connection(self, owner: str, provider: str) -> ConnectionRecord | None: ...
 
     async def list_connections(self, owner: str) -> list[ConnectionRecord]: ...
+
+    async def list_connections_at(
+        self, provider: str, *, connected_before: str | None = None
+    ) -> list[ConnectionRecord]:
+        """Every owner's connection at ``provider``, oldest connect first —
+        those connected before the ISO moment when one is given (a record from
+        before the moment was kept counts as older than any)."""
+        ...
 
     async def save_connection(self, record: ConnectionRecord) -> None:
         """Insert or replace whatever is stored for the pair, ending any lease."""

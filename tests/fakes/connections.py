@@ -17,6 +17,12 @@ class MemoryConnectionStore:
     async def list_connections(self, owner: str) -> list[ConnectionRecord]:
         return sorted((r for (o, _), r in self._records.items() if o == owner), key=lambda r: r.provider)
 
+    async def list_connections_at(self, provider: str, *, connected_before: str | None = None) -> list[ConnectionRecord]:
+        found = (r for (_, p), r in self._records.items() if p == provider)
+        if connected_before is not None:
+            found = (r for r in found if r.connected_at < connected_before)
+        return sorted(found, key=lambda r: (r.connected_at, r.owner))
+
     async def save_connection(self, record: ConnectionRecord) -> None:
         key = (record.owner, record.provider)
         self._records[key] = record

@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS connections (
   version          INTEGER NOT NULL DEFAULT 0,
   connected_at     TEXT NOT NULL DEFAULT '',
   account_extra    TEXT NOT NULL DEFAULT '',
+  renewed_at       TEXT NOT NULL DEFAULT '',
   lease_until      TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (owner, provider)
 );
@@ -89,9 +90,14 @@ class ConnectionStoreMixin(SqliteBase):
         # A table made by an older version lacks the columns added since;
         # CREATE TABLE IF NOT EXISTS leaves it as it was.
         columns = {row[1] for row in self._conn.execute("PRAGMA table_info(connections)")}
-        for column in ("connected_at", "account_extra"):
+        for column in ("connected_at", "account_extra", "renewed_at"):
             if column not in columns:
                 self._conn.execute(f"ALTER TABLE connections ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        # After the columns it names exist, on a table from before them: the
+        # application lists a provider's connections, oldest connect first.
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_connections_provider ON connections (provider, connected_at)"
+        )
         links = {row[1] for row in self._conn.execute("PRAGMA table_info(connection_links)")}
         if "sign_in" not in links:
             self._conn.execute("ALTER TABLE connection_links ADD COLUMN sign_in INTEGER NOT NULL DEFAULT 0")
@@ -110,6 +116,16 @@ class ConnectionStoreMixin(SqliteBase):
         with self._lock:
             rows = self._conn.execute(
                 f"SELECT {_COLUMNS} FROM connections WHERE owner = ? ORDER BY provider", (owner,),
+            ).fetchall()
+        return [_record(row) for row in rows]
+
+    def list_connections_at_sync(self, provider: str, *, connected_before: str | None = None) -> list[ConnectionRecord]:
+        where, args = "provider = ?", [provider]
+        if connected_before is not None:
+            where, args = where + " AND connected_at < ?", [*args, connected_before]
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {_COLUMNS} FROM connections WHERE {where} ORDER BY connected_at, owner", args,
             ).fetchall()
         return [_record(row) for row in rows]
 
@@ -218,6 +234,11 @@ class ConnectionStoreMixin(SqliteBase):
 
     async def list_connections(self, owner: str) -> list[ConnectionRecord]:
         return await asyncio.to_thread(self.list_connections_sync, owner)
+
+    async def list_connections_at(
+        self, provider: str, *, connected_before: str | None = None
+    ) -> list[ConnectionRecord]:
+        return await asyncio.to_thread(self.list_connections_at_sync, provider, connected_before=connected_before)
 
     async def save_connection(self, record: ConnectionRecord) -> None:
         await asyncio.to_thread(self.save_connection_sync, record)

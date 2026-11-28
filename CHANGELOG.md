@@ -25,7 +25,29 @@ when a release is cut, and `impi update` shows the target version's section.
   forwarded to the asker's conversation as the specialist's note is not
   handed to the asker's turn as well (`DelegatedTurnChat.said_codes`).
 
-  **Breaks:** `ask_agent` takes no `wait` argument (`ask_agent_later` is the
+- **A credential the system renews.** A provider of the application's own
+  may implement `RenewingCredentialProvider` — `redeem(entered) -> Issued`,
+  `renew(keep) -> Issued` beside `identify` — and the engine keeps what the
+  system issued as it keeps an OAuth grant: the secret and the `keep` sealed,
+  renewed when about to end under the same lock, lease and version, ended
+  when the system refuses the `keep`. `Connections.renew_idle(idle)` renews
+  the connections at such providers not renewed for that long (a `keep` that
+  lapses unused), for the application's own schedule; `renewed_at` on the
+  record (a column added on open) says when each was.
+- **Every ending of a connection is told, and why.** `Connections(on_ended=)`
+  is handed `Ended(owner, provider, account, reason)` when a connection ends —
+  refused at refresh, forgotten after a 401, disconnected, unreadable with
+  the keys — and `NotConnected.reason` says the same to the tool refused
+  (`never` when nothing was there). A refresh the provider refuses revokes
+  the access token still alive before the record goes.
+- **A provider's connections, listed.** `Connections.connections_at(provider,
+  connected_before=)` and `ConnectionStore.list_connections_at` list
+  everyone connected at a provider, oldest connect first, for an application
+  that ends connections by rule — a session past its time, an account of
+  somebody who left.
+
+  **Breaks:** a `ConnectionStore` of your own needs `list_connections_at` and
+  the `renewed_at` field; `ask_agent` takes no `wait` argument (`ask_agent_later` is the
   other call; profiles that allow `ask_agent` and want the asynchronous form
   add `ask_agent_later` to `runtime.tools`); a `DelegatedTurnChat` of your
   own has `said_codes`; a gateway handle of your own for a transport nobody

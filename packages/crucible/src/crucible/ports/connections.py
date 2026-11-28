@@ -20,14 +20,30 @@ class ConnectionsError(Exception):
     """Base for every failure of a connected account."""
 
 
+# Why a person has no usable connection to a provider (``NotConnected.reason``,
+# ``Ended.reason``): never had one; the provider refused to renew it; a call
+# made with it came back 401 and the tool forgot it; the person or the
+# application ended it; it could not be opened with the keys the engine has.
+REASON_NEVER = "never"
+REASON_REJECTED = "rejected"
+REASON_FORGOTTEN = "forgotten"
+REASON_DISCONNECTED = "disconnected"
+REASON_UNREADABLE = "unreadable"
+
+
 class NotConnected(ConnectionsError):
     """The person has no usable connection to the provider — never had one, or
-    it ended (disconnected, revoked at the provider, unreadable with the key)."""
+    it ended (``reason``: refused at renewal, forgotten after a 401,
+    disconnected, unreadable with the key). The reason is the one known at the
+    moment of raising: a connection that ended earlier reads ``never`` later,
+    since nothing of it is kept; the application hears of the ending itself
+    through ``Connections(on_ended=)``."""
 
-    def __init__(self, owner: str, provider: str) -> None:
+    def __init__(self, owner: str, provider: str, *, reason: str = REASON_NEVER) -> None:
         super().__init__(f"{owner} is not connected to {provider}")
         self.owner = owner
         self.provider = provider
+        self.reason = reason
 
 
 class ProviderUnavailable(ConnectionsError):
