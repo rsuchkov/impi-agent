@@ -60,7 +60,13 @@ from crucible.ports.agent.spec import (
     TRUST_CONTEXT_CONVERSATION,
     TrustedAgent,
 )
-from crucible.ports.attachments import FileSaver, ReceivedFiles
+from crucible.ports.attachments import (
+    FileSaver,
+    ReceivedFile,
+    ReceivedFileChanged,
+    ReceivedFileGone,
+    ReceivedFiles,
+)
 from crucible.ports.chat.client import ChatClient
 from crucible.ports.chat.directory import AgentDirectory
 from crucible.ports.chat.flow import (
@@ -339,6 +345,9 @@ class EngineDelegationService:
         self._max_file_bytes = max_file_bytes
         self._received_files_of = received_files_of
         self._attachments_dir = attachments_dir
+        # The person's files named for a task, by resolved path, with the record
+        # they are read through — what ``_bytes_of`` goes by.
+        self._received: dict[str, tuple[ReceivedFiles, ReceivedFile]] = {}
         self._turns = turns
         self._trust_for = trust_for
         self._trusted_chat = trusted_chat
@@ -522,7 +531,11 @@ class EngineDelegationService:
             else:
                 await asyncio.gather(*pending)
         views = [await self.status(agent, runtime_session_id, e.id) for e in entries]
-        self._read.update(v.task_id for v in views if v.status != DELEGATION_RUNNING)
+        # Only a task that may outlive the turn is answered as a turn when unread;
+        # the rest need no mark, and would only pile up.
+        self._read.update(
+            v.task_id for v in views if v.status != DELEGATION_RUNNING and self.outlives_turn(agent, v.to)
+        )
         return views
 
     async def preview_files(self, agent: str, runtime_session_id: str, paths: Sequence[str]) -> Sequence[FilePreview]:
@@ -530,7 +543,7 @@ class EngineDelegationService:
         if record is None:
             raise DelegationError("this conversation could not be resolved — nothing was handed on")
         sources = await self._attachments(agent, record.conversation_id, paths)
-        return [await asyncio.to_thread(_preview, attachment) for attachment in sources]
+        return [_preview(attachment, await self._bytes_of(attachment)) for attachment in sources]
 
     async def status(self, agent: str, runtime_session_id: str, task_id: str) -> DelegationView:
         return self._view(await self._own(agent, runtime_session_id, task_id))
@@ -739,7 +752,7 @@ class EngineDelegationService:
         copies: list[Attachment] = []
         digested: list[dict[str, str]] = []
         for index, source in enumerate(sources):
-            data = await asyncio.to_thread(Path(source.path).read_bytes)
+            data = await self._bytes_of(source)
             digest = hashlib.sha256(data).hexdigest()
             shown = digests.get(source.path)
             if shown and shown != digest:
@@ -765,11 +778,11 @@ class EngineDelegationService:
         if len(paths) > MAX_FILES_PER_TASK:
             raise DelegationError(f"at most {MAX_FILES_PER_TASK} files with a task")
         roots = self._file_roots.get(agent, ())
-        received = {}
+        received: dict[str, ReceivedFile] = {}
+        reader: ReceivedFiles | None = None
         if self._received_files_of is not None:
-            received = {
-                str(Path(f.path).resolve()): f for f in await self._received_files_of(agent, conversation_id).list()
-            }
+            reader = self._received_files_of(agent, conversation_id)
+            received = {str(Path(f.path).resolve()): f for f in await reader.list()}
         own_tree = self._attachments_dir(agent).resolve() if self._attachments_dir is not None else None
         attachments = []
         for path in paths:
@@ -788,10 +801,30 @@ class EngineDelegationService:
                 raise DelegationError(f"{resolved.name}: {size} bytes is over the {self._max_file_bytes}-byte limit")
             guessed, _ = mimetypes.guess_type(resolved.name)
             if arrived is not None:
+                # The person's file, as recorded: read through its record, so a
+                # file the asker's process changed in place is refused rather
+                # than handed on as the person's.
+                assert reader is not None
+                self._received[str(resolved)] = (reader, arrived)
                 attachments.append(Attachment(name=arrived.name, path=str(resolved), mime=arrived.mime or guessed or "", size=size))
             else:
                 attachments.append(Attachment(name=resolved.name, path=str(resolved), mime=guessed or "", size=size))
         return tuple(attachments)
+
+    async def _bytes_of(self, attachment: Attachment) -> bytes:
+        """The file's bytes: a received file's through its record (size and
+        digest checked, ``DelegationError`` when it is no longer what arrived),
+        the asker's own as it is."""
+        recorded = self._received.get(attachment.path)
+        if recorded is None:
+            return await asyncio.to_thread(Path(attachment.path).read_bytes)
+        reader, arrived = recorded
+        try:
+            return await reader.read(arrived)
+        except ReceivedFileChanged as exc:
+            raise DelegationError(f"{attachment.name} is not the file the person sent any more; it does not go") from exc
+        except ReceivedFileGone as exc:
+            raise DelegationError(f"{attachment.name} is no longer where the person's file was kept") from exc
 
     async def _stop_turn(self, entry: DelegationRecord) -> None:
         target = self._presence.sink(entry.to)
@@ -1128,12 +1161,12 @@ def _task_attributes(entry: DelegationRecord) -> dict[str, str]:
     }
 
 
-def _preview(attachment: Attachment) -> FilePreview:
+def _preview(attachment: Attachment, data: bytes) -> FilePreview:
     """A file as the card shows it: text when it decodes as UTF-8 and holds no
     NUL (what a text file is, whatever its suffix says), else its name and
     size — and either way its digest, which is what the file is held to when
-    the task goes. Read whole, within the size the deployment lets a file have."""
-    data = Path(attachment.path).read_bytes()
+    the task goes. ``data`` is the file whole, within the size the deployment
+    lets a file have."""
     digest = hashlib.sha256(data).hexdigest()
     try:
         text = data.decode("utf-8")

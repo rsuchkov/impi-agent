@@ -820,6 +820,7 @@ class McpHub:
             )
         except TurnInProgress as exc:
             raise CallFailed("the conversation is still answering an earlier call; ask again once it is done") from exc
+        await self.turns.replay_owed(turn)
         call.handle = handle
         self._askers[conversation] = caller
         record = await self._store.get_mcp_turn(turn.id)

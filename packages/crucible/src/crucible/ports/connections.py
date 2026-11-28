@@ -21,11 +21,13 @@ class ConnectionsError(Exception):
 
 
 # Why a person has no usable connection to a provider (``NotConnected.reason``,
-# ``Ended.reason``): never had one; the provider refused to renew it; a call
-# made with it came back 401 and the tool forgot it; the person or the
-# application ended it; it could not be opened with the keys the engine has.
+# ``Ended.reason``): never had one; the provider refused to renew it; it ran
+# out with nothing to renew it with; a call made with it came back 401 and the
+# tool forgot it; the person or the application ended it; it could not be
+# opened with the keys the engine has.
 REASON_NEVER = "never"
 REASON_REJECTED = "rejected"
+REASON_EXPIRED = "expired"
 REASON_FORGOTTEN = "forgotten"
 REASON_DISCONNECTED = "disconnected"
 REASON_UNREADABLE = "unreadable"

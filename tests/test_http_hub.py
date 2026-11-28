@@ -1927,5 +1927,23 @@ async def test_a_notice_said_between_turns_is_owed_to_the_conversation() -> None
             assert events[1]["code"] == "asker_turn_ended" and events[1]["owed"] is True
             _, after = await _get(s, 8487, "/v1/agents/helper/conversations/c1")
             assert after["pendingNotices"] == []  # paid
+            # Now that a turn ran, a notice is owed to the caller it ran for alone.
+            await chat.post_notice(ref, "coder's task def was called off", code="asker_turn_ended")
+            other = {"Authorization": "Bearer tok-portal", "X-User-Id": "u-9", "X-Username": "bob"}
+            _, theirs = await _get(s, 8487, "/v1/agents/helper/conversations/c1", headers=other)
+            assert theirs["pendingNotices"] == []
+            _, mine = await _get(s, 8487, "/v1/agents/helper/conversations/c1")
+            assert [n["code"] for n in mine["pendingNotices"]] == ["asker_turn_ended"]
+            # Another caller's turn in the conversation does not read it either.
+            status, _ = await _post(s, 8487, MESSAGES, {"clientMessageId": "m2", "text": "hi"}, headers=other)
+            assert status == 202
+            for _ in range(50):
+                _, theirs_now = await _get(s, 8487, "/v1/agents/helper/conversations/c1", headers=other)
+                if theirs_now["activeTurn"] is None:
+                    break
+                await asyncio.sleep(0.02)
+            assert theirs_now["pendingNotices"] == []
+            _, still = await _get(s, 8487, "/v1/agents/helper/conversations/c1")
+            assert [n["code"] for n in still["pendingNotices"]] == ["asker_turn_ended"]
     finally:
         await hub.stop()

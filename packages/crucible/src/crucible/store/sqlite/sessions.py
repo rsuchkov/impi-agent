@@ -30,6 +30,7 @@ from crucible.store.sqlite.delegations import DelegationStoreMixin
 from crucible.store.sqlite.leases import LeaseStoreMixin
 from crucible.store.sqlite.mcp_grants import McpGrantStoreMixin
 from crucible.store.sqlite.mcp_turns import McpTurnStoreMixin
+from crucible.store.sqlite.owed_notices import OwedNoticeStoreMixin
 from crucible.store.sqlite.replicas import ReplicaStoreMixin
 from crucible.store.sqlite.tasks import TaskStoreMixin
 from crucible.store.sqlite.traces import TraceStoreMixin
@@ -106,7 +107,7 @@ _COLUMNS = (
 
 class SqliteSessionStore(
     TaskStoreMixin, ApprovalStoreMixin, TraceStoreMixin, ConnectionStoreMixin, LeaseStoreMixin,
-    ReplicaStoreMixin, HeldCardStoreMixin, DelegationStoreMixin, UsageStoreMixin, McpGrantStoreMixin,
+    ReplicaStoreMixin, HeldCardStoreMixin, OwedNoticeStoreMixin, DelegationStoreMixin, UsageStoreMixin, McpGrantStoreMixin,
     McpTurnStoreMixin,
 ):
     def __init__(self, db_path: str | Path) -> None:
@@ -136,6 +137,7 @@ class SqliteSessionStore(
             self._create_lease_table()  # what must run in exactly one process
             self._create_replica_table()  # which replica serves which conversation
             self._create_held_card_table()  # cards conversations hold outside a turn
+            self._create_owed_notice_table()  # notices said to a conversation with no turn running
             self._create_delegation_table()  # tasks agents handed one another
             self._create_usage_table()  # what turns cost, for the budgets
             self._create_mcp_grant_tables()  # what the MCP gateway's authorization server issued

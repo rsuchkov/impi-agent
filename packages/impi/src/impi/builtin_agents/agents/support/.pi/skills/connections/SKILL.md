@@ -96,7 +96,8 @@ a token or a code.
 - Channels and shared threads: not designed yet. A thread inside the person's DM works (only they and the agent read it).
 - Someone who leaves keeps their connection until they disconnect or the
   provider revokes the application; there is no `impi` command for it yet.
-- A credential the person entered (a `credential` provider) is never
+- A credential the person entered (a `credential` provider — the bundled kinds;
+  a provider of the application's own may renew what the person entered) is never
   refreshed and never revoked by the engine: a disconnect forgets the engine's
   copy and says it still works at the system — they end it there. The bundled
   `connected_api_*` tools carry it as a bearer; a system that takes it as

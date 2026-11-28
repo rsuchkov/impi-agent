@@ -385,7 +385,9 @@ And from the session check:
   (working as designed; the application's rule, not the engine's), `asker_turn_ended` in `delegation_status` (the asker answered or
   was stopped before `await_agents`; the trusted task was called off, and the conversation got a notice saying so —
   `ask_agent` waits for the answer, `ask_agent_later` leaves it for `await_agents` in the same turn; a trust with
-  `outlives_turn: true` lets the task go on instead, answered as a later turn; on `http`/`mcp` a notice said between
+  `outlives_turn: true` lets the task go on instead, answered as a later turn — log `task <id>: the asker's turn ended
+  without reading <agent>'s answer; it comes as a turn of <asker>'s` when the turn never awaited it (by design); on
+  `http`/`mcp` a notice said between
   turns is owed to the conversation and opens the next turn, log `a notice for <conversation> arrived with no turn
   running; owed to the conversation`), `answer_refused` (the application's `answer_scope` would not have the turn on
   the answer run — the person left the group, say; they were told in its words; log `task <id>: the turn on the answer
@@ -405,6 +407,11 @@ And from the session check:
   task '<id>' was handed on from this conversation` (the id is another
   conversation's or another agent's), `<file> changed after the card was
   shown; ask again` (the file was rewritten between the card and the yes),
+  `<path>: not a file the person sent in this conversation` (a path under the attachments directory that this
+  conversation did not receive — another conversation's file; the model names a received file's own path),
+  `<file> is not the file the person sent any more; it does not go` (the file at the path is no longer what
+  arrived: changed in place), `this conversation could not be resolved — nothing was handed on` (the card was
+  drawn outside a known session),
   `undelivered` in `delegation_status` (the asker's conversation stayed busy
   for ten minutes; the answer is in the record, the model asks for it), and in
   the log `task <id>: … stayed busy; the answer is in the record alone` — see

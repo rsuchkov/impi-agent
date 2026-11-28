@@ -101,6 +101,7 @@ from crucible.connections.types import (
 )
 from crucible.ports.connections import (
     REASON_DISCONNECTED,
+    REASON_EXPIRED,
     REASON_FORGOTTEN,
     REASON_REJECTED,
     REASON_UNREADABLE,
@@ -460,7 +461,7 @@ class Connections:
             return None
         return _parse(record.connected_at)
 
-    async def connections_at(
+    async def accounts_at(
         self, provider: str, *, connected_before: datetime | None = None
     ) -> list[ConnectedAccount]:
         """Every person connected at ``provider``, oldest connect first — those
@@ -489,7 +490,7 @@ class Connections:
                 if not record.refresh_sealed or (record.renewed_at or record.connected_at) >= before:
                     continue
                 try:
-                    await self._refresh(record.owner, name, force=True)
+                    await self._refresh(record.owner, name, renew_now=True)
                 except NotConnected:
                     continue  # ended, and said so
                 except ProviderUnavailable:
@@ -583,8 +584,8 @@ class Connections:
 
     # -- refreshing -----------------------------------------------------------
 
-    async def _refresh(self, owner: str, provider: str, *, force: bool = False) -> ConnectionRecord:
-        """The record renewed: by its end, or now with ``force`` (``renew_idle``)."""
+    async def _refresh(self, owner: str, provider: str, *, renew_now: bool = False) -> ConnectionRecord:
+        """The record renewed: by its end, or now with ``renew_now`` (``renew_idle``)."""
         key = (owner, provider)
         lock = self._locks.get(key)
         if lock is None:
@@ -592,9 +593,9 @@ class Connections:
         async with lock:
             for _ in range(2):
                 record, _ = await self._load(owner, provider)
-                if self._fresh(record) and not force:
+                if self._fresh(record) and not renew_now:
                     return record  # somebody ahead of us refreshed it
-                force = False  # a second pass is the ordinary one
+                renew_now = False  # a second pass is the ordinary one
                 now = self._clock()
                 if await self._connections.claim_refresh(
                     owner, provider, connect_id=record.connect_id, version=record.version,
@@ -618,10 +619,10 @@ class Connections:
         refresh_token = self._sealer.open(record.refresh_sealed) if record.refresh_sealed else None
         if not refresh_token:
             # Nothing to refresh with: the connection has run its course.
-            await self._connections.delete_connection(owner, provider, connect_id=record.connect_id, version=record.version)
-            self._audit_and_tell(EVENT_REFRESH, RESULT_NOT_CONNECTED, **where)
-            await self._ended(record, REASON_REJECTED)
-            raise NotConnected(owner, provider, reason=REASON_REJECTED)
+            if await self._connections.delete_connection(owner, provider, connect_id=record.connect_id, version=record.version):
+                self._audit_and_tell(EVENT_REFRESH, RESULT_NOT_CONNECTED, **where)
+                await self._ended(record, REASON_EXPIRED)
+            raise NotConnected(owner, provider, reason=REASON_EXPIRED)
         try:
             fresh = (
                 await source.refresh(refresh_token) if isinstance(source, OAuthProvider)

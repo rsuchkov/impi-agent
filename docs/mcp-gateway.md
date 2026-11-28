@@ -278,12 +278,14 @@ keeps its journals in.
   agent's `ask_user_*`, `open_form`, `open_screen`, `delegate` and
   `ask_agent` tools are not there in an `mcp` conversation (the handle's
   `denied_caps`); nor is anybody there between calls, so the handle denies
-  `follow_up` too — an application whose MCP handle lets an agent ask a
-  trusted specialist gets `ask_agent`, which waits, and not `ask_agent_later`.
+  `read_later` too — a handle of the application's own that grants
+  `delegation` but, like the engine's, denies `read_later` gets `ask_agent`,
+  which waits, and not `ask_agent_later`.
 - A notice said to an `mcp` conversation while no turn of it runs — a task
-  called off after the turn, say — is owed to the conversation: the next
-  turn's answer opens with it, and `GET /v1/agents/{agent}/conversations/{id}`
-  on the http gateway lists it as `pendingNotices` meanwhile.
+  called off after the turn, say — is owed to the conversation, in the store
+  for every replica: the next turn's answer opens with it, and
+  `GET /v1/agents/{agent}/conversations/{id}` on the http gateway lists it as
+  `pendingNotices` meanwhile.
 - No session era: a client speaking 2025-11-25 or older is refused, and so
   is the tasks form of that revision (`params.task`, `tasks/result`).
 - A loopback redirect is accepted on any port and path (RFC 8252); a client

@@ -34,6 +34,7 @@ from crucible.ports.connections import (
     REASON_DISCONNECTED,
     REASON_FORGOTTEN,
     REASON_REJECTED,
+    REASON_UNREADABLE,
 )
 from tests.fakes.connections import MemoryConnectionStore, MemoryLinkStore
 
@@ -928,7 +929,7 @@ async def test_the_application_hears_every_way_a_connection_ends() -> None:
     await _connect(service, provider)
     provider.refresh_error = ProviderRejected("revoked at the provider")
     with pytest.raises(NotConnected) as refused:
-        await service._refresh(OWNER, "gitlab", force=True)  # noqa: SLF001 - the refresh path, without waiting out the clock
+        await service._refresh(OWNER, "gitlab", renew_now=True)  # noqa: SLF001 - the refresh path, without waiting out the clock
     assert refused.value.reason == REASON_REJECTED
     assert ended == [("gitlab", "alice", REASON_FORGOTTEN), ("gitlab", "alice", REASON_DISCONNECTED), ("gitlab", "alice", REASON_REJECTED)]
     assert provider.revoked[-1].startswith("access-")  # the live half of the rejected grant
@@ -967,8 +968,23 @@ async def test_a_providers_connections_are_listed_for_the_application() -> None:
     await _connect(service, provider)
     clock.now += timedelta(hours=2)
     await _connect(service, provider, owner="mattermost:u2")
-    listed = await service.connections_at("gitlab")
+    listed = await service.accounts_at("gitlab")
     assert [(c.owner, c.account.username) for c in listed] == [(OWNER, "alice"), ("mattermost:u2", "alice")]
     assert listed[0].connected_at == clock.now - timedelta(hours=2)
-    older = await service.connections_at("gitlab", connected_before=clock.now - timedelta(hours=1))
+    older = await service.accounts_at("gitlab", connected_before=clock.now - timedelta(hours=1))
     assert [c.owner for c in older] == [OWNER]
+
+
+async def test_a_connection_the_keys_no_longer_open_ends_as_unreadable_and_is_told() -> None:
+    provider, store = FakeProvider(), MemoryConnectionStore()
+    await _connect(_service(provider, store=store, keys=[new_sealing_key()]), provider)
+    ended: list = []
+
+    async def on_ended(e) -> None:
+        ended.append(e.reason)
+
+    lost = _service(provider, store=store, keys=[new_sealing_key()], on_ended=on_ended)
+    with pytest.raises(NotConnected) as refused:
+        await lost.grant(OWNER, "gitlab")
+    assert refused.value.reason == REASON_UNREADABLE and ended == [REASON_UNREADABLE]
+    assert await store.get_connection(OWNER, "gitlab") is None

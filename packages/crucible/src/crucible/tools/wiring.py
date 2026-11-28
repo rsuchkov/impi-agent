@@ -40,8 +40,8 @@ from crucible.tools.base import (
     CAP_DELEGATION,
     CAP_EPHEMERAL,
     CAP_FILES,
-    CAP_FOLLOW_UP,
     CAP_FORMS,
+    CAP_READ_LATER,
     CAP_SCHEDULER,
     CAP_WIDGETS,
 )
@@ -107,7 +107,7 @@ def declared(registry: ToolRegistry, tools: tuple[str, ...]) -> tuple[str, ...]:
 # ``delegation`` narrows further.
 DELEGATED_TURN_DENIED = frozenset({
     CAP_WIDGETS, CAP_FORMS, CAP_EPHEMERAL, CAP_CHAT_ADMIN, CAP_FILES, CAP_SCHEDULER,
-    CAP_CONNECTIONS, CAP_CONFIRMATION, CAP_DELEGATION, CAP_FOLLOW_UP,
+    CAP_CONNECTIONS, CAP_CONFIRMATION, CAP_DELEGATION, CAP_READ_LATER,
 })
 # A task from an agent that trusts the asked one runs as the person, with the
 # person there to confirm (the card goes to the asker's conversation) and the
@@ -172,7 +172,7 @@ class ToolWiring:
             | (frozenset({CAP_CONNECTIONS}) if connections_on else frozenset())
             | (frozenset({CAP_DELEGATION}) if delegation_on else frozenset())
             # Every gateway has it unless its handle denies it (``mcp`` does).
-            | frozenset({CAP_FOLLOW_UP})
+            | frozenset({CAP_READ_LATER})
         )
 
     @property

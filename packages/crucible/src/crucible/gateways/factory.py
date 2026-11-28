@@ -47,8 +47,8 @@ from crucible.ports.chat.keying import ConversationKey, PlatformKey
 from crucible.tools.base import (
     CAP_DELEGATION,
     CAP_EPHEMERAL,
-    CAP_FOLLOW_UP,
     CAP_FORMS,
+    CAP_READ_LATER,
     CAP_WIDGETS,
 )
 
@@ -286,5 +286,5 @@ class GatewayFactory:
             # nothing it clicks or fills in is the person's. A card goes to the
             # person through the application (ApprovalCards); a widget, a
             # form and a task for another agent have nowhere to go.
-            denied_caps=frozenset({CAP_WIDGETS, CAP_FORMS, CAP_DELEGATION, CAP_FOLLOW_UP}),
+            denied_caps=frozenset({CAP_WIDGETS, CAP_FORMS, CAP_DELEGATION, CAP_READ_LATER}),
         )

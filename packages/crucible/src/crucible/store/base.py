@@ -23,6 +23,7 @@ from crucible.ports.held_cards import HeldCards
 from crucible.ports.lease import Leases
 from crucible.ports.mcp_grants import McpGrants
 from crucible.ports.mcp_turns import McpTurns
+from crucible.ports.owed_notices import OwedNotices
 from crucible.ports.replica import Replicas
 from crucible.ports.traces import Traces
 
@@ -172,6 +173,11 @@ class InteractionRecord:
     # has none — a direct message answered under the person's message — so the
     # click resumes there. "" for a widget at the conversation's address.
     thread_root_id: str = ""
+
+
+class OwedNoticeStore(OwedNotices, Protocol):
+    """Notices a conversation is owed on a gateway nobody reads between turns,
+    kept with the inventory so every replica owes the same."""
 
 
 class HeldCardStore(HeldCards, Protocol):
@@ -1004,6 +1010,7 @@ class Store(
     SessionStore,
     InteractionStore,
     HeldCardStore,
+    OwedNoticeStore,
     FormStore,
     TaskStore,
     SchedulerStateStore,

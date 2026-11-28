@@ -536,7 +536,7 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
 - **One agent hands another a task.** The `delegate`, `delegation_status`
   and `cancel_delegation` tools (`crucible.builtin_tools`) are advertised
   where the server has the service — `delegate` and `ask_agent_later`, whose
-  answer comes later, also need `CAP_FOLLOW_UP` (`crucible.tools.base`):
+  answer comes later, also need `CAP_READ_LATER` (`crucible.tools.base`):
   every gateway has it unless its handle denies it, as the engine's `mcp`
   handle does, there being nobody between calls to read a later turn; deny
   it on a handle of your own for a program that calls and leaves. Wire
@@ -1175,14 +1175,15 @@ credential, is another user's credential.
   the link — and `Connections(on_connected=…)`, which is handed a
   `Connected` carrying it once the connect is stored. `Connections(on_ended=…)`
   is handed an `Ended` (owner, provider, account, `reason` — `REASON_*` in
-  `crucible.ports.connections`: `rejected` at refresh, `forgotten` after a
-  401, `disconnected`, `unreadable`) whichever way a connection ends; a tool's
+  `crucible.ports.connections`: `rejected` by the provider at refresh,
+  `expired` with nothing to renew it with, `forgotten` after a 401,
+  `disconnected`, `unreadable`) whichever way a connection ends; a tool's
   `NotConnected.reason` says the same at the moment of refusal, `never` when
   nothing is there. A provider of your own whose credential must be renewed
   implements `RenewingCredentialProvider` (`redeem`, `renew`, `identify`; what
   it issues is an `Issued`: `secret`, `keep`, `expires_in`), and the engine
   keeps and renews it as a grant; call `renew_idle(timedelta)` from a loop of
-  yours for a system whose `keep` lapses unused. `connections_at(provider,
+  yours for a system whose `keep` lapses unused. `accounts_at(provider,
   connected_before=)` lists a provider's connections for a rule that ends
   them by time or by membership. A screen that started
   it knows its own message from `ScreenState.post_id` (set on every click)

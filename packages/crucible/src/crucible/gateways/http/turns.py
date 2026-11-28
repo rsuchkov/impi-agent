@@ -21,6 +21,7 @@ import logging
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from crucible.gateways.http.journal import (
@@ -47,6 +48,7 @@ from crucible.ports.chat.gateway import GATEWAY_HTTP
 from crucible.ports.chat.interactions import actions_to_json, approval_card_to_json
 from crucible.ports.chat.types import Action, ApprovalCard, IncomingMessage
 from crucible.ports.held_cards import HeldCard, HeldCards
+from crucible.ports.owed_notices import OwedNotice, OwedNotices
 from crucible.ports.traces import TraceRecord, Traces, TurnCalls, encode_calls
 
 logger = logging.getLogger(__name__)
@@ -79,16 +81,31 @@ class JoinedMessage:
     message: IncomingMessage
 
 
+class InMemoryOwedNotices:
+    """The owed notices of one process — for a gateway with no store behind
+    it (a test, a single-process application). With replicas, they go in the
+    shared store, or a replica owes only what its own turns were told."""
+
+    def __init__(self) -> None:
+        self._records: list[OwedNotice] = []
+
+    async def owe_notice(self, record: OwedNotice) -> None:
+        self._records.append(record)
+
+    async def owed_notices(self, conversation: str, owner: str) -> list[OwedNotice]:
+        return [r for r in self._records if r.conversation == conversation and r.owner in (owner, "")]
+
+    async def settle_notices(self, conversation: str, owner: str) -> None:
+        self._records = [r for r in self._records if not (r.conversation == conversation and r.owner in (owner, ""))]
+
+    async def drop_notices_before(self, owed_at: str) -> int:
+        kept = [r for r in self._records if r.owed_at >= owed_at]
+        dropped = len(self._records) - len(kept)
+        self._records = kept
+        return dropped
+
+
 @dataclass(eq=False)
-class OwedNotice:
-    """A notice said to a conversation while no turn of it ran."""
-
-    code: str
-    text: str
-    at: float  # loop time it was said
-
-
-@dataclass
 class Turn:
     id: str
     agent: str
@@ -167,6 +184,10 @@ class _Trace:
         turn.trace_token = token
 
 
+def _iso(moment: datetime) -> str:
+    return moment.isoformat(timespec="seconds")
+
+
 class InMemoryHeldCards:
     """The held cards of one process — for a gateway with no store behind it
     (a test, a single-process application). With replicas, the cards go in
@@ -191,7 +212,8 @@ class InMemoryHeldCards:
 class HttpTurns:
     def __init__(
         self, *, journal_retention_s: float = 600.0, remembered: int = 10_000,
-        cards: HeldCards | None = None, traces: Traces | None = None, owed_retention_s: float = 86_400.0,
+        cards: HeldCards | None = None, traces: Traces | None = None,
+        notices: OwedNotices | None = None, owed_retention_s: float = 86_400.0,
     ) -> None:
         self._retention = journal_retention_s
         self._remembered = remembered
@@ -205,10 +227,11 @@ class HttpTurns:
         self._cards: HeldCards = cards if cards is not None else InMemoryHeldCards()
         # Notices said to a conversation while no turn of it ran — a task
         # called off after the turn, say: nobody was reading, so they are owed
-        # to whoever comes back, by conversation, oldest first, and forgotten
-        # after ``owed_retention_s``.
-        self._owed: dict[str, list[OwedNotice]] = {}
+        # to the caller the conversation's last turn ran for, in the store so
+        # every replica owes the same, and forgotten after ``owed_retention_s``.
+        self._notices: OwedNotices = notices if notices is not None else InMemoryOwedNotices()
         self._owed_retention = owed_retention_s
+        self._last_owner: dict[str, str] = {}  # conversation -> the owner of its last turn
         # Set while nothing runs; what a hub draining before shutdown waits on.
         self.idle = asyncio.Event()
         self.idle.set()
@@ -246,23 +269,33 @@ class HttpTurns:
         while len(self._by_message) > self._remembered:
             self._by_message.popitem(last=False)
         turn.journal.emit(EV_TURN_STARTED, startedBy=started_by)
-        # What the conversation was told while nothing ran goes first, before
-        # anything this turn says: the client reads it as part of this answer.
-        for owed in self._owed.pop(conversation, ()):
-            turn.journal.emit(EV_NOTICE, code=owed.code, text=owed.text, owed=True)
+        self._last_owner[conversation] = owner
         return turn, True
 
-    def owe(self, conversation: str, *, code: str, text: str) -> None:
-        """A notice for a conversation with no turn running: kept for the
-        turn that comes next (its journal opens with it) and shown meanwhile
-        as pending."""
-        self._owed.setdefault(conversation, []).append(
-            OwedNotice(code=code, text=text, at=asyncio.get_running_loop().time())
-        )
+    async def replay_owed(self, turn: Turn) -> None:
+        """Open the turn's journal with what the conversation owes its owner —
+        said while nothing ran — ahead of anything the turn says, so the
+        client reads it as part of this answer; then the debt is settled.
+        Notices nobody came back for in ``owed_retention_s`` are dropped here."""
+        owed = await self._notices.owed_notices(turn.conversation, turn.owner)
+        for notice in owed:
+            turn.journal.emit(EV_NOTICE, code=notice.code, text=notice.text, owed=True)
+        if owed:
+            await self._notices.settle_notices(turn.conversation, turn.owner)
+        await self._notices.drop_notices_before(_iso(datetime.now(timezone.utc) - timedelta(seconds=self._owed_retention)))
 
-    def owed(self, conversation: str) -> list["OwedNotice"]:
-        """The notices a conversation is owed, oldest first; they stay owed."""
-        return list(self._owed.get(conversation, ()))
+    async def owe(self, conversation: str, *, code: str, text: str) -> None:
+        """A notice for a conversation with no turn running: owed to the caller
+        its last turn ran for — the one who comes back — kept for the turn that
+        comes next and shown meanwhile as pending."""
+        await self._notices.owe_notice(OwedNotice(
+            conversation=conversation, owner=self._last_owner.get(conversation, ""),
+            code=code, text=text, owed_at=_iso(datetime.now(timezone.utc)),
+        ))
+
+    async def owed(self, conversation: str, owner: str) -> list[OwedNotice]:
+        """The notices a conversation owes ``owner``, oldest first; they stay owed."""
+        return await self._notices.owed_notices(conversation, owner)
 
     def remember(self, conversation: str, client_message_id: str, turn: Turn) -> None:
         """Know ``client_message_id`` as ``turn``'s too — a message that joined
@@ -349,8 +382,7 @@ class HttpTurns:
         await self._cards.release_card(post_id)
 
     def sweep(self, now: float) -> int:
-        """Forget finished turns whose journals nobody should poll any more,
-        and notices owed to a conversation nobody came back to."""
+        """Forget finished turns whose journals nobody should poll any more."""
         stale = [
             turn_id
             for turn_id, turn in self._by_id.items()
@@ -359,12 +391,6 @@ class HttpTurns:
         ]
         for turn_id in stale:
             del self._by_id[turn_id]
-        for conversation, owed in list(self._owed.items()):
-            kept = [n for n in owed if now - n.at <= self._owed_retention]
-            if kept:
-                self._owed[conversation] = kept
-            else:
-                del self._owed[conversation]
         return len(stale)
 
     # -- TurnTracer: the flow hands us the runtime's events -----------------------

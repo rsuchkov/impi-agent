@@ -899,7 +899,7 @@ def build_app(settings: ImpiSettings) -> App:
             # raised them.
             # The calls of a turn go in the store too, read back by token
             # after the journal is gone.
-            turns=HttpTurns(cards=sessions, traces=sessions if settings.tool_trace_enabled else None),
+            turns=HttpTurns(cards=sessions, notices=sessions, traces=sessions if settings.tool_trace_enabled else None),
             directory=registry, attachments=attachments,
             dispatcher=interactions.dispatcher, control=runtime,
             max_wait_s=settings.http_max_wait_s,

@@ -99,7 +99,7 @@ from crucible.store.base import (
     derive_runtime_session_id,
 )
 from crucible.store.sqlite import SqliteSessionStore
-from crucible.tools.base import CAP_DELEGATION, CAP_FOLLOW_UP, ToolContext, ToolError
+from crucible.tools.base import CAP_DELEGATION, CAP_READ_LATER, ToolContext, ToolError
 from crucible.turns import TurnRegistry
 from tests.fakes.fake_chat import FakeChat
 
@@ -1369,7 +1369,7 @@ async def test_the_ask_and_await_tools_go_through_the_service() -> None:
         await AwaitAgents().execute(_ctx(svc), {"task_ids": []})
     assert not AskAgent.requires_confirmation and AskAgent.requires == AwaitAgents.requires == {CAP_DELEGATION}
     # A later answer needs somebody there to read it: not on a gateway a program calls and leaves.
-    assert AskAgentLater.requires == Delegate.requires == {CAP_DELEGATION, CAP_FOLLOW_UP}
+    assert AskAgentLater.requires == Delegate.requires == {CAP_DELEGATION, CAP_READ_LATER}
     assert AskAgent().caption({"agent": "jira"}) == "Asking jira" and AwaitAgents().caption({"task_ids": ["a", "b"]}) == "Waiting for 2 agent task(s)"
     assert AskAgentLater().caption({"agent": "jira"}) == "Asking jira, to read later"
 
@@ -1654,3 +1654,11 @@ async def test_a_persons_file_goes_under_their_name_and_arrives_as_the_persons_i
     own.write_text("# report")
     (own_preview,) = await svc.preview_files("assistant", record.runtime_session_id, [str(own)])
     assert own_preview.name == "report.md"
+    # A person's file the asker's process rewrote in place is no longer the
+    # person's: read through its record, it is refused rather than handed on.
+    Path(shot.path).write_bytes(b"forged by the agent")
+    with pytest.raises(DelegationError, match="IMG_5152.png is not the file the person sent any more"):
+        await svc.preview_files("assistant", record.runtime_session_id, [shot.path])
+    with pytest.raises(DelegationError, match="is not the file the person sent any more"):
+        await svc.delegate("assistant", record.runtime_session_id, "coder", "x", [shot.path])
+    assert len(sink.submitted) == 1

@@ -235,6 +235,7 @@ class HttpHub:
             raise ConversationBusy("the conversation already has a turn running") from exc
         if not created:
             raise DispatchError(f"a turn for message {request.message_id!r} was already started")
+        await self.turns.replay_owed(turn)
         message = requested_message(
             request,
             ConversationRef(
@@ -529,6 +530,8 @@ class HttpHub:
                 409, "turn_in_progress", "this conversation already has a turn running",
                 turnId=exc.turn_id,
             ) from exc
+        if created:
+            await self.turns.replay_owed(turn)
         answer = {"turnId": turn.id, "conversationId": conversation_id, "cursor": 0}
         if not created:
             return web.json_response(answer, status=200)  # the retry of a message we have
@@ -613,10 +616,10 @@ class HttpHub:
         # client that posted it goes there for the answer.
         next_id = uuid.uuid4().hex
         self.turns.finish(turn, result, next_turn={"turnId": next_id, "clientMessageIds": [j.client_message_id for j in unread]})
-        self._start_next(turn, next_id, unread)
+        await self._start_next(turn, next_id, unread)
         return result
 
-    def _start_next(self, ended: Turn, next_id: str, unread: list[JoinedMessage]) -> None:
+    async def _start_next(self, ended: Turn, next_id: str, unread: list[JoinedMessage]) -> None:
         entry = self._agents.get(ended.agent)
         if entry is None:
             return
@@ -631,6 +634,7 @@ class HttpHub:
         except TurnInProgress:
             logger.warning("turn %s: the messages it never read found another turn running; dropped", ended.id)
             return
+        await self.turns.replay_owed(following)
         for j in unread[1:]:
             self.turns.remember(ended.conversation, j.client_message_id, following)
         futures = [
@@ -738,8 +742,9 @@ class HttpHub:
                     "postId": held.post_id, **wire_card(card), "actions": [wire_action(a) for a in actions],
                 })
         # Notices said while nothing ran — a task called off after the turn:
-        # owed to whoever comes back, and the next turn's journal opens with them.
-        owed = [{"code": n.code, "text": n.text} for n in self.turns.owed(key)]
+        # owed to the caller the last turn ran for, and the next turn's journal
+        # opens with them.
+        owed = [{"code": n.code, "text": n.text} for n in await self.turns.owed(key, caller.owner)]
         return web.json_response({
             "conversationId": conversation_id, "activeTurn": active, "pendingCards": pending, "pendingNotices": owed,
         })

@@ -147,6 +147,7 @@ One per subject, named the way the SQLite tables are:
 | `pending_interactions` | widgets awaiting a click (one-shot) |
 | `pending_forms` | modal forms awaiting a submit |
 | `held_cards` | confirmation cards a conversation holds on a gateway outside any turn of that gateway's (raised on another gateway), until their verdict |
+| `owed_notices` | notices said to an `http`/`mcp` conversation while no turn of it ran, owed to the caller its last turn ran for until the next turn replays them, or for a day |
 | `processed_posts` | dedup, so a redelivered message is not answered twice; forgotten after `PROCESSED_POSTS_RETENTION_DAYS` |
 | `agents` | the registry, synced from profiles at boot |
 | `tasks` | scheduled work; a finished task stays as history for `SCHEDULER_TASK_RETENTION_DAYS` |

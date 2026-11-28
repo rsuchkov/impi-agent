@@ -26,8 +26,8 @@ from crucible.tools.base import (
     CAP_DELEGATION,
     CAP_EPHEMERAL,
     CAP_FILES,
-    CAP_FOLLOW_UP,
     CAP_FORMS,
+    CAP_READ_LATER,
     CAP_WIDGETS,
     Tool,
     ToolContext,
@@ -362,7 +362,7 @@ class Delegate(Tool):
     requires_confirmation: ClassVar[bool] = True  # what leaves this conversation is read by a person first
     grantable: ClassVar[bool] = False  # each task is read: a window would let the next one go unread
     # The answer is a later turn: somebody has to be there to read it.
-    requires: ClassVar[frozenset[str]] = frozenset({CAP_DELEGATION, CAP_FOLLOW_UP})
+    requires: ClassVar[frozenset[str]] = frozenset({CAP_DELEGATION, CAP_READ_LATER})
     description: ClassVar[str] = (
         "Hand a task to another agent of this deployment (see list_agents): the engine opens a turn "
         "of that agent on your task alone — it sees the task and the files you give, nothing of this "
@@ -565,7 +565,7 @@ class AskAgentLater(Tool):
     destructive: ClassVar[bool] = False  # starts another agent's turn; changes nothing of its own
     # The answer comes later — in this turn through await_agents, or as a turn
     # of its own: only where somebody is there to read it.
-    requires: ClassVar[frozenset[str]] = frozenset({CAP_DELEGATION, CAP_FOLLOW_UP})
+    requires: ClassVar[frozenset[str]] = frozenset({CAP_DELEGATION, CAP_READ_LATER})
     description: ClassVar[str] = (
         "Hand a task to a trusted agent as ask_agent does, but return at once with a task id instead "
         "of waiting: ask several agents in a row, then call await_agents with the ids before you "

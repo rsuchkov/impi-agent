@@ -43,7 +43,7 @@ one the flow mints otherwise — and every event the turn produces names it:
 its `ModelCalled`s, the `ToolCalled`s of its calls, the `CardAnswered`s and
 `McpCalled`s of those calls, and its `TurnEnded` at the end, each with the
 time it began (`started_at`) and its `duration_s`. A turn one agent's turn
-opened for another (`delegate`, `ask_agent`) names that one as
+opened for another (`delegate`, `ask_agent`, `ask_agent_later`) names that one as
 `parent_turn_id`. A receiver that draws trees — spans in a tracing backend —
 has what it needs: the turn is the root, its model calls and tool calls the
 children, the asked agent's turn a child of the asker's. A receiver that

@@ -5,18 +5,19 @@ what will ship next; `scripts/release.sh` stamps it with the version and date
 when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
-
 - **Two tools where there was one with a switch.** `ask_agent` waits for the
   trusted agent's answer, always; `ask_agent_later` returns the task id at
   once for `await_agents`, and exists only where somebody reads the
-  conversation between turns — the `follow_up` capability
-  (`CAP_FOLLOW_UP`), which every gateway has unless its handle denies it, as
+  conversation between turns — the `read_later` capability
+  (`CAP_READ_LATER`), which every gateway has unless its handle denies it, as
   the engine's `mcp` handle does: a program that calls a tool and leaves
   cannot be told later that a task it left behind was called off. `delegate`
   needs it too. A notice said to an `http` or `mcp` conversation while no
-  turn of it runs is no longer dropped: it is owed to the conversation, opens
-  the next turn's journal (`notice` events marked `owed`, first in an MCP
-  answer) and shows as `pendingNotices` on `GET …/conversations/{id}`.
+  turn of it runs is no longer dropped: it is owed to the conversation — in
+  the store (`OwedNoticeStore`), so every replica owes the same, to the
+  caller the last turn ran for — opens the next turn's journal (`notice`
+  events marked `owed`, first in an MCP answer) and shows as
+  `pendingNotices` on `GET …/conversations/{id}` for a day.
 - **An outliving task's answer is not lost.** A trusted task that ended within
   a watch of the asker's turn ending, or while that turn still ran but never
   awaited it, now comes back as a turn of the asker's; `await_answers` marks
@@ -24,7 +25,6 @@ when a release is cut, and `impi update` shows the target version's section.
 - **A specialist's note is said once.** A flag the trusted door already
   forwarded to the asker's conversation as the specialist's note is not
   handed to the asker's turn as well (`DelegatedTurnChat.said_codes`).
-
 - **A credential the system renews.** A provider of the application's own
   may implement `RenewingCredentialProvider` — `redeem(entered) -> Issued`,
   `renew(keep) -> Issued` beside `identify` — and the engine keeps what the
@@ -37,15 +37,15 @@ when a release is cut, and `impi update` shows the target version's section.
 - **Every ending of a connection is told, and why.** `Connections(on_ended=)`
   is handed `Ended(owner, provider, account, reason)` when a connection ends —
   refused at refresh, forgotten after a 401, disconnected, unreadable with
-  the keys — and `NotConnected.reason` says the same to the tool refused
-  (`never` when nothing was there). A refresh the provider refuses revokes
-  the access token still alive before the record goes.
-- **A provider's connections, listed.** `Connections.connections_at(provider,
+  the keys, run out with nothing to renew it with (`expired`) — and
+  `NotConnected.reason` says the same to the tool refused (`never` when
+  nothing was there). An OAuth refresh the provider refuses revokes the
+  access token still alive before the record goes.
+- **A provider's connections, listed.** `Connections.accounts_at(provider,
   connected_before=)` and `ConnectionStore.list_connections_at` list
   everyone connected at a provider, oldest connect first, for an application
   that ends connections by rule — a session past its time, an account of
   somebody who left.
-
 - **A file handed with a task is the person's file on the other side.** The
   copy in the task's conversation is recorded as received there
   (`FileSaver.receive`), so the asked agent's tools that take only a person's
@@ -56,14 +56,16 @@ when a release is cut, and `impi update` shows the target version's section.
   model naming a path cannot carry another conversation's file out. The
   asker's own files, its directory and the temporary one, go as before.
 
-  **Breaks:** a `FileSaver` of your own needs `receive`;
+  **Breaks:** a `Store` of your own needs the `OwedNoticeStore` facet
+  (`owe_notice`, `owed_notices`, `settle_notices`, `drop_notices_before`); a
+  `FileSaver` of your own needs `receive`;
   `DelegationService.preview_files` takes the runtime session id;
   a `ConnectionStore` of your own needs `list_connections_at` and
   the `renewed_at` field; `ask_agent` takes no `wait` argument (`ask_agent_later` is the
   other call; profiles that allow `ask_agent` and want the asynchronous form
   add `ask_agent_later` to `runtime.tools`); a `DelegatedTurnChat` of your
   own has `said_codes`; a gateway handle of your own for a transport nobody
-  reads between turns denies `CAP_FOLLOW_UP`.
+  reads between turns denies `CAP_READ_LATER`.
 
 ## v0.58.0 — 2026-11-26
 - **`ask_agent` waits by default.** A trusted task ends with the turn that

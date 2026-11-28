@@ -55,7 +55,7 @@ from crucible.ports.chat.types import (
 from crucible.ports.mcp_turns import TURN_DONE
 from crucible.ports.replica import Replica
 from crucible.store.base import SessionRecord
-from crucible.tools.base import CAP_DELEGATION, CAP_FOLLOW_UP, CAP_FORMS, CAP_WIDGETS
+from crucible.tools.base import CAP_DELEGATION, CAP_FORMS, CAP_READ_LATER, CAP_WIDGETS
 from tests.fakes.mcp_turns import MemoryMcpTurns
 from tests.test_connections import Clock
 
@@ -670,7 +670,7 @@ def test_the_factory_builds_an_mcp_handle_only_over_a_hub() -> None:
     handle = with_hub.create("helper", GatewayConfig(kind="mcp"))
     assert handle is not None and isinstance(handle.chat, McpChatClient)
     # ...nor is anybody there between calls to read a later turn or a late notice.
-    assert handle.denied_caps == {CAP_WIDGETS, CAP_FORMS, CAP_DELEGATION, CAP_FOLLOW_UP}
+    assert handle.denied_caps == {CAP_WIDGETS, CAP_FORMS, CAP_DELEGATION, CAP_READ_LATER}
     gateway = handle.create_gateway(FakeSink())
     assert isinstance(gateway, McpGateway) and "helper" in hub.agents
     with pytest.raises(TypeError):

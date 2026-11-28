@@ -268,8 +268,9 @@ token does not.
 - **Refresh** happens when a tool asks for a token that is about to end, once
   per connection however many tools ask, across replicas too. A credential
   the person entered is never refreshed — unless its provider renews it
-  (above). A refresh the provider refuses ends the connection, and the access
-  token still alive is revoked there first.
+  (above). A refresh the provider refuses ends the connection (`rejected`;
+  `expired` when it ran out with nothing to renew it with), and for an OAuth
+  provider the access token still alive is revoked there first.
 - **Disconnect** in the panel ends it here and revokes it at the provider; if
   the provider does not confirm the revoke, the panel says so and the person
   removes the application in their account there. A credential the person
@@ -282,7 +283,7 @@ token does not.
   moment (`NotConnected.reason`): what to tell the person, and what to count.
 - **Someone leaves.** Their connection is not ended by leaving the chat. They
   disconnect, or the provider's administrator revokes the application for
-  them — or the application does, by its own rule: `connections_at(provider,
+  them — or the application does, by its own rule: `accounts_at(provider,
   connected_before=…)` lists everyone connected at a provider, oldest connect
   first, and `disconnect` ends the ones it chooses (a session past its time,
   an account of somebody who left the group). There is no `impi` command for it.

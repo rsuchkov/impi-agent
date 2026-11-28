@@ -102,7 +102,7 @@ class HttpChatClient:
         # conversation — the next turn's journal opens with it, and it shows
         # as pending meanwhile. A task called off after the turn, say.
         logger.info("a notice for %s arrived with no turn running; owed to the conversation", ref.conversation_id)
-        self._turns.owe(ref.conversation_id, code=code, text=text)
+        await self._turns.owe(ref.conversation_id, code=code, text=text)
 
     async def whisper_notice(
         self, ref: ConversationRef, user_id: str, text: str, *, code: str = "", link: str = "", label: str = "",
