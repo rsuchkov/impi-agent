@@ -5,6 +5,10 @@ what will ship next; `scripts/release.sh` stamps it with the version and date
 when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
+
+_Nothing yet._
+
+## v0.59.0 — 2026-11-28
 - **Two tools where there was one with a switch.** `ask_agent` waits for the
   trusted agent's answer, always; `ask_agent_later` returns the task id at
   once for `await_agents`, and exists only where somebody reads the
