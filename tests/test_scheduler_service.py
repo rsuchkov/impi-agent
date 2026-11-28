@@ -1292,3 +1292,112 @@ async def test_the_heartbeat_counts_the_tasks_held_not_the_finished(store) -> No
     await sched.tick()
     beat = await store.read_heartbeat()
     assert beat is not None and beat.tasks_total == 1
+
+
+async def test_a_refusal_for_now_skips_the_occurrence_and_counts_toward_the_pause(store) -> None:
+    """A recurring task refused because a system did not answer the check keeps
+    its schedule; refused that way again and again, it is paused and says so
+    rather than skipping in silence — or ending, as a refusal for good does."""
+    from crucible.scheduler.ports import TurnRefused
+    from crucible.store.base import RUN_REFUSED, STATE_DONE, STATE_IDLE, STATE_PAUSED
+
+    clock = Clock()
+    await store.create_task(_task(clock))
+    hook = FakeTurnHook(TurnRefused("Jira did not answer the check", final=False))
+    sched, kw = _scheduler(store, clock, turn_hook=hook, max_failures=2)
+    await sched.tick()
+    await _settle()
+    task = await store.get_task("tsk_1")
+    assert task is not None and (task.state, task.consecutive_failures) == (STATE_IDLE, 1)
+    assert task.next_run_at == iso(START + timedelta(minutes=15))  # the schedule goes on
+    (run,) = await store.list_runs("tsk_1")
+    assert run.status == RUN_REFUSED and kw["dispatcher"].requests == []
+    assert kw["notifier"].posts[0][1] == "⏰ Scheduled task «digest» will not run: Jira did not answer the check"
+    clock.advance(minutes=15)
+    await sched.tick()
+    await _settle()
+    task = await store.get_task("tsk_1")
+    assert task is not None and (task.state, task.consecutive_failures) == (STATE_PAUSED, 2)
+    assert "Paused after 2 failures in a row" in kw["notifier"].posts[-1][1]
+    # Refused for good: ended, not a failure — as before.
+    await store.create_task(_task(clock, id="tsk_gone", name="gone"))
+    hook.answer = TurnRefused("you left the project group")
+    await sched.tick()
+    await _settle()
+    gone = await store.get_task("tsk_gone")
+    assert gone is not None and (gone.state, gone.consecutive_failures) == (STATE_DONE, 0)
+
+
+async def test_a_recurring_occurrence_lost_with_its_engine_runs_again_once_inside_its_window(store) -> None:
+    """A weekly report should not wait a week for a restart: the lost occurrence
+    runs again, now, as a run of its own, the schedule untouched; a retry lost
+    too is not tried again, and a one-off's loss ends it as before."""
+    from crucible.store.base import STATE_DONE, TRIGGERED_RETRY
+
+    clock = Clock()
+    await store.create_task(_task(clock))
+    replicas = FakeReplicas({"rep-a", "rep-b"})
+    hung = FakeDispatcher()
+    hung.gate = asyncio.Event()
+    a, _ = _scheduler(store, clock, dispatcher=hung, replica=Replica("rep-a"), replicas=replicas)
+    await a.tick()
+    await asyncio.sleep(0)
+    # A dies with the run; B notices two minutes later, inside the window.
+    replicas.alive.discard("rep-a")
+    clock.advance(minutes=2)
+    b, kw = _scheduler(store, clock, replica=Replica("rep-b"), replicas=replicas)
+    await b.tick()
+    hung.gate.set()  # A's late ok: the verdict stands
+    await _settle()
+    runs = await store.list_runs("tsk_1")
+    assert [(r.status, r.trigger) for r in runs] == [(RUN_OK, TRIGGERED_RETRY), (RUN_INTERRUPTED, TRIGGERED_SCHEDULE)]
+    assert runs[1].detail == "the engine running it stopped; trying again now"  # the retry's own detail is how it ended
+    assert len(kw["dispatcher"].requests) == 1
+    task = await store.get_task("tsk_1")
+    assert task is not None and task.next_run_at == iso(START + timedelta(minutes=15))  # the schedule as the claim left it
+    assert any("cut short" in text and "trying again now" in text for _, text in kw["notifier"].posts)
+
+    # A retry lost too is closed and left: once is once.
+    await store.create_task(_task(clock, id="tsk_2", name="twice", next_run_at=iso(clock.now)))
+    c_hung = FakeDispatcher()
+    c_hung.gate = asyncio.Event()
+    replicas.alive.add("rep-c")
+    c, _ = _scheduler(store, clock, dispatcher=c_hung, replica=Replica("rep-c"), replicas=replicas)
+    await c.tick()
+    await asyncio.sleep(0)
+    replicas.alive.discard("rep-c")
+    clock.advance(minutes=1)
+    d_hung = FakeDispatcher()
+    d_hung.gate = asyncio.Event()
+    replicas.alive.add("rep-d")
+    d, _ = _scheduler(store, clock, dispatcher=d_hung, replica=Replica("rep-d"), replicas=replicas)
+    await d.tick()  # retries once
+    await asyncio.sleep(0)
+    c_hung.gate.set()
+    assert [r.trigger for r in await store.list_runs("tsk_2")] == [TRIGGERED_RETRY, TRIGGERED_SCHEDULE]
+    replicas.alive.discard("rep-d")
+    clock.advance(minutes=1)
+    e, kwe = _scheduler(store, clock, replica=Replica("rep-e"), replicas=replicas)
+    await e.tick()
+    d_hung.gate.set()
+    await _settle()
+    runs2 = await store.list_runs("tsk_2")
+    assert [r.status for r in runs2] == [RUN_INTERRUPTED, RUN_INTERRUPTED] and kwe["dispatcher"].requests == []
+    assert runs2[0].detail == "the engine running it stopped"
+
+    # A one-off lost is finished, not retried.
+    await store.create_task(_task(clock, id="tsk_once", name="once", spec="in 1m", next_run_at=iso(clock.now)))
+    f_hung = FakeDispatcher()
+    f_hung.gate = asyncio.Event()
+    replicas.alive.add("rep-f")
+    f, _ = _scheduler(store, clock, dispatcher=f_hung, replica=Replica("rep-f"), replicas=replicas)
+    await f.tick()
+    await asyncio.sleep(0)
+    replicas.alive.discard("rep-f")
+    clock.advance(seconds=30)
+    g, kwg = _scheduler(store, clock, replica=Replica("rep-g"), replicas=replicas)
+    await g.tick()
+    f_hung.gate.set()
+    await _settle()
+    once = await store.get_task("tsk_once")
+    assert once is not None and once.state == STATE_DONE and kwg["dispatcher"].requests == []

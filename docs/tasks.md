@@ -124,12 +124,12 @@ about those; everything else it reports itself:
 | `timeout` | the turn ran past its time limit, the model stalled, or the engine was full; the conversation got a notice saying which |
 | `error` | the runtime failed |
 | `deadline` | it outlived `SCHEDULER_RUN_DEADLINE_S`; the turn may still finish |
-| `interrupted` | the engine running it stopped mid-run — reported when it comes back, or by another replica on its next tick; a one-off is finished by it |
+| `interrupted` | the engine running it stopped mid-run — reported when it comes back, or by another replica on its next tick; a one-off is finished by it, a recurring task's occurrence still inside its window runs again once, now (`trying again now`), as a run of its own |
 | `no_agent` | the agent is not running: no profile, or no token |
 | `no_conversation` | there was nowhere to post the result |
 | `missed` | too late to be worth running, or the task said not to catch up — or the conversation stayed busy for the whole window |
 | `busy` | the conversation had a turn running when the task came due; tried again a tick later while the task's window — counted from the first attempt — lasts, and not counted as a failure |
-| `refused` | the application would not have the turn run (the person who asked is gone, say); the task ended and the person was told why, in the application's words; not a failure |
+| `refused` | the application would not have the turn run (the person who asked is gone, say); the person was told why, in the application's words. Refused for good, the task ended, and it is not a failure; refused for now (a system the check needed did not answer), this occurrence is skipped, the schedule goes on, and the skip counts as a failure — so a task the check never lets through is paused after `SCHEDULER_MAX_FAILURES` of them and says so |
 | `overlap` | the previous run was still going when this one came due |
 | `cancelled` | shut down, or the task was removed mid-run |
 | `stopped` | a person stopped the run's turn (`/stop`, the panel's Stop button); said in the conversation by the turn itself, and not counted as a failure |
@@ -152,9 +152,13 @@ after a restart, so a restart cannot turn into a burst.
 ## What survives what
 
 - **A restart mid-run.** The run row exists before the work starts, so the next
-  start finds it, marks it `interrupted` and tells you. The occurrence is not
-  re-run: a turn may already have sent an email through a tool, and a silent
-  repeat is worse than an honest report. With `SCHEDULER_DRAIN_S` a stopping
+  start finds it, marks it `interrupted` and tells you. A one-off's occurrence
+  is not re-run: a turn may already have sent an email through a tool, and a
+  silent repeat is worse than an honest report. A recurring task's occurrence
+  still inside its window (half the period, between two minutes and two hours)
+  is run again once, now — a weekly report should not wait a week for a
+  restart — the notice saying so, and the run marked `retry` in the history;
+  a retry lost too is not tried again. With `SCHEDULER_DRAIN_S` a stopping
   engine first lets what is in flight finish for that long, then cancels.
 - **Two engines on one database.** A task is claimed with a compare-and-swap and
   the store refuses a second row for the same occurrence, so nothing fires twice;

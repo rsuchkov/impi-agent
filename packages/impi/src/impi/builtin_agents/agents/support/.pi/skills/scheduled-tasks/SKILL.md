@@ -101,7 +101,7 @@ Run statuses and what each one means:
 | `timeout` | the turn ran past its time limit, the model stalled, or the engine was full; the conversation already got a notice saying which |
 | `error` | the runtime or the dispatch path failed |
 | `deadline` | the engine stopped waiting (`SCHEDULER_RUN_DEADLINE_S`); the turn may still be running |
-| `interrupted` | the engine running it stopped mid-run (among replicas: its lease lapsed, told by another replica); the occurrence is **not** re-run |
+| `interrupted` | the engine running it stopped mid-run (among replicas: its lease lapsed, told by another replica); a one-off's occurrence is **not** re-run, a recurring task's occurrence still inside its window runs again once, now (the notice says `trying again now`, the run is marked `retry`) |
 | `no_agent` | the agent isn't live — no profile, or no token |
 | `no_conversation` | nowhere to post the result |
 | `missed` | later than its grace window, or late and the task has `on_missed: skip`, or the conversation stayed busy for the whole window |
@@ -112,7 +112,7 @@ Run statuses and what each one means:
 | `not_admitted` | the application did not let the run's turn happen (a run comes in under the task creator's id with no session of theirs, and the application's rule may want a person signed in); nothing ran; not a failure, does not pause the task |
 | `gone` | a watch ended: the application said there was nothing left to wait for (or no hook was wired to ask) |
 | `busy` | the conversation had a turn running at the due time; tried again a tick later inside the window, not a failure; `missed` if it stayed busy |
-| `refused` | the application's hook would not have the turn run (the person who asked is gone, say); the task ended, the person was told why; not a failure |
+| `refused` | the application's hook would not have the turn run (the person who asked is gone, say); the person was told why. For good: the task ended, not a failure. For now (`TurnRefused(final=False)`, a system the check needed did not answer): this occurrence skipped, the schedule goes on, counted as a failure — `SCHEDULER_MAX_FAILURES` of them in a row pause the task |
 
 **Missed runs.** If the engine was down at the due time, the task catches up
 **once** — never once per missed interval — and only inside its grace window:

@@ -96,9 +96,14 @@ class TurnRefused:
     """The application will not have a turn the engine wants to start run —
     the person it would act for left the group, say, or no longer proves out.
     What was to run ends with a record saying so, and the person is told in
-    these words."""
+    these words. ``final`` says whether the reason is for good: a recurring
+    task refused for good is finished; refused for now (``final=False`` — a
+    system did not answer the check) it skips this occurrence and keeps its
+    schedule, the skips counted as failures so weeks of them pause it. A
+    one-off ends either way; a turn on a task's answer has no schedule to keep."""
 
     text: str
+    final: bool = True
 
 
 @dataclass(frozen=True)

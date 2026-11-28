@@ -6,7 +6,17 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **A refusal for now does not end a recurring task.**
+  `TurnRefused(text, final=False)` from the scheduler's `TurnHook` skips this
+  occurrence and keeps the schedule — a system the check needed did not
+  answer, say — the skip counted as a failure, so a task the check never lets
+  through is paused after `SCHEDULER_MAX_FAILURES` of them and says so;
+  `TurnRefused(text)` ends the task as before. A one-off ends either way.
+- **A recurring occurrence lost with its engine runs again once.** A run a
+  restart found interrupted, of a recurring task whose occurrence is still
+  inside its window and whose next one is not yet due, is run again now as a
+  run of its own (`retry` in the history; the `interrupted` notice says
+  "trying again now"); a retry lost too is not tried again.
 
 ## v0.59.0 — 2026-11-28
 - **Two tools where there was one with a switch.** `ask_agent` waits for the

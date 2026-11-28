@@ -81,6 +81,7 @@ from crucible.store.base import (
     STATE_PAUSED,
     STATE_RUNNING,
     TRIGGERED_CATCHUP,
+    TRIGGERED_RETRY,
     TRIGGERED_SCHEDULE,
     SchedulerHeartbeat,
     TaskRecord,
@@ -316,8 +317,50 @@ class Scheduler:
                 continue
             if not await self._lost(run, at_start=at_start, now=now):
                 continue
-            if await self._store.interrupt_run(run.run_id, now=now, detail="the engine running it stopped"):
+            task = await self._store.get_task(run.task_id)
+            again = task is not None and self._worth_retrying(task, run)
+            detail = "the engine running it stopped" + ("; trying again now" if again else "")
+            if await self._store.interrupt_run(run.run_id, now=now, detail=detail):
                 logger.warning("task %s: run %s was lost with its engine", run.task_id, run.run_id)
+                if again:
+                    assert task is not None
+                    await self._retry(task, run)
+
+    def _worth_retrying(self, task: TaskRecord, run: TaskRunRecord) -> bool:
+        """Whether an occurrence lost with its engine is run again: once, for a
+        recurring task, while the occurrence is still inside its window and
+        its next one is not yet due — a weekly report should not wait a week
+        for a restart. A one-off is finished by the loss; a watch checks again
+        at its own period; a retry lost too is not retried again."""
+        if task.mode == MODE_WATCH or run.trigger == TRIGGERED_RETRY:
+            return False
+        trigger = _trigger_of(task)
+        scheduled, now = from_iso(run.scheduled_at), self._now()
+        if not trigger.recurring or scheduled is None or now - scheduled > grace_window(trigger, now=scheduled):
+            return False
+        upcoming = from_iso(task.next_run_at)
+        return upcoming is not None and upcoming > now
+
+    async def _retry(self, task: TaskRecord, run: TaskRunRecord) -> None:
+        """Run the lost occurrence again, now, as a run of its own — the
+        schedule untouched, since the claim that was lost advanced it already."""
+        now = self._now()
+        if not await self._owned(task, now):
+            return
+        claimed = await self._store.claim_due(
+            task_id=task.id, seen_due_at=task.due_at or "",
+            next_run_at=task.next_run_at, due_at=task.due_at,
+            run=self._new_run(
+                task, now, RUN_RUNNING, started_at=self._iso(now), trigger=TRIGGERED_RETRY,
+                detail=f"again after run {run.run_id} was lost",
+            ),
+            owner=self._id, lease_until=self._iso(now + timedelta(seconds=self._lease_s)), now=self._iso(now),
+        )
+        if claimed is None:
+            return  # somebody else took the task meanwhile
+        logger.info("task %s: the occurrence of %s lost with run %s runs again as %s",
+                    task.id, run.scheduled_at, run.run_id, claimed.run_id)
+        self._spawn(task, claimed, final=False)
 
     async def _lost(self, run: TaskRunRecord, *, at_start: bool, now: str) -> bool:
         if self._replicas is not None and run.replica and run.replica != self._replica:
@@ -568,7 +611,7 @@ class Scheduler:
             if self._turn_hook is not None:
                 asked = await self._turn_hook.before_turn(task)
                 if isinstance(asked, TurnRefused):
-                    return RUN_REFUSED, asked.text[:500], None
+                    return RUN_REFUSED, asked.text[:500], asked
                 scope = asked
         try:
             outcome = await self._dispatcher.run_turn(
@@ -608,14 +651,22 @@ class Scheduler:
             else:
                 status, retry = RUN_MISSED, None
                 detail = f"the conversation stayed busy for {_short(self._now() - scheduled)}"
+        refused = result if isinstance(result, TurnRefused) else None
+        if refused is not None:
+            result = None  # the refusal is not an answer: nothing was said
         failed = status not in _SUCCEEDED and status not in _ENDED
+        if refused is not None and not refused.final:
+            # Refused for now, not for good: this occurrence is skipped and the
+            # schedule goes on — counted, so a task the check never lets
+            # through pauses and says so instead of skipping in silence.
+            failed = True
         # One more failure would reach the cap: stop burning turns on a task that
         # is plainly broken, and say so once.
         paused = failed and task.consecutive_failures + 1 >= self._max_failures
         # ``final``: this was the task's last occurrence (a one-shot's, a watch
-        # that found its answer, a turn the application refused), whatever the
-        # record read before the claim said about a next run.
-        final = final or status == RUN_REFUSED
+        # that found its answer, a turn the application refused for good),
+        # whatever the record read before the claim said about a next run.
+        final = final or (status == RUN_REFUSED and (refused is None or refused.final))
         release = STATE_PAUSED if paused else STATE_DONE if final else STATE_IDLE
         if retry is not None:
             # Written while the task is still claimed: a tick in between sees

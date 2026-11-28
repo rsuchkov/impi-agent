@@ -300,6 +300,7 @@ RUN_STATUSES = (
 TRIGGERED_SCHEDULE = "schedule"
 TRIGGERED_CATCHUP = "catchup"
 TRIGGERED_MANUAL = "manual"
+TRIGGERED_RETRY = "retry"  # an occurrence lost with its engine, run again once inside its window
 
 ON_MISSED_RUN = "run"
 ON_MISSED_SKIP = "skip"

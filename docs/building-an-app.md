@@ -698,7 +698,10 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   watch, which brought its scope, nor a `prompt` task) — the scope the turn
   runs under, the person proven again with their attributes and secrets as
   you hold them now, or `TurnRefused(text)`, which ends the task with a `refused`
-  row and tells the person your words. The request carries `task_id`, and
+  row and tells the person your words — `TurnRefused(text, final=False)` for a
+  reason that is not for good (a system the check needed did not answer):
+  the occurrence is skipped, the schedule goes on, and the skip counts as a
+  failure toward the pause. The request carries `task_id`, and
   the task carries `data` — an opaque string of yours given to
   `TaskAdmin.schedule_in(data=)` / `watch_in(data=)` (which message was the
   request, say) and handed back whole on the record. The task's text goes
