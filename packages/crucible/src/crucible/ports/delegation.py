@@ -226,10 +226,11 @@ class DelegationService(Protocol):
         that is not this conversation's."""
         ...
 
-    async def preview_files(self, agent: str, paths: Sequence[str]) -> Sequence[FilePreview]:
+    async def preview_files(self, agent: str, runtime_session_id: str, paths: Sequence[str]) -> Sequence[FilePreview]:
         """The files as the card shows them before the task goes, under the
-        rules ``delegate`` sends them by: ``DelegationError`` for one the agent
-        may not send, so the card never shows what the task could not carry."""
+        rules ``delegate`` sends them by from ``agent``'s conversation:
+        ``DelegationError`` for one the agent may not send, so the card never
+        shows what the task could not carry."""
         ...
 
     async def status(self, agent: str, runtime_session_id: str, task_id: str) -> DelegationView:

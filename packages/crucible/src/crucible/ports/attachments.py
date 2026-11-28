@@ -61,6 +61,14 @@ class FileSaver(Protocol):
         self, agent: str, conversation_id: str, name: str, data: bytes, *, key: str = ""
     ) -> Attachment: ...
 
+    async def receive(
+        self, agent: str, conversation_id: str, name: str, data: bytes, *, mime: str = "", key: str = ""
+    ) -> Attachment:
+        """The same, and recorded as a file the conversation received — what a
+        tool that takes only a person's file (``ReceivedFiles``) finds: a copy
+        handed on with a task is, to the asked agent, a file the person sent."""
+        ...
+
 
 class FileKeeper(Protocol):
     """Where a conversation's files are kept, for the flow that settles which

@@ -155,6 +155,21 @@ class AttachmentStore:
             size=len(data),
         )
 
+    async def receive(
+        self, agent: str, conversation_id: str, name: str, data: bytes, *, mime: str = "", key: str = ""
+    ) -> Attachment:
+        """Save one file and record it as received by the conversation, under
+        the name it was given — a copy handed on with a task. Raises as ``save``
+        does: the caller decides what a file that cannot be kept costs."""
+        stored = await self.save(agent, conversation_id, name, data, key=key)
+        arrived = ReceivedFile(
+            path=stored.path, name=stored.name, mime=mime, size=stored.size,
+            sha256=hashlib.sha256(data).hexdigest(),
+            received_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        )
+        await asyncio.to_thread(self._record, self.conversation_dir(agent, conversation_id), [arrived])
+        return Attachment(name=stored.name, path=stored.path, mime=mime, size=stored.size)
+
     async def save_many(
         self, agent: str, conversation_id: str, files: Iterable[IncomingFile]
     ) -> tuple[Attachment, ...]:

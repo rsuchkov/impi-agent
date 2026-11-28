@@ -997,6 +997,8 @@ def build_app(settings: ImpiSettings) -> App:
         EngineDelegationService(
             presence, sessions, registry, sessions, dispatcher, DelegationChatClient,
             file_roots=file_roots, saver=attachments, max_file_bytes=settings.attachment_max_bytes, turns=turns,
+            received_files_of=attachments.received_files_of if attachments is not None else None,
+            attachments_dir=attachments.dir_for if attachments is not None else None,
             trust_for=_trust_for, trusted_chat=lambda: TrustedDelegationChatClient(trusted), links=trusted,
             clock=runtime, session_for=_session_for,
             # Among replicas a task's record names the one running it, and a

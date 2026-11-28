@@ -247,7 +247,7 @@ async def test_files_travel_as_copies_in_the_tasks_own_conversation_held_to_what
         file_roots=roots, saver=saver, max_file_bytes=1024,
     )
     record, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD)
-    shown, = await svc.preview_files("assistant", [str(spec)])
+    shown, = await svc.preview_files("assistant", record.runtime_session_id, [str(spec)])
     task_id = await svc.delegate("assistant", record.runtime_session_id, "coder", "Implement this.", [str(spec)], digests={str(spec): shown.digest})
     await _settled(svc)
     (message, _), = sink.submitted
@@ -294,15 +294,17 @@ async def test_the_files_are_previewed_as_written_or_by_name_and_size_under_send
         _presence(ScriptedSink()), store, AGENTS, store, FakeTurnDispatcher(), DelegationChatClient,
         file_roots={"assistant": (tmp_path.resolve(),)}, saver=AttachmentStore(tmp_path / "att", max_bytes=10_000), max_file_bytes=10_000,
     )
-    previews = await svc.preview_files("assistant", [str(spec), str(patch), str(picture), str(odd)])
+    record, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD)
+    rsid = record.runtime_session_id
+    previews = await svc.preview_files("assistant", rsid, [str(spec), str(patch), str(picture), str(odd)])
     assert previews[0] == FilePreview(name="spec.md", size=13, text="# spec\n\n- one", language="markdown", digest=previews[0].digest)
     assert len(previews[0].digest) == 64
     assert (previews[1].name, previews[1].language, previews[1].truncated, len(previews[1].text or "")) == ("fix.diff", "diff", True, 6000)
     assert previews[2] == FilePreview(name="shot.png", size=10, digest=previews[2].digest)  # NUL bytes: not text, whatever decodes
     assert previews[3] == FilePreview(name="data.bin", size=3, digest=previews[3].digest)  # not UTF-8
     with pytest.raises(DelegationError, match="outside the directories"):
-        await svc.preview_files("assistant", ["/etc/hostname"])
-    assert await svc.preview_files("assistant", []) == []
+        await svc.preview_files("assistant", rsid, ["/etc/hostname"])
+    assert await svc.preview_files("assistant", rsid, []) == []
 
 
 async def test_no_such_agent_oneself_an_unresolvable_conversation_and_an_agent_without_a_sink_are_refused(store) -> None:
@@ -644,7 +646,7 @@ class _Delegation:
         self._cancelled = cancelled
         self._previews = list(previews)
 
-    async def preview_files(self, agent, paths):
+    async def preview_files(self, agent, runtime_session_id, paths):
         self.calls.append(("preview_files", agent, list(paths)))
         if self._error is not None:
             raise self._error
@@ -1605,3 +1607,50 @@ async def test_an_outliving_tasks_answer_is_not_lost_in_either_window(store, mon
         assert view.answer == "read answer"
     await _settled(svc3)
     assert dispatcher3.requests == []
+
+
+async def test_a_persons_file_goes_under_their_name_and_arrives_as_the_persons_in_the_tasks_conversation(store, tmp_path: Path) -> None:
+    """The asker hands on a file the person sent: the copy is recorded as
+    received by the task's conversation — a tool that takes only the person's
+    file finds it — and named as the person named it, not by its path on disk.
+    A file under the attachments tree that this conversation did not receive
+    does not go: a path is what the model knows, and another conversation's
+    file must not leave by one."""
+    from crucible.attachments import IncomingFile
+
+    sink = ScriptedSink()
+    saver = AttachmentStore(tmp_path / "attachments", max_bytes=10_000)
+    roots = {"assistant": (tmp_path.resolve(),)}
+    svc = EngineDelegationService(
+        _presence(sink), store, AGENTS, store, FakeTurnDispatcher(), DelegationChatClient,
+        file_roots=roots, saver=saver, max_file_bytes=10_000,
+        received_files_of=saver.received_files_of, attachments_dir=saver.dir_for,
+    )
+    record, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD)
+    (shot,) = await saver.save_many("assistant", "root1", [IncomingFile(name="IMG_5152.png", data=b"PNGdata", mime="image/png", key="F0FILE2")])
+    assert Path(shot.path).name == "F0FILE2-IMG_5152.png"  # the disk name is not the person's
+    (elsewhere,) = await saver.save_many("assistant", "other", [IncomingFile(name="theirs.txt", data=b"x", key="F9")])
+
+    (preview,) = await svc.preview_files("assistant", record.runtime_session_id, [shot.path])
+    assert preview.name == "IMG_5152.png"
+    task_id = await svc.delegate("assistant", record.runtime_session_id, "coder", "Attach this.", [shot.path], digests={shot.path: preview.digest})
+    await _settled(svc)
+    (message, _), = sink.submitted
+    (attachment,) = message.attachments
+    assert (attachment.name, attachment.mime, attachment.size) == ("IMG_5152.png", "image/png", 7)
+    key = delegated_conversation_key(task_id)
+    (arrived,) = await saver.received_files_of("coder", key).list()
+    assert arrived.name == "IMG_5152.png" and arrived.mime == "image/png" and arrived.path == attachment.path
+    assert await saver.received_files_of("coder", key).read(arrived) == b"PNGdata"
+    kept = await store.get_delegation(task_id)
+    assert kept is not None and json.loads(kept.files)[0]["name"] == "IMG_5152.png"
+    # Another conversation's file, by its path: refused before anything starts.
+    with pytest.raises(DelegationError, match="not a file the person sent in this conversation"):
+        await svc.delegate("assistant", record.runtime_session_id, "coder", "x", [elsewhere.path])
+    with pytest.raises(DelegationError, match="not a file the person sent in this conversation"):
+        await svc.preview_files("assistant", record.runtime_session_id, [elsewhere.path])
+    # The asker's own file, outside the attachments tree, goes by its name as before.
+    own = tmp_path / "report.md"
+    own.write_text("# report")
+    (own_preview,) = await svc.preview_files("assistant", record.runtime_session_id, [str(own)])
+    assert own_preview.name == "report.md"

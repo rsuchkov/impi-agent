@@ -7,7 +7,11 @@ other agent on the task alone, in a conversation of its own that holds
 nothing but the task and its files — no thread to replay, no memory of an
 earlier task unless the asked agent keeps one session per asking conversation
 (``AgentSpec.delegation_session``) — and when that turn ends, a turn of the asker's with the
-answer, quoted as an agent's words. Asynchronous by design: the tool call
+answer, quoted as an agent's words. A file handed with a task is one the
+person sent in the asker's conversation (its record, ``ReceivedFiles``, names
+it as they did) or one the asker made itself; the copy in the task's
+conversation is recorded as received there, so the asked agent's tools take
+it as the person's. Asynchronous by design: the tool call
 ends with the task's id, the other agent works, and the answer is a later
 turn; the asker may ask after a task or call it off by that id.
 
@@ -56,7 +60,7 @@ from crucible.ports.agent.spec import (
     TRUST_CONTEXT_CONVERSATION,
     TrustedAgent,
 )
-from crucible.ports.attachments import FileSaver
+from crucible.ports.attachments import FileSaver, ReceivedFiles
 from crucible.ports.chat.client import ChatClient
 from crucible.ports.chat.directory import AgentDirectory
 from crucible.ports.chat.flow import (
@@ -278,7 +282,12 @@ class EngineDelegationService:
     the directories each agent may hand files from (as for ``send_file``) and
     ``saver`` where a copy of each goes — the task's own conversation, which
     the asked agent's process may read and the asker cannot touch afterwards;
-    both None when the deployment hands no files. ``trust_for(asker, to)``
+    both None when the deployment hands no files. ``received_files_of(agent,
+    conversation_id)`` is the record of what a conversation received: a path
+    under the agent's attachments tree (``attachments_dir(agent)``) goes only
+    when it is one of the asking conversation's own received files, under the
+    name the person gave it; the asker's other roots (its directory, the
+    temporary one) go as before. ``trust_for(asker, to)``
     says what the asker hands ``to`` of the person's, None for an agent it
     does not trust; ``links`` is where the trusted tasks in flight are
     registered; ``clock`` pauses the asker's turn while it waits for answers;
@@ -305,6 +314,8 @@ class EngineDelegationService:
         file_roots: Mapping[str, tuple[Path, ...]] | None = None,
         saver: FileSaver | None = None,
         max_file_bytes: int = 0,
+        received_files_of: Callable[[str, str], ReceivedFiles] | None = None,
+        attachments_dir: Callable[[str], Path] | None = None,
         turns: SessionTurns | None = None,
         trust_for: Callable[[str, str], TrustedAgent | None] | None = None,
         trusted_chat: Callable[[], DelegatedTurnChat] | None = None,
@@ -326,6 +337,8 @@ class EngineDelegationService:
         self._file_roots = file_roots
         self._saver = saver
         self._max_file_bytes = max_file_bytes
+        self._received_files_of = received_files_of
+        self._attachments_dir = attachments_dir
         self._turns = turns
         self._trust_for = trust_for
         self._trusted_chat = trusted_chat
@@ -380,7 +393,7 @@ class EngineDelegationService:
     ) -> str:
         scope = self._turns.current(runtime_session_id) if self._turns is not None else None
         record, sink = await self._resolve(agent, runtime_session_id, to, scope)
-        sources = self._attachments(agent, paths)
+        sources = await self._attachments(agent, record.conversation_id, paths)
         attributes = _handed_attributes(scope)
         task_id = delegation_id()
         key = self._conversation_key(to, task_id, record)
@@ -426,7 +439,7 @@ class EngineDelegationService:
             raise DelegationError("asking a trusted agent is not available in this deployment")
         scope = self._turns.current(runtime_session_id)
         record, sink = await self._resolve(agent, runtime_session_id, to, scope)
-        sources = self._attachments(agent, paths)
+        sources = await self._attachments(agent, record.conversation_id, paths)
         attributes = _handed_attributes(scope)
         poster = self._presence.poster(agent, record.last_gateway)
         if poster is None:
@@ -512,8 +525,12 @@ class EngineDelegationService:
         self._read.update(v.task_id for v in views if v.status != DELEGATION_RUNNING)
         return views
 
-    async def preview_files(self, agent: str, paths: Sequence[str]) -> Sequence[FilePreview]:
-        return [await asyncio.to_thread(_preview, attachment) for attachment in self._attachments(agent, paths)]
+    async def preview_files(self, agent: str, runtime_session_id: str, paths: Sequence[str]) -> Sequence[FilePreview]:
+        record = await self._sessions.get_by_runtime_session(runtime_session_id)
+        if record is None:
+            raise DelegationError("this conversation could not be resolved — nothing was handed on")
+        sources = await self._attachments(agent, record.conversation_id, paths)
+        return [await asyncio.to_thread(_preview, attachment) for attachment in sources]
 
     async def status(self, agent: str, runtime_session_id: str, task_id: str) -> DelegationView:
         return self._view(await self._own(agent, runtime_session_id, task_id))
@@ -727,12 +744,20 @@ class EngineDelegationService:
             shown = digests.get(source.path)
             if shown and shown != digest:
                 raise DelegationError(f"{source.name} changed after the card was shown; ask again")
-            saved = await self._saver.save(to, key, source.name, data, key=f"{task_id}-{index}")
+            # Recorded as received by the task's conversation: the asked agent's
+            # tools take it as the person's file, under the person's name.
+            saved = await self._saver.receive(to, key, source.name, data, mime=source.mime, key=f"{task_id}-{index}")
             copies.append(Attachment(name=source.name, path=saved.path, mime=source.mime, size=len(data)))
             digested.append({"name": source.name, "sha256": digest})
         return tuple(copies), digested
 
-    def _attachments(self, agent: str, paths: Sequence[str]) -> tuple[Attachment, ...]:
+    async def _attachments(self, agent: str, conversation_id: str, paths: Sequence[str]) -> tuple[Attachment, ...]:
+        """The files to hand on, as the asker's conversation knows them: a
+        file the person sent there goes under the name they gave it (its
+        record), a file under the attachments tree that this conversation did
+        not receive does not go at all — a path is what the model knows, and
+        another conversation's file must not leave by one — and the asker's
+        own files (its directory, the temporary one) go by their names."""
         if not paths:
             return ()
         if self._file_roots is None or self._saver is None:
@@ -740,6 +765,12 @@ class EngineDelegationService:
         if len(paths) > MAX_FILES_PER_TASK:
             raise DelegationError(f"at most {MAX_FILES_PER_TASK} files with a task")
         roots = self._file_roots.get(agent, ())
+        received = {}
+        if self._received_files_of is not None:
+            received = {
+                str(Path(f.path).resolve()): f for f in await self._received_files_of(agent, conversation_id).list()
+            }
+        own_tree = self._attachments_dir(agent).resolve() if self._attachments_dir is not None else None
         attachments = []
         for path in paths:
             resolved = Path(path).expanduser().resolve()
@@ -749,11 +780,17 @@ class EngineDelegationService:
                 )
             if not resolved.is_file():
                 raise DelegationError(f"{path}: no such file")
+            arrived = received.get(str(resolved))
+            if arrived is None and own_tree is not None and resolved.is_relative_to(own_tree):
+                raise DelegationError(f"{path}: not a file the person sent in this conversation")
             size = resolved.stat().st_size
             if self._max_file_bytes and size > self._max_file_bytes:
                 raise DelegationError(f"{resolved.name}: {size} bytes is over the {self._max_file_bytes}-byte limit")
-            mime, _ = mimetypes.guess_type(resolved.name)
-            attachments.append(Attachment(name=resolved.name, path=str(resolved), mime=mime or "", size=size))
+            guessed, _ = mimetypes.guess_type(resolved.name)
+            if arrived is not None:
+                attachments.append(Attachment(name=arrived.name, path=str(resolved), mime=arrived.mime or guessed or "", size=size))
+            else:
+                attachments.append(Attachment(name=resolved.name, path=str(resolved), mime=guessed or "", size=size))
         return tuple(attachments)
 
     async def _stop_turn(self, entry: DelegationRecord) -> None:

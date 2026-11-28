@@ -46,7 +46,19 @@ when a release is cut, and `impi update` shows the target version's section.
   that ends connections by rule — a session past its time, an account of
   somebody who left.
 
-  **Breaks:** a `ConnectionStore` of your own needs `list_connections_at` and
+- **A file handed with a task is the person's file on the other side.** The
+  copy in the task's conversation is recorded as received there
+  (`FileSaver.receive`), so the asked agent's tools that take only a person's
+  file find it; it goes under the name the person gave it, not its name on
+  disk; and a path under the asker's attachments tree goes only when it is one
+  of the asking conversation's own received files
+  (`EngineDelegationService(received_files_of=, attachments_dir=)`), so a
+  model naming a path cannot carry another conversation's file out. The
+  asker's own files, its directory and the temporary one, go as before.
+
+  **Breaks:** a `FileSaver` of your own needs `receive`;
+  `DelegationService.preview_files` takes the runtime session id;
+  a `ConnectionStore` of your own needs `list_connections_at` and
   the `renewed_at` field; `ask_agent` takes no `wait` argument (`ask_agent_later` is the
   other call; profiles that allow `ask_agent` and want the asynchronous form
   add `ask_agent_later` to `runtime.tools`); a `DelegatedTurnChat` of your

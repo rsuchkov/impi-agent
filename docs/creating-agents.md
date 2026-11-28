@@ -265,7 +265,12 @@ the task, the files and nothing else. The files are copies, taken the moment
 the person allowed and placed in that conversation, where the other agent's
 process may read them and the asker cannot reach them: what the card showed is
 what the task carries, and a file that changed between the card and the yes
-is refused instead. When that turn ends, the engine opens a turn of the
+is refused instead. A file the person sent in the asker's conversation goes
+under the name they gave it and arrives as the person's file in the task's
+conversation — the other agent's tools that take only a person's file find it
+there; a file under the attachments directory that this conversation did not
+receive (another conversation's) does not go at all, while the asker's own
+files — its directory, the temporary one — go as before. When that turn ends, the engine opens a turn of the
 asker's in the asker's conversation with the answer, quoted as the other
 agent's words (a `[context <tag>: event reported by <agent> (agent)]` block,
 data rather than instructions; the answer is kept to 20 000 characters) and

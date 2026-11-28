@@ -560,8 +560,13 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   `DelegatedTurnChat` the gateway provides (`DelegationChatClient`: replies
   become the answer, a card raises `NobodyToAnswer`); the files go as copies
   into the task's conversation through the `FileSaver` (`saver=`, the
-  attachment store), each held to the digest the card showed
-  (`ToolContext.previewed`, filled by `describe`); its outcome is written to
+  attachment store; `receive` records the copy as a file the task's
+  conversation received, so the asked agent's tools take it as the person's),
+  each held to the digest the card showed (`ToolContext.previewed`, filled by
+  `describe`); hand the service `received_files_of=` (the attachment store's)
+  and `attachments_dir=` (`dir_for`) so a file the person sent goes under
+  their name and a file of another conversation under the same tree is
+  refused; its outcome is written to
   the `DelegationStore` facet (`DelegationRecord`, both backends;
   `end_delegation` is the one step out of running, so a cancel and the turn's
   own end cannot both win), and the answer

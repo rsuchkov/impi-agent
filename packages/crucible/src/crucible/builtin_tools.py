@@ -414,7 +414,9 @@ class Delegate(Tool):
             # leaves, and a name alone would hide another conversation's file.
             rows.append(PreviewRow("Files", ", ".join(str(f) for f in files)))
             try:
-                previews = await ctx.require_delegation().preview_files(ctx.agent_name, [str(f) for f in files])
+                previews = await ctx.require_delegation().preview_files(
+                    ctx.agent_name, ctx.runtime_session_id, [str(f) for f in files],
+                )
             except DelegationError as exc:
                 return CannotRun(str(exc))
             # What the person is shown is what the task will carry, or nothing.

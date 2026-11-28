@@ -200,7 +200,10 @@ asker's memory until the application forgets them with it
 digest of what the card showed (a file changed in between is refused) and
 placed in that conversation, out of the asker's reach: the asker's own turn,
 which goes on once the task is handed over, cannot rewrite what the asked
-agent reads. Its answer comes back as a turn of the asker's in which the
+agent reads. A file under the asker's attachments tree goes only when it is
+one of the asking conversation's own received files — a path the model names
+cannot carry another conversation's file out — and the copy is recorded as
+received by the task's conversation, under the person's name. Its answer comes back as a turn of the asker's in which the
 answer is quoted as data under the agent's name, not as anybody's
 instructions. The turn runs as the person who read the card (`user_id`) with
 the asker's turn attributes, so the application's admission and entitlement
