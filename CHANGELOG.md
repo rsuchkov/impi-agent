@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.59.1 — 2026-11-28
+
 - **A refusal for now does not end a recurring task.**
   `TurnRefused(text, final=False)` from the scheduler's `TurnHook` skips this
   occurrence and keeps the schedule — a system the check needed did not
