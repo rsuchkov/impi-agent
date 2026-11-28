@@ -26,6 +26,7 @@ from crucible.tools.base import (
     CAP_DELEGATION,
     CAP_EPHEMERAL,
     CAP_FILES,
+    CAP_FOLLOW_UP,
     CAP_FORMS,
     CAP_WIDGETS,
     Tool,
@@ -360,7 +361,8 @@ class Delegate(Tool):
     destructive: ClassVar[bool] = False  # starts another agent's turn; changes nothing of its own
     requires_confirmation: ClassVar[bool] = True  # what leaves this conversation is read by a person first
     grantable: ClassVar[bool] = False  # each task is read: a window would let the next one go unread
-    requires: ClassVar[frozenset[str]] = frozenset({CAP_DELEGATION})
+    # The answer is a later turn: somebody has to be there to read it.
+    requires: ClassVar[frozenset[str]] = frozenset({CAP_DELEGATION, CAP_FOLLOW_UP})
     description: ClassVar[str] = (
         "Hand a task to another agent of this deployment (see list_agents): the engine opens a turn "
         "of that agent on your task alone — it sees the task and the files you give, nothing of this "
@@ -516,13 +518,10 @@ class AskAgent(Tool):
         "Hand a task to an agent this deployment lets you trust (your profile names them): the engine "
         "opens a turn of that agent on your task, as the same person you act for and with what you were "
         "told to hand over, with no card — its own confirmed tools still ask the person, here in this "
-        "conversation. The call waits and returns the agent's answer; with wait: false it returns at "
-        "once with a task id, so you can ask several agents in a row and then call await_agents with "
-        "the ids before you answer. Unless the deployment lets this trust's tasks outlive your turn "
-        "(the answer to a wait: false call says which), a task ends with your turn: never promise to "
-        "come back with its answer later. Give files by absolute path, from your own working "
-        "directory, your attachments directory or /tmp. An agent you do not trust is handed a task "
-        "with delegate, which asks first."
+        "conversation. The call waits and returns the agent's answer. To ask several agents in a row, "
+        "or to let a task run while you answer, use ask_agent_later where it is available. Give files "
+        "by absolute path, from your own working directory, your attachments directory or /tmp. An "
+        "agent you do not trust is handed a task with delegate, which asks first."
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -534,7 +533,6 @@ class AskAgent(Tool):
                 "items": {"type": "string"},
                 "description": "Absolute paths of files to send with the task",
             },
-            "wait": {"type": "boolean", "description": "Wait for the answer and return it (the default); false returns the task id at once, for await_agents"},
         },
         "required": ["agent", "task"],
     }
@@ -544,27 +542,10 @@ class AskAgent(Tool):
         return f"Asking {other}" if isinstance(other, str) and other else "Asking an agent"
 
     async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
-        other = _require_str(args, "agent")
-        task = _require_str(args, "task")
-        files = args.get("files") or []
-        if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
-            raise ToolError("files must be a list of absolute paths")
-        wait = args.get("wait", True)
-        if not isinstance(wait, bool):
-            raise ToolError("wait must be true or false")
+        other, task, files = _ask_arguments(args)
         service = ctx.require_delegation()
         try:
             task_id = await service.ask(ctx.agent_name, ctx.runtime_session_id, other, task, files)
-            if not wait:
-                note = (
-                    f"{other} works on it now and the task outlives your turn: its answer arrives as a later "
-                    "turn of yours, so you may tell the person it is being looked into — or call await_agents "
-                    f'with {{"task_ids": ["{task_id}"]}} to have it in this turn'
-                ) if service.outlives_turn(ctx.agent_name, other) else (
-                    f"{other} works on it now; the task ends with your turn, so call await_agents with "
-                    f'{{"task_ids": ["{task_id}"]}} before you reply — its answer comes in this turn or not at all'
-                )
-                return {"task_id": task_id, "asked": other, "note": note}
             (view,) = await service.await_answers(ctx.agent_name, ctx.runtime_session_id, [task_id])
         except DelegationError as exc:
             raise ToolError(str(exc)) from exc
@@ -576,13 +557,61 @@ class AskAgent(Tool):
 
 
 @tool
+class AskAgentLater(Tool):
+    name: ClassVar[str] = "ask_agent_later"
+    display_name: ClassVar[str] = "Ask a trusted agent, read the answer later"
+    destructive: ClassVar[bool] = False  # starts another agent's turn; changes nothing of its own
+    # The answer comes later — in this turn through await_agents, or as a turn
+    # of its own: only where somebody is there to read it.
+    requires: ClassVar[frozenset[str]] = frozenset({CAP_DELEGATION, CAP_FOLLOW_UP})
+    description: ClassVar[str] = (
+        "Hand a task to a trusted agent as ask_agent does, but return at once with a task id instead "
+        "of waiting: ask several agents in a row, then call await_agents with the ids before you "
+        "answer. Unless the deployment lets this trust's tasks outlive your turn (the note on the "
+        "answer says which), a task ends with your turn — read it with await_agents in this turn, and "
+        "never promise to come back with its answer later."
+    )
+    parameters: ClassVar[dict[str, Any]] = AskAgent.parameters
+
+    def caption(self, args: Mapping[str, Any]) -> str | None:
+        other = args.get("agent")
+        return f"Asking {other}, to read later" if isinstance(other, str) and other else "Asking an agent, to read later"
+
+    async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
+        other, task, files = _ask_arguments(args)
+        service = ctx.require_delegation()
+        try:
+            task_id = await service.ask(ctx.agent_name, ctx.runtime_session_id, other, task, files)
+        except DelegationError as exc:
+            raise ToolError(str(exc)) from exc
+        note = (
+            f"{other} works on it now and the task outlives your turn: its answer arrives as a later "
+            "turn of yours, so you may tell the person it is being looked into — or call await_agents "
+            f'with {{"task_ids": ["{task_id}"]}} to have it in this turn'
+        ) if service.outlives_turn(ctx.agent_name, other) else (
+            f"{other} works on it now; the task ends with your turn, so call await_agents with "
+            f'{{"task_ids": ["{task_id}"]}} before you reply — its answer comes in this turn or not at all'
+        )
+        return {"task_id": task_id, "asked": other, "note": note}
+
+
+def _ask_arguments(args: dict[str, Any]) -> tuple[str, str, list[str]]:
+    other = _require_str(args, "agent")
+    task = _require_str(args, "task")
+    files = args.get("files") or []
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        raise ToolError("files must be a list of absolute paths")
+    return other, task, files
+
+
+@tool
 class AwaitAgents(Tool):
     name: ClassVar[str] = "await_agents"
     display_name: ClassVar[str] = "Wait for the agents asked"
     destructive: ClassVar[bool] = False  # waits and reads; changes nothing
     requires: ClassVar[frozenset[str]] = frozenset({CAP_DELEGATION})
     description: ClassVar[str] = (
-        "Wait until the tasks you handed to trusted agents with ask_agent have ended, and read their "
+        "Wait until the tasks you handed to trusted agents with ask_agent_later have ended, and read their "
         "answers: one entry per task id, with its status (answered, failed, timed_out, cancelled), the "
         "agent's answer and the notice its turn ended with. Call it once for all the ids you hold, as "
         'a list: {"task_ids": ["<id>", "<id>"]}.'
@@ -590,7 +619,7 @@ class AwaitAgents(Tool):
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {
-            "task_ids": {"type": "array", "items": {"type": "string"}, "description": "The ids ask_agent returned"},
+            "task_ids": {"type": "array", "items": {"type": "string"}, "description": "The ids ask_agent_later returned"},
         },
         "required": ["task_ids"],
     }
@@ -604,7 +633,7 @@ class AwaitAgents(Tool):
         if isinstance(ids, str) and ids:
             ids = [ids]  # one id, named on its own: what was meant is plain
         if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
-            raise ToolError('task_ids must be a list of the ids ask_agent returned, like {"task_ids": ["abc123def456"]}')
+            raise ToolError('task_ids must be a list of the ids ask_agent_later returned, like {"task_ids": ["abc123def456"]}')
         try:
             views = await ctx.require_delegation().await_answers(ctx.agent_name, ctx.runtime_session_id, ids)
         except DelegationError as exc:

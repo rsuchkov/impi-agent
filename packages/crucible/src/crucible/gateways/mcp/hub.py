@@ -916,17 +916,20 @@ class McpHub:
         by name."""
         replies: list[str] = []
         notices: list[str] = []
+        owed: list[str] = []  # said to the conversation while nothing ran: always told
         files: list[str] = []
         for event in turn.journal.since(0):
             if event.type == EV_MESSAGE:
                 replies.append(str(event.payload.get("text", "")))
+            elif event.type == EV_NOTICE and event.payload.get("owed"):
+                owed.append(str(event.payload.get("text", "")))
             elif event.type == EV_NOTICE:
                 notices.append(str(event.payload.get("text", "")))
             elif event.type == EV_FILE:
                 if caption := event.payload.get("text"):
                     replies.append(str(caption))
                 files.append(str(event.payload.get("name", "")))
-        parts = replies or notices
+        parts = owed + (replies or notices)
         if files:
             parts.append("Files the agent produced (kept in its conversation): " + ", ".join(files))
         return "\n\n".join(part for part in parts if part)[:ANSWER_MAX]

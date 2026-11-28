@@ -178,7 +178,7 @@ async def test_a_message_becomes_a_turn_whose_journal_the_client_reads() -> None
 
             # Over: the conversation has no active turn, and the journal still answers.
             _, conv = await _get(s, 8480, "/v1/agents/helper/conversations/c1")
-            assert conv == {"conversationId": "c1", "activeTurn": None, "pendingCards": []}
+            assert conv == {"conversationId": "c1", "activeTurn": None, "pendingCards": [], "pendingNotices": []}
             _, again = await _events(s, 8480, started["turnId"], after=3)
             assert again["events"] == [] and again["cursor"] == 3 and again["status"] == STATUS_DONE
     finally:
@@ -1901,5 +1901,31 @@ async def test_a_joined_message_carries_the_callers_scope_into_the_turn_and_into
             await _drain(s, 8534, next_id)
             late = seen[1]
             assert late.turn is not None and late.turn.turn_id == next_id and late.turn.secrets.get("cookie") == "c"
+    finally:
+        await hub.stop()
+
+
+async def test_a_notice_said_between_turns_is_owed_to_the_conversation() -> None:
+    """Nobody reads a conversation between turns on this gateway: a notice said
+    then — a task called off after the turn — is kept, shown as pending, and
+    opens the next turn's journal, so the client sees it as part of that answer."""
+    from crucible.ports.chat.types import ConversationRef
+
+    hub, _ = _hub(8487)
+    await hub.start()
+    try:
+        chat = HttpChatClient(hub.turns, "helper")
+        ref = ConversationRef(channel_id="portal:c1", conversation_id="portal:c1", message_id="", thread_root_id="")
+        await chat.post_notice(ref, "coder's task abc was called off", code="asker_turn_ended")
+        await chat.post_reply(ref, "too late")  # a reply with nobody reading is dropped, as before
+        async with aiohttp.ClientSession() as s:
+            _, conv = await _get(s, 8487, "/v1/agents/helper/conversations/c1")
+            assert conv["pendingNotices"] == [{"code": "asker_turn_ended", "text": "coder's task abc was called off"}]
+            _, started = await _post(s, 8487, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            events, _ = await _drain(s, 8487, started["turnId"])
+            assert [e["type"] for e in events] == ["turn.started", "notice", "message", "turn.finished"]
+            assert events[1]["code"] == "asker_turn_ended" and events[1]["owed"] is True
+            _, after = await _get(s, 8487, "/v1/agents/helper/conversations/c1")
+            assert after["pendingNotices"] == []  # paid
     finally:
         await hub.stop()

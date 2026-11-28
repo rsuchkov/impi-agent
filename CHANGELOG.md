@@ -6,7 +6,30 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **Two tools where there was one with a switch.** `ask_agent` waits for the
+  trusted agent's answer, always; `ask_agent_later` returns the task id at
+  once for `await_agents`, and exists only where somebody reads the
+  conversation between turns — the `follow_up` capability
+  (`CAP_FOLLOW_UP`), which every gateway has unless its handle denies it, as
+  the engine's `mcp` handle does: a program that calls a tool and leaves
+  cannot be told later that a task it left behind was called off. `delegate`
+  needs it too. A notice said to an `http` or `mcp` conversation while no
+  turn of it runs is no longer dropped: it is owed to the conversation, opens
+  the next turn's journal (`notice` events marked `owed`, first in an MCP
+  answer) and shows as `pendingNotices` on `GET …/conversations/{id}`.
+- **An outliving task's answer is not lost.** A trusted task that ended within
+  a watch of the asker's turn ending, or while that turn still ran but never
+  awaited it, now comes back as a turn of the asker's; `await_answers` marks
+  what the turn read, so an answer it read is not said twice.
+- **A specialist's note is said once.** A flag the trusted door already
+  forwarded to the asker's conversation as the specialist's note is not
+  handed to the asker's turn as well (`DelegatedTurnChat.said_codes`).
+
+  **Breaks:** `ask_agent` takes no `wait` argument (`ask_agent_later` is the
+  other call; profiles that allow `ask_agent` and want the asynchronous form
+  add `ask_agent_later` to `runtime.tools`); a `DelegatedTurnChat` of your
+  own has `said_codes`; a gateway handle of your own for a transport nobody
+  reads between turns denies `CAP_FOLLOW_UP`.
 
 ## v0.58.0 — 2026-11-26
 - **`ask_agent` waits by default.** A trusted task ends with the turn that

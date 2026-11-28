@@ -346,6 +346,10 @@ class EngineDelegationService:
         # The trusted tasks that outlived the asker's turn: answered as a turn
         # of the asker's, as a task handed through a card is.
         self._outlived: set[str] = set()
+        # The trusted tasks whose answer the asker's turn read (``await_answers``
+        # returned it): a task that may outlive the turn and was not read by
+        # the time that turn ends is answered as a turn of the asker's instead.
+        self._read: set[str] = set()
         self._running: set[asyncio.Task] = set()
         # The ends of the trusted tasks in flight, for the turns that await them.
         self._ends: dict[str, asyncio.Future[None]] = {}
@@ -504,7 +508,9 @@ class EngineDelegationService:
                     await asyncio.gather(*pending)
             else:
                 await asyncio.gather(*pending)
-        return [await self.status(agent, runtime_session_id, e.id) for e in entries]
+        views = [await self.status(agent, runtime_session_id, e.id) for e in entries]
+        self._read.update(v.task_id for v in views if v.status != DELEGATION_RUNNING)
+        return views
 
     async def preview_files(self, agent: str, paths: Sequence[str]) -> Sequence[FilePreview]:
         return [await asyncio.to_thread(_preview, attachment) for attachment in self._attachments(agent, paths)]
@@ -784,7 +790,7 @@ class EngineDelegationService:
             self._progress.end(entry.to_conversation_id)
             self._in_flight.discard(entry.id)
             if entry.trusted:
-                self._hand_flags_back(entry, message)
+                self._hand_flags_back(entry, message, chat)
                 self._links.release(entry.to_conversation_id)
         ended = replace(
             entry,
@@ -803,6 +809,11 @@ class EngineDelegationService:
         self._outlived.discard(entry.id)
         if written and (not entry.trusted or outlived):
             await self._answer(ended)
+        elif written and outlives and watch is not None:
+            # Ended while the asker's turn is still there: that turn may yet
+            # read it (``await_answers``); if it ends without, the answer is a
+            # turn of the asker's, as it would be had the task outlived it.
+            self._spawn(self._answer_unless_read(ended, watch))
 
     async def _watched(
         self, entry: DelegationRecord, running: "asyncio.Future[TurnOutcome]", watch: tuple[str, object | None],
@@ -820,6 +831,11 @@ class EngineDelegationService:
         while not running.done():
             await asyncio.wait({running}, timeout=ASKER_WATCH_S)
             if running.done():
+                # Ended within a watch of the asker's turn ending: the turn that
+                # could have read the answer may be gone already — the same
+                # as outliving it, and answered the same way.
+                if outlives and (token is None or self._turns.turn_token(asker_session_id) is not token):
+                    self._outlived.add(entry.id)
                 break
             if token is None or self._turns.turn_token(asker_session_id) is not token:
                 if outlives:
@@ -841,19 +857,35 @@ class EngineDelegationService:
                     return TurnOutcome.STOPPED
         return await running
 
-    def _hand_flags_back(self, entry: DelegationRecord, message: IncomingMessage) -> None:
+    def _hand_flags_back(self, entry: DelegationRecord, message: IncomingMessage, chat: DelegatedTurnChat) -> None:
         """The flags the task's turn was left (a missing account, a session
         gone) are the asker's turn's too, while that turn is still there: what
         the application acts on after a turn, it acts on for the specialist's
-        as well."""
+        as well. A flag the door already said to the person as the
+        specialist's note is not handed back: the asker's turn would say it
+        again."""
         link = self._links.link_for(entry.to_conversation_id)
         if link is None or self._turns is None or message.turn is None or not message.turn.flags:
             return
         asker = self._turns.current(link.asker_session_id)
         if asker is None:
             return
-        for flag in message.turn.flags:
+        for flag in message.turn.flags - chat.said_codes:
             asker.flag(flag)
+
+    async def _answer_unless_read(self, ended: DelegationRecord, watch: tuple[str, object | None]) -> None:
+        """Wait for the asker's turn to end; unless that turn read the answer
+        meanwhile, hand it back as a turn of the asker's."""
+        assert self._turns is not None
+        asker_session_id, token = watch
+        while ended.id not in self._read:
+            if token is None or self._turns.turn_token(asker_session_id) is not token:
+                logger.info("task %s: the asker's turn ended without reading %s's answer; it comes as a turn of %s's",
+                            ended.id, ended.to, ended.agent)
+                await self._answer(ended)
+                return
+            await asyncio.sleep(ASKER_WATCH_S)
+        self._read.discard(ended.id)
 
     async def _say_called_off(self, entry: DelegationRecord) -> None:
         """Tell the person, where the asker's turn was: a task called off with

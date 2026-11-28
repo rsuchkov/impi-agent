@@ -384,8 +384,10 @@ And from the session check:
   person's conversation ask it, and `list_agents` leaves it out for them
   (working as designed; the application's rule, not the engine's), `asker_turn_ended` in `delegation_status` (the asker answered or
   was stopped before `await_agents`; the trusted task was called off, and the conversation got a notice saying so —
-  `ask_agent` waits for the answer unless called with `wait: false`; a trust with `outlives_turn: true` lets the task
-  go on instead, answered as a later turn), `answer_refused` (the application's `answer_scope` would not have the turn on
+  `ask_agent` waits for the answer, `ask_agent_later` leaves it for `await_agents` in the same turn; a trust with
+  `outlives_turn: true` lets the task go on instead, answered as a later turn; on `http`/`mcp` a notice said between
+  turns is owed to the conversation and opens the next turn, log `a notice for <conversation> arrived with no turn
+  running; owed to the conversation`), `answer_refused` (the application's `answer_scope` would not have the turn on
   the answer run — the person left the group, say; they were told in its words; log `task <id>: the turn on the answer
   was refused: …`), `X is still on task <id> from this conversation; await or cancel that task first` (an agent that
   keeps one conversation per asking conversation takes one task at a time), `delegation_status` with no id listing the

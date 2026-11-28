@@ -82,8 +82,9 @@ class HttpChatClient:
     def _turn(self, ref: ConversationRef, what: str) -> Turn | None:
         turn = self._turns.active(ref.conversation_id)
         if turn is None:
-            # Posted after the turn ended (a late notice) or outside any turn:
-            # nobody is reading, and there is no journal to append to.
+            # Posted after the turn ended or outside any turn: nobody is
+            # reading, and there is no journal to append to. A notice is owed
+            # to the conversation (``post_notice``); the rest is dropped.
             logger.info("%s for %s arrived with no turn running; dropped", what, ref.conversation_id)
         return turn
 
@@ -93,9 +94,15 @@ class HttpChatClient:
             turn.journal.emit(EV_MESSAGE, messageId=uuid.uuid4().hex, format="markdown", text=text)
 
     async def post_notice(self, ref: ConversationRef, text: str, *, code: str = "") -> None:
-        turn = self._turn(ref, "a notice")
+        turn = self._turns.active(ref.conversation_id)
         if turn is not None:
             turn.journal.emit(EV_NOTICE, code=code, text=text)
+            return
+        # Nobody is reading now: owed to whoever comes back to the
+        # conversation — the next turn's journal opens with it, and it shows
+        # as pending meanwhile. A task called off after the turn, say.
+        logger.info("a notice for %s arrived with no turn running; owed to the conversation", ref.conversation_id)
+        self._turns.owe(ref.conversation_id, code=code, text=text)
 
     async def whisper_notice(
         self, ref: ConversationRef, user_id: str, text: str, *, code: str = "", link: str = "", label: str = "",

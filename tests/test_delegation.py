@@ -14,6 +14,7 @@ import pytest
 from crucible.attachments import AttachmentStore
 from crucible.builtin_tools import (
     AskAgent,
+    AskAgentLater,
     AwaitAgents,
     CancelDelegation,
     Delegate,
@@ -98,7 +99,7 @@ from crucible.store.base import (
     derive_runtime_session_id,
 )
 from crucible.store.sqlite import SqliteSessionStore
-from crucible.tools.base import ToolContext, ToolError
+from crucible.tools.base import CAP_DELEGATION, CAP_FOLLOW_UP, ToolContext, ToolError
 from crucible.turns import TurnRegistry
 from tests.fakes.fake_chat import FakeChat
 
@@ -759,7 +760,7 @@ async def test_asking_after_and_calling_off_go_by_the_task_id() -> None:
     assert DelegationStatus().caption({}) == "Asking after the tasks handed on"
     assert CancelDelegation().caption({"task_id": "t1"}) == "Calling task t1 off"
     for tool in (DelegationStatus, CancelDelegation):
-        assert not tool.requires_confirmation and not tool.destructive and tool.requires == Delegate.requires
+        assert not tool.requires_confirmation and not tool.destructive and tool.requires == {CAP_DELEGATION}
 
 
 # --- a trusted agent: no card, as the person, the answer read by the asker's turn ----------------
@@ -1335,24 +1336,24 @@ async def test_the_ask_and_await_tools_go_through_the_service() -> None:
             return self.outlives
 
     svc = _Trusting()
-    asked = await AskAgent().execute(_ctx(svc), {"agent": "jira", "task": "Status of PROJ-7?", "files": ["/tmp/a.md"], "wait": False})
+    # ask_agent_later returns the id at once, for await_agents in this turn.
+    asked = await AskAgentLater().execute(_ctx(svc), {"agent": "jira", "task": "Status of PROJ-7?", "files": ["/tmp/a.md"]})
     assert asked["task_id"] == "trusted01" and asked["asked"] == "jira"
     assert '{"task_ids": ["trusted01"]}' in asked["note"] and "ends with your turn" in asked["note"]
     # A trust whose tasks outlive the turn: the model may promise to report back.
     svc.outlives = True
-    later = await AskAgent().execute(_ctx(svc), {"agent": "jira", "task": "x", "wait": False})
+    later = await AskAgentLater().execute(_ctx(svc), {"agent": "jira", "task": "x"})
     assert "outlives your turn" in later["note"] and "later turn of yours" in later["note"]
     svc.outlives = False
-    # Waiting is the default: the call waits and answers itself, one call, not
-    # two — a model that asks and goes on to answer has the answer in hand.
+    # ask_agent waits: the call answers itself, one call, not two — a model
+    # that asks and goes on to answer has the answer in hand.
     waited_now = await AskAgent().execute(_ctx(svc), {"agent": "jira", "task": "And PROJ-8?"})
     assert waited_now == {"task_id": "trusted01", "asked": "jira", "status": DELEGATION_ANSWERED, "answer": "ok"}
     assert svc.calls[-1] == ("await", "assistant", "assistant--conv", ["trusted01"])
+    assert "wait" not in AskAgent.parameters["properties"]  # no half-way: ask_agent_later is the other tool
     # One id written on its own is one id.
     one = await AwaitAgents().execute(_ctx(svc), {"task_ids": "trusted01"})
     assert one == {"answers": [{"task_id": "trusted01", "agent": "jira", "status": DELEGATION_ANSWERED, "answer": "ok"}]}
-    with pytest.raises(ToolError, match="wait must be true or false"):
-        await AskAgent().execute(_ctx(svc), {"agent": "jira", "task": "x", "wait": "yes"})
     waited = await AwaitAgents().execute(_ctx(svc), {"task_ids": ["trusted01", "trusted02"]})
     assert waited == {"answers": [
         {"task_id": "trusted01", "agent": "jira", "status": DELEGATION_ANSWERED, "answer": "ok"},
@@ -1364,8 +1365,11 @@ async def test_the_ask_and_await_tools_go_through_the_service() -> None:
         await AskAgent().execute(_ctx(_Trusting(DelegationError("x is not an agent you trust"))), {"agent": "x", "task": "y"})
     with pytest.raises(ToolError, match="task_ids must be a list"):
         await AwaitAgents().execute(_ctx(svc), {"task_ids": []})
-    assert not AskAgent.requires_confirmation and AskAgent.requires == Delegate.requires == AwaitAgents.requires
+    assert not AskAgent.requires_confirmation and AskAgent.requires == AwaitAgents.requires == {CAP_DELEGATION}
+    # A later answer needs somebody there to read it: not on a gateway a program calls and leaves.
+    assert AskAgentLater.requires == Delegate.requires == {CAP_DELEGATION, CAP_FOLLOW_UP}
     assert AskAgent().caption({"agent": "jira"}) == "Asking jira" and AwaitAgents().caption({"task_ids": ["a", "b"]}) == "Waiting for 2 agent task(s)"
+    assert AskAgentLater().caption({"agent": "jira"}) == "Asking jira, to read later"
 
 
 # -- a task that outlives the asker's turn -------------------------------------------
@@ -1522,15 +1526,82 @@ async def test_a_trusted_tasks_flags_reach_the_askers_turn(store) -> None:
     too, for the application to act on after the asker answers."""
     async def script(msg, chat) -> TurnOutcome:
         msg.turn.flag("connection_wanted:jira")
+        # What the specialist's own flow does with a flag at the end of its
+        # turn: says it, and the door forwards it to the asker's conversation.
+        msg.turn.flag("session_expired")
+        await chat.post_notice(msg.ref, "Your Jira session has expired.", code="session_expired")
         await chat.post_reply(msg.ref, "I could not reach Jira.")
         return TurnOutcome.REPLIED
 
     turns = TurnRegistry()
-    svc, _, _ = _trusting(ScriptedSink(script), store, turns, trust=TrustedAgent("coder"), asker_chat=FakeChat())
+    asker_chat = FakeChat()
+    svc, _, _ = _trusting(ScriptedSink(script), store, turns, trust=TrustedAgent("coder"), asker_chat=asker_chat)
     record, _ = await store.get_or_create("assistant", "d1", "d1", KIND_DM, user_id="u1", gateway=GATEWAY_SLACK)
     rsid = record.runtime_session_id
     scope = TurnScope(turn_id="t1")
     async with turns.bind(rsid, scope, place=TurnPlace(GATEWAY_SLACK, "")):
         task_id = await svc.ask("assistant", rsid, "coder", "x")
         (view,) = await svc.await_answers("assistant", rsid, [task_id])
+    # The missing account is handed back for the application; the note the door
+    # already said as the specialist's is not, or the person would read it twice.
     assert view.status == DELEGATION_ANSWERED and scope.flags == {"connection_wanted:jira"}
+    assert [text for _, text in asker_chat.notices] == ["coder: Your Jira session has expired."]
+
+
+async def test_an_outliving_tasks_answer_is_not_lost_in_either_window(store, monkeypatch) -> None:
+    """Two ways the answer used to vanish: the task ended within a watch of the
+    asker's turn ending, and the task ended while the turn was alive but never
+    awaited. Both now end in a turn of the asker's with the answer."""
+    monkeypatch.setattr("crucible.interactions.delegation.ASKER_WATCH_S", 0.01)
+    trust = TrustedAgent("coder", outlives_turn=True)
+    # 1. Ended right after the turn: the watch sees it done and the turn gone.
+    release = asyncio.Event()
+
+    async def late(msg, chat) -> TurnOutcome:
+        await release.wait()
+        await chat.post_reply(msg.ref, "late answer")
+        return TurnOutcome.REPLIED
+
+    turns = TurnRegistry()
+    dispatcher = FakeTurnDispatcher()
+    svc, _, _ = _trusting(ScriptedSink(late), store, turns, trust=trust, asker_chat=FakeChat(), dispatcher=dispatcher)
+    record, _ = await store.get_or_create("assistant", "d1", "d1", KIND_DM, user_id="u1", gateway=GATEWAY_SLACK)
+    rsid = record.runtime_session_id
+    async with turns.bind(rsid, TurnScope(turn_id="t1"), place=TurnPlace(GATEWAY_SLACK, "")):
+        first = await svc.ask("assistant", rsid, "coder", "x")
+        release.set()  # the specialist answers as the turn ends
+    await _settled(svc)
+    assert [r.text for r in dispatcher.requests] == [f"coder finished task {first}"]
+
+    # 2. Ended while the turn lived, never awaited: answered once the turn ends.
+    dispatcher2 = FakeTurnDispatcher()
+    turns2 = TurnRegistry()
+    svc2, _, _ = _trusting(ScriptedSink(await _said("quick answer")), store, turns2, trust=trust,
+                           asker_chat=FakeChat(), dispatcher=dispatcher2)
+    other, _ = await store.get_or_create("assistant", "d2", "d2", KIND_DM, user_id="u1", gateway=GATEWAY_SLACK)
+    rsid2 = other.runtime_session_id
+    async with turns2.bind(rsid2, TurnScope(turn_id="t2"), place=TurnPlace(GATEWAY_SLACK, "")):
+        second = await svc2.ask("assistant", rsid2, "coder", "y")
+        for _ in range(100):
+            kept = await store.get_delegation(second)
+            if kept is not None and kept.status == DELEGATION_ANSWERED:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert dispatcher2.requests == []  # the turn may still read it
+    await _settled(svc2)
+    assert [r.text for r in dispatcher2.requests] == [f"coder finished task {second}"]
+
+    # 3. Awaited within the turn: read, so no turn of its own.
+    dispatcher3 = FakeTurnDispatcher()
+    turns3 = TurnRegistry()
+    svc3, _, _ = _trusting(ScriptedSink(await _said("read answer")), store, turns3, trust=trust,
+                           asker_chat=FakeChat(), dispatcher=dispatcher3)
+    third_conv, _ = await store.get_or_create("assistant", "d3", "d3", KIND_DM, user_id="u1", gateway=GATEWAY_SLACK)
+    rsid3 = third_conv.runtime_session_id
+    async with turns3.bind(rsid3, TurnScope(turn_id="t3"), place=TurnPlace(GATEWAY_SLACK, "")):
+        third = await svc3.ask("assistant", rsid3, "coder", "z")
+        (view,) = await svc3.await_answers("assistant", rsid3, [third])
+        assert view.answer == "read answer"
+    await _settled(svc3)
+    assert dispatcher3.requests == []

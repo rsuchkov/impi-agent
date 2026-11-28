@@ -277,7 +277,13 @@ keeps its journals in.
   can click, fill a form or be a conversation another agent joins, so the
   agent's `ask_user_*`, `open_form`, `open_screen`, `delegate` and
   `ask_agent` tools are not there in an `mcp` conversation (the handle's
-  `denied_caps`).
+  `denied_caps`); nor is anybody there between calls, so the handle denies
+  `follow_up` too — an application whose MCP handle lets an agent ask a
+  trusted specialist gets `ask_agent`, which waits, and not `ask_agent_later`.
+- A notice said to an `mcp` conversation while no turn of it runs — a task
+  called off after the turn, say — is owed to the conversation: the next
+  turn's answer opens with it, and `GET /v1/agents/{agent}/conversations/{id}`
+  on the http gateway lists it as `pendingNotices` meanwhile.
 - No session era: a client speaking 2025-11-25 or older is refused, and so
   is the tasks form of that revision (`params.task`, `tasks/result`).
 - A loopback redirect is accepted on any port and path (RFC 8252); a client

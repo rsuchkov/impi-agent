@@ -35,6 +35,10 @@ CAP_FILES = "files"  # sending a file into the conversation
 CAP_SCHEDULER = "scheduler"  # scheduling work for later
 CAP_CONNECTIONS = "connections"  # acting as the person at a provider they connected
 CAP_DELEGATION = "delegation"  # handing a task to another agent in the conversation
+# Somebody reads the conversation between turns, so a turn the engine starts
+# later — a task's answer, a notice after the turn — reaches them: a chat
+# platform has it, a program that calls a tool and leaves does not.
+CAP_FOLLOW_UP = "follow_up"
 # Someone to ask before a tool that declares ``requires_confirmation`` runs: a
 # gate is wired into the tool server. Implied by the flag rather than listed in
 # ``requires`` — a tool that must be confirmed is, by that fact, a tool that

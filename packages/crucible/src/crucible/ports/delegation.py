@@ -183,6 +183,13 @@ class DelegatedTurnChat(ChatClient, Protocol):
     @property
     def notice_code(self) -> str: ...
 
+    @property
+    def said_codes(self) -> frozenset[str]:
+        """The codes of the notices this client put to the person itself (a
+        trusted door forwards a specialist's note into the asker's
+        conversation); what it said, the asker's turn need not say again."""
+        ...
+
 
 class DelegationService(Protocol):
     """Handing a task to another agent, through the engine: a turn of that

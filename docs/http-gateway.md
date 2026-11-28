@@ -182,8 +182,12 @@ ended.
 ### `GET /v1/agents/{agent}/conversations/{conversation}`
 
 `200 {"conversationId", "activeTurn": {"turnId", "status", "cursor"} | null,
-"pendingCards": [...]}` — for resuming after a page reload: poll the active
-turn from its cursor. `pendingCards` are the confirmation cards the
+"pendingCards": [...], "pendingNotices": [{"code", "text"}, ...]}` — for
+resuming after a page reload: poll the active turn from its cursor.
+`pendingNotices` are notices said to the conversation while no turn of it ran
+(a task called off after the turn ended): kept until the next turn, whose
+journal opens with them as `notice` events marked `"owed": true`, so the
+client reads them as part of that answer. `pendingCards` are the confirmation cards the
 conversation holds **outside any turn of this gateway's**: a conversation live
 on this gateway and on a chat platform too (one agent, several gateways) has
 its turn on the platform ask for a yes, and the card is forwarded here as to

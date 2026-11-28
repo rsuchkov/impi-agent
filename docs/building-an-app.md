@@ -535,7 +535,12 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   the tools' plain ephemeral post and knows neither code nor link.
 - **One agent hands another a task.** The `delegate`, `delegation_status`
   and `cancel_delegation` tools (`crucible.builtin_tools`) are advertised
-  where the server has the service: wire `ToolWiring(delegation_on=True)` and
+  where the server has the service — `delegate` and `ask_agent_later`, whose
+  answer comes later, also need `CAP_FOLLOW_UP` (`crucible.tools.base`):
+  every gateway has it unless its handle denies it, as the engine's `mcp`
+  handle does, there being nobody between calls to read a later turn; deny
+  it on a handle of your own for a program that calls and leaves. Wire
+  `ToolWiring(delegation_on=True)` and
   `build_server(delegation_svc=EngineDelegationService(presence, sessions, directory, store, dispatcher, DelegationChatClient, file_roots=…, saver=attachments, max_file_bytes=…, turns=…))`
   (`crucible.interactions.delegation`; the client from
   `crucible.gateways.delegation`) — the wiring raises when the flag and the
@@ -598,7 +603,7 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   call — and `calls`, known on the replica running the task) and stops one
   with `call_off(task_id)`, the engine's own authority: the person pressing
   Stop. For agents an asker **trusts** (`AgentSpec.trusted_agents`,
-  `ask_agent`/`await_agents`): hand the service `trust_for=(asker, to) ->
+  `ask_agent`/`ask_agent_later`/`await_agents`): hand the service `trust_for=(asker, to) ->
   TrustedAgent | None` (read from the asker's live profile), `links=TrustedLinkRegistry()`,
   `trusted_chat=lambda: TrustedDelegationChatClient(links)`, `clock=` the runtime
   (the asker's turn pauses while it awaits) and `session_for=(agent) -> its

@@ -53,6 +53,11 @@ class DelegationChatClient:
         self.replies: list[str] = []
         self.file_names: list[str] = []
         self.notice_code = ""
+        self._said: set[str] = set()
+
+    @property
+    def said_codes(self) -> frozenset[str]:
+        return frozenset(self._said)
 
     @property
     def answer(self) -> str:
@@ -170,6 +175,8 @@ class TrustedDelegationChatClient(DelegationChatClient):
         link = self._links.link_for(ref.conversation_id)
         if link is not None:
             await link.poster.post_notice(link.ref, f"{link.to}: {text}", code=code)
+            if code:
+                self._said.add(code)
 
     async def post_confirmation(
         self, ref: ConversationRef, card: ApprovalCard, actions: list[Action], *, callback_url: str

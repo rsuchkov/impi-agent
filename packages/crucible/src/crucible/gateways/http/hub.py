@@ -737,7 +737,12 @@ class HttpHub:
                 pending.append({
                     "postId": held.post_id, **wire_card(card), "actions": [wire_action(a) for a in actions],
                 })
-        return web.json_response({"conversationId": conversation_id, "activeTurn": active, "pendingCards": pending})
+        # Notices said while nothing ran — a task called off after the turn:
+        # owed to whoever comes back, and the next turn's journal opens with them.
+        owed = [{"code": n.code, "text": n.text} for n in self.turns.owed(key)]
+        return web.json_response({
+            "conversationId": conversation_id, "activeTurn": active, "pendingCards": pending, "pendingNotices": owed,
+        })
 
     async def _caller_may_answer(self, actions: tuple[Action, ...], caller: Caller) -> bool:
         if self._dispatcher is None:

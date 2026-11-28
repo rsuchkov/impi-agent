@@ -343,12 +343,16 @@ Trust is the asker's to declare — it is the asker that hands over what is
 the person's; an agent named that does not run here is refused when asked.
 The tools need what `delegate` needs — `INTEGRATIONS_ENABLED=true`, and a
 gateway other than `ws`. The asker then has two more
-tools: **`ask_agent`** (agent, task, files, wait) hands a task to a trusted
-agent with **no card**; it waits and returns the answer in the same call, and
-with `wait: false` returns a task id at once, so the asker can ask several
-agents in a row; **`await_agents`** (task ids) waits until they have ended and
-returns each one's status, answer and notice — the asker's turn waits on them
-the way it waits on a card, its own timeout paused. The trusted agent's
+tools: **`ask_agent`** (agent, task, files) hands a task to a trusted agent
+with **no card** and waits, returning the answer in the same call;
+**`ask_agent_later`** (the same arguments) returns a task id at once, so the
+asker can ask several agents in a row, and **`await_agents`** (task ids) waits
+until they have ended and returns each one's status, answer and notice — the
+asker's turn waits on them the way it waits on a card, its own timeout paused.
+`ask_agent_later` exists only where somebody reads the conversation between
+turns (the `follow_up` capability — every gateway but `mcp`, where a program
+calls a tool and leaves): elsewhere the asker has `ask_agent` alone, and a
+task cannot be left behind by the turn that asked. The trusted agent's
 turn runs through its own door, `trusted-delegation`, **as the person**: with
 the named secrets of the asker's turn (the same values, in memory, never
 stored), the person's connected accounts at the providers `connections`
@@ -397,7 +401,7 @@ it stands — while it runs, what the other agent is doing right now (its latest
 remark or call) and how many calls it has made; with no id, every task still
 running from this conversation and what each agent is on, which is how an
 asker answers "what is the specialist doing?". `cancel_delegation` calls a
-task off, `ask_agent`'s as well as `delegate`'s. An application's own panel
+task off, `ask_agent_later`'s as well as `delegate`'s. An application's own panel
 lists a conversation's running tasks and stops one through the engine
 ([building-an-app.md](building-an-app.md)).
 

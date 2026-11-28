@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from crucible.gateways.http.journal import (
+    EV_NOTICE,
     EV_PROGRESS,
     EV_TOOL_AWAITING,
     EV_TOOL_FINISHED,
@@ -79,6 +80,15 @@ class JoinedMessage:
 
 
 @dataclass(eq=False)
+class OwedNotice:
+    """A notice said to a conversation while no turn of it ran."""
+
+    code: str
+    text: str
+    at: float  # loop time it was said
+
+
+@dataclass
 class Turn:
     id: str
     agent: str
@@ -181,7 +191,7 @@ class InMemoryHeldCards:
 class HttpTurns:
     def __init__(
         self, *, journal_retention_s: float = 600.0, remembered: int = 10_000,
-        cards: HeldCards | None = None, traces: Traces | None = None,
+        cards: HeldCards | None = None, traces: Traces | None = None, owed_retention_s: float = 86_400.0,
     ) -> None:
         self._retention = journal_retention_s
         self._remembered = remembered
@@ -193,6 +203,12 @@ class HttpTurns:
         # Cards conversations hold outside any turn of this gateway's: in the
         # application's store, so every replica of the gateway shows them.
         self._cards: HeldCards = cards if cards is not None else InMemoryHeldCards()
+        # Notices said to a conversation while no turn of it ran — a task
+        # called off after the turn, say: nobody was reading, so they are owed
+        # to whoever comes back, by conversation, oldest first, and forgotten
+        # after ``owed_retention_s``.
+        self._owed: dict[str, list[OwedNotice]] = {}
+        self._owed_retention = owed_retention_s
         # Set while nothing runs; what a hub draining before shutdown waits on.
         self.idle = asyncio.Event()
         self.idle.set()
@@ -230,7 +246,23 @@ class HttpTurns:
         while len(self._by_message) > self._remembered:
             self._by_message.popitem(last=False)
         turn.journal.emit(EV_TURN_STARTED, startedBy=started_by)
+        # What the conversation was told while nothing ran goes first, before
+        # anything this turn says: the client reads it as part of this answer.
+        for owed in self._owed.pop(conversation, ()):
+            turn.journal.emit(EV_NOTICE, code=owed.code, text=owed.text, owed=True)
         return turn, True
+
+    def owe(self, conversation: str, *, code: str, text: str) -> None:
+        """A notice for a conversation with no turn running: kept for the
+        turn that comes next (its journal opens with it) and shown meanwhile
+        as pending."""
+        self._owed.setdefault(conversation, []).append(
+            OwedNotice(code=code, text=text, at=asyncio.get_running_loop().time())
+        )
+
+    def owed(self, conversation: str) -> list["OwedNotice"]:
+        """The notices a conversation is owed, oldest first; they stay owed."""
+        return list(self._owed.get(conversation, ()))
 
     def remember(self, conversation: str, client_message_id: str, turn: Turn) -> None:
         """Know ``client_message_id`` as ``turn``'s too — a message that joined
@@ -317,7 +349,8 @@ class HttpTurns:
         await self._cards.release_card(post_id)
 
     def sweep(self, now: float) -> int:
-        """Forget finished turns whose journals nobody should poll any more."""
+        """Forget finished turns whose journals nobody should poll any more,
+        and notices owed to a conversation nobody came back to."""
         stale = [
             turn_id
             for turn_id, turn in self._by_id.items()
@@ -326,6 +359,12 @@ class HttpTurns:
         ]
         for turn_id in stale:
             del self._by_id[turn_id]
+        for conversation, owed in list(self._owed.items()):
+            kept = [n for n in owed if now - n.at <= self._owed_retention]
+            if kept:
+                self._owed[conversation] = kept
+            else:
+                del self._owed[conversation]
         return len(stale)
 
     # -- TurnTracer: the flow hands us the runtime's events -----------------------
