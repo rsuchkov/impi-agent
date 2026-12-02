@@ -127,6 +127,59 @@ async def test_happy_path_replies_in_conversation(tmp_path: Path) -> None:
     await store.close()
 
 
+class ScriptedRuntime(FakeRuntime):
+    """Answers in order, one per turn."""
+
+    def __init__(self, *texts: str) -> None:
+        super().__init__()
+        self._texts = list(texts)
+
+    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+        self.calls.append((session_id, message))
+        self.cwds = [*getattr(self, "cwds", []), cwd]
+        return PiResult(text=self._texts.pop(0))
+
+
+SHAPE = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
+
+
+async def test_an_answer_asked_in_a_shape_is_asked_once_more_when_it_misses(tmp_path: Path) -> None:
+    runtime = ScriptedRuntime("Sure, it worked!", '{"ok": true}')
+    flow, store = _flow(tmp_path, runtime)
+    chat = FakeChat()
+
+    outcome = await flow.handle(dataclasses.replace(_dm("did it work?"), output_schema=SHAPE), chat)
+
+    assert outcome is TurnOutcome.REPLIED
+    _, again = runtime.calls[1]
+    assert "the JSON schema the answer must match" in again and "not JSON" in again
+    assert "Answer again with the JSON alone" in again
+    assert chat.replies == [(_dm().ref, '{"ok": true}')]  # the second answer is the one posted
+    await store.close()
+
+
+async def test_an_answer_that_misses_its_shape_twice_is_posted_and_called_off_schema(tmp_path: Path) -> None:
+    runtime = ScriptedRuntime("no", "still no")
+    flow, store = _flow(tmp_path, runtime)
+    chat = FakeChat()
+
+    outcome = await flow.handle(dataclasses.replace(_dm("did it work?"), output_schema=SHAPE), chat)
+
+    assert outcome is TurnOutcome.OFF_SCHEMA
+    assert len(runtime.calls) == 2 and chat.replies == [(_dm().ref, "still no")]
+    await store.close()
+
+
+async def test_the_turns_directory_reaches_the_runtime(tmp_path: Path) -> None:
+    runtime = ScriptedRuntime("done")
+    flow, store = _flow(tmp_path, runtime)
+
+    await flow.handle(dataclasses.replace(_dm("build it"), cwd=str(tmp_path / "step-1")), FakeChat())
+
+    assert runtime.cwds == [str(tmp_path / "step-1")]
+    await store.close()
+
+
 async def test_a_synthetic_turn_is_not_acknowledged_with_a_reaction(
     tmp_path: Path,
 ) -> None:

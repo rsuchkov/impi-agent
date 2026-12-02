@@ -7,6 +7,7 @@ can merge messages that arrived during a long turn into a single turn/reply.
 
 import asyncio
 import contextlib
+import json
 import logging
 import secrets
 import time
@@ -16,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from crucible.answer_shape import shaped
 from crucible.containment import one_line, quoted, speaker
 from crucible.content_types import format_size, sniff_image
 from crucible.ports.admission import NotAdmitted, TurnAdmission
@@ -655,6 +657,17 @@ class AgentFlow:
         logger.info("a message joined the running turn in %s/%s", self._agent_name, key)
         return joined
 
+    def _reshape_prompt(self, schema: Mapping[str, Any], missed: str) -> str:
+        """The one more prompt when the answer missed its schema: the schema as
+        data, what did not match, and the ask — JSON alone this time."""
+        tag = self._envelope_tag()
+        return (
+            f"{_context_open(tag, 'the JSON schema the answer must match')}\n"
+            f"{quoted(json.dumps(dict(schema), ensure_ascii=False))}\n{_context_close(tag)}\n"
+            f"Your answer did not match that schema: {one_line(missed, limit=300)}. "
+            "Answer again with the JSON alone — nothing before it, nothing after it."
+        )
+
     def _render_joined(self, msg: IncomingMessage) -> str:
         """One message as the model is to read it mid-turn: its speaker line,
         as in a prompt — the conversation is already in the session — with the
@@ -886,7 +899,19 @@ class AgentFlow:
             async with bound:
                 result = await self._runtime.run_stateful(
                     profile, record.runtime_session_id, prompt, images=images, on_event=observer,
+                    cwd=anchor.cwd or None,
                 )
+                if anchor.output_schema is not None and not facts.stopped:
+                    # Held to the shape the caller asked for: once more, with
+                    # what did not match, before the answer is called off-schema.
+                    _, missed = shaped(result.text, anchor.output_schema)
+                    if missed:
+                        logger.info("agent turn for %s answered off its schema (%s); asking once more",
+                                    record.runtime_session_id, missed)
+                        result = await self._runtime.run_stateful(
+                            profile, record.runtime_session_id, self._reshape_prompt(anchor.output_schema, missed),
+                            on_event=observer, cwd=anchor.cwd or None,
+                        )
             interrupted = False
             facts.result = result
         except AgentBusy as exc:
@@ -957,6 +982,10 @@ class AgentFlow:
                 facts.notice = NOTICE_TRUNCATED
                 await chat.post_notice(anchor.ref, TRUNCATED_MESSAGE, code=NOTICE_TRUNCATED)
                 return TurnOutcome.TRUNCATED
+            if anchor.output_schema is not None and shaped(result.text, anchor.output_schema)[1]:
+                # Asked once more and still not the shape: the caller reads the
+                # text as it is and the outcome says what it is not.
+                return TurnOutcome.OFF_SCHEMA
             return TurnOutcome.REPLIED
         if truncated:
             # Not an empty turn: the model had no room left to answer, and

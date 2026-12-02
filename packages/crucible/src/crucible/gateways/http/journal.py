@@ -104,3 +104,32 @@ class TurnJournal:
     def _wake(self) -> None:
         self._changed.set()
         self._changed = asyncio.Event()
+
+
+# How much of a turn's answer is handed back whole to a program that asked.
+ANSWER_MAX = 20_000
+
+
+def answer_of(journal: "TurnJournal") -> str:
+    """What the turn said, out of its journal: its replies, else its notices
+    (how it ended, when it said nothing else) — a notice owed from before the
+    turn always told; the files it sent, by name."""
+    replies: list[str] = []
+    notices: list[str] = []
+    owed: list[str] = []
+    files: list[str] = []
+    for event in journal.since(0):
+        if event.type == EV_MESSAGE:
+            replies.append(str(event.payload.get("text", "")))
+        elif event.type == EV_NOTICE and event.payload.get("owed"):
+            owed.append(str(event.payload.get("text", "")))
+        elif event.type == EV_NOTICE:
+            notices.append(str(event.payload.get("text", "")))
+        elif event.type == EV_FILE:
+            if caption := event.payload.get("text"):
+                replies.append(str(caption))
+            files.append(str(event.payload.get("name", "")))
+    parts = owed + (replies or notices)
+    if files:
+        parts.append("Files the agent produced (kept in its conversation): " + ", ".join(files))
+    return "\n\n".join(part for part in parts if part)[:ANSWER_MAX]

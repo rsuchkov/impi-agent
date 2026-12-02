@@ -105,6 +105,9 @@ _STATUS_BY_OUTCOME = {
     # The answer was posted, cut by the model's length limit and said so; the
     # run did its job.
     TurnOutcome.TRUNCATED: RUN_OK,
+    # A task asks for no shape; an answer that missed one was posted all the
+    # same, and the run did its job.
+    TurnOutcome.OFF_SCHEMA: RUN_OK,
     TurnOutcome.EMPTY: RUN_EMPTY,
     TurnOutcome.TIMEOUT: RUN_TIMEOUT,
     TurnOutcome.ERROR: RUN_ERROR,
@@ -614,7 +617,7 @@ class Scheduler:
                     return RUN_REFUSED, asked.text[:500], asked
                 scope = asked
         try:
-            outcome = await self._dispatcher.run_turn(
+            outcome = (await self._dispatcher.run_turn(
                 TurnRequest(
                     agent=task.agent, channel_id=task.channel_id,
                     conversation_id=task.conversation_id, kind=task.kind,
@@ -623,7 +626,7 @@ class Scheduler:
                     username=task.created_by_username or "scheduler",
                     event=event, turn=scope, task_id=task.id,
                 )
-            )
+            )).outcome
         except ConversationBusy as exc:
             return RUN_BUSY, str(exc)[:200], None
         except DispatchError as exc:

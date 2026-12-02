@@ -9,8 +9,9 @@ and answers with how it ended. Neutral: the scheduler and an application both
 make requests, and a gateway as well as a composition root may run them.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import Any, Protocol
 
 from crucible.ports.chat.flow import TurnOutcome
 from crucible.ports.chat.types import ConversationRef, EventReport, IncomingMessage
@@ -25,6 +26,13 @@ class DispatchError(Exception):
 class ConversationBusy(DispatchError):
     """The conversation has a turn running and the dispatcher queues none
     behind it; the same request may be made again once that turn has ended."""
+
+
+# Where a requested turn's answer goes: into the conversation, as any turn's
+# (``post``), or back to whoever asked and nowhere else (``return``) — a
+# program running the agent as a step of a process reads it from the result.
+REPLY_POST = "post"
+REPLY_RETURN = "return"
 
 
 @dataclass(frozen=True)
@@ -58,14 +66,42 @@ class TurnRequest:
     # turn: an application's dispatcher that keeps its own record of whose
     # request a task was finds it by this.
     task_id: str = ""
+    # Where the answer goes (``REPLY_*``): posted into the conversation, or
+    # returned to the caller alone — nothing is posted, and a card the turn
+    # raises finds nobody to answer it.
+    reply: str = REPLY_POST
+    # The directory the agent's process works in for this turn, "" for its
+    # own: a step of a process gets an empty directory of its own, the one
+    # place it may write under confinement; another directory restarts the
+    # process, as another profile does.
+    cwd: str = ""
+    # A JSON schema the final answer must match (``answer_shape.shaped``): the
+    # flow asks the model once more with what did not match, and a turn that
+    # still does not ends ``OFF_SCHEMA``; the result carries the object.
+    output_schema: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    """How a requested turn ended, and what it said: ``text`` is the final
+    answer when the request asked for it back (``REPLY_RETURN``) or the
+    gateway keeps a record of it anyway (the http journal), "" otherwise;
+    ``flags`` are the notes the turn's tools left (``TurnScope.flag``);
+    ``data`` is the answer as the object ``output_schema`` describes, None
+    when no schema was asked or the answer did not match."""
+
+    outcome: TurnOutcome
+    text: str = ""
+    flags: frozenset[str] = frozenset()
+    data: Any = None
 
 
 class TurnDispatcher(Protocol):
     """Runs an engine-started turn in the request's conversation, with the
-    agent's memory, and reports how it ended. Raises DispatchError if it never
-    started."""
+    agent's memory, and reports how it ended and what it said. Raises
+    DispatchError if it never started."""
 
-    async def run_turn(self, request: TurnRequest) -> TurnOutcome: ...
+    async def run_turn(self, request: TurnRequest) -> TurnResult: ...
 
 
 def requested_message(
@@ -97,4 +133,6 @@ def requested_message(
         event=request.event,
         turn=scope,
         gateway=gateway,
+        cwd=request.cwd,
+        output_schema=request.output_schema,
     )

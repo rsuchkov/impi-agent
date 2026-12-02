@@ -65,6 +65,18 @@ async def test_a_confined_agent_reads_its_profile_and_skills_and_writes_its_own_
     assert tmp_path / "agents" not in scope.readable  # not every profile: its own
 
 
+async def test_the_turns_own_directory_is_writable_to_a_confined_process(tmp_path: Path) -> None:
+    spec = _spec(tmp_path, confinement="agent")
+    scopes = _scopes(tmp_path, {"assistant": spec})
+    step = tmp_path / "steps" / "1"
+    step.mkdir(parents=True)
+
+    scope = await scopes.scope_for("assistant", "assistant--c1", cwd=str(step))
+    assert scope is not None and step in scope.writable
+    plain = await scopes.scope_for("assistant", "assistant--c1")
+    assert plain is not None and step not in plain.writable
+
+
 async def test_a_process_confined_to_its_conversation_writes_that_conversations_paths_alone(
     tmp_path: Path,
 ) -> None:

@@ -668,7 +668,26 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   like any other (`startedBy: "engine"`). The conversation's record is stamped
   (`last_engine_turn_at`), and `HttpHub(engine_turns=engine_turns_lookup(sessions))`
   answers `GET …/conversations?startedSince=` from it, so a program shows a
-  person what moved with one request. **Watching for the event** is the
+  person what moved with one request. **What the turn came to** is the
+  dispatcher's answer: `run_turn` returns a `TurnResult` — `outcome`, the
+  `TurnOutcome` the flow ended with; `text`, the final answer when the
+  request asked for it back or the gateway keeps a record of it anyway (the
+  http journal); `flags`, the notes the turn's tools left (`TurnScope.flag`,
+  a `connection_wanted:<provider>` among them); and `data`, below. Three
+  fields of the request shape a turn that is **a step of a program's own
+  process** rather than a message to a conversation: `reply=REPLY_RETURN`
+  keeps the answer for the caller and posts nothing into the conversation
+  (the agent's memory still moves; a card the turn raises finds nobody to
+  answer it, so such a turn is for reads and for tools that need no
+  approval); `cwd` is the directory the agent's process works in for this
+  turn — an empty directory of the program's own per step is the usual
+  shape — which a confined process may write to (`ProcessScopes.scope_for(…,
+  cwd=)`) and whose change restarts the process, as another profile does;
+  and `output_schema`, a JSON schema the answer must match: the flow reads
+  the final text as JSON (a code fence around it is forgiven), asks the
+  model once more with what did not match when it misses, and a turn that
+  still misses ends `TurnOutcome.OFF_SCHEMA` with its text as it is, while
+  one that matches hands the object back as `data`. **Watching for the event** is the
   scheduler's: `TaskService.watch(agent, runtime_session_id, name=, watch_key=,
   every_s=, until=, prompt=)` (from a tool) or `TaskAdmin.watch_in(...)` (from
   your own code) opens a `watch` task — `watch_key` is an opaque key of yours

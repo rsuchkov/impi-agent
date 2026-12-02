@@ -1158,7 +1158,8 @@ async def test_the_engine_can_start_a_turn_on_the_hub_and_the_client_follows_it(
             status, busy = await _post(s, 8521, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
             assert status == 409 and busy["turnId"] == turn_id
             gate.set()
-            assert await running is TurnOutcome.REPLIED
+            result = await running
+            assert result.outcome is TurnOutcome.REPLIED and result.text  # the journal's record, handed back
             events, status = await _drain(s, 8521, turn_id)
         assert events[0]["type"] == "turn.started" and events[0]["startedBy"] == "engine"
         assert [e["type"] for e in events] == ["turn.started", "message", "turn.finished"]

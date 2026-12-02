@@ -8,15 +8,22 @@ loop stays testable without any of them.
 import logging
 from collections.abc import Callable, Mapping
 
+from crucible.answer_shape import shaped
 from crucible.flows.coalescer import MessageCoalescer
+from crucible.gateways.delegation import DelegationChatClient
 from crucible.gateways.http import HttpHub
 from crucible.interactions import AgentSink
 from crucible.interactions.presence import AgentPresence
 from crucible.ports.agent import AgentProfile, AgentResult, AgentRuntime
-from crucible.ports.chat.flow import TurnOutcome
 from crucible.ports.chat.gateway import GATEWAY_HTTP
 from crucible.ports.chat.types import KIND_THREAD, ConversationRef
-from crucible.ports.engine_turn import DispatchError, TurnRequest, requested_message
+from crucible.ports.engine_turn import (
+    REPLY_RETURN,
+    DispatchError,
+    TurnRequest,
+    TurnResult,
+    requested_message,
+)
 from crucible.ports.turn import TurnScope
 from crucible.store.base import (
     GatewayAddress,
@@ -61,7 +68,7 @@ class SinkTurnDispatcher:
         # Where a conversation is live, when the agent has several gateways.
         self._sessions = sessions
 
-    async def run_turn(self, request: TurnRequest) -> TurnOutcome:
+    async def run_turn(self, request: TurnRequest) -> TurnResult:
         target = self._sinks.get(request.agent)
         served_by_http = self._http is not None and self._http.serves(request.agent)
         if target is None:
@@ -89,7 +96,14 @@ class SinkTurnDispatcher:
             # conversation elsewhere is handed it the way a person's message is.
             gateway=gateway,
         )
-        return await sink.submit_tracked(message, target.chat_for(gateway))
+        # An answer asked back is kept for the caller and posted nowhere: the
+        # same client a task's turn posts into, whose posts nobody reads.
+        kept = DelegationChatClient() if request.reply == REPLY_RETURN else None
+        outcome = await sink.submit_tracked(message, kept if kept is not None else target.chat_for(gateway))
+        text = kept.answer if kept is not None else ""
+        data = shaped(text, request.output_schema)[0] if kept is not None and request.output_schema is not None and text else None
+        flags = frozenset(message.turn.flags) if message.turn is not None else frozenset()
+        return TurnResult(outcome, text=text, flags=flags, data=data)
 
     async def _where(self, request: TurnRequest, target: AgentSink) -> tuple[str, GatewayAddress]:
         """Which gateway a turn the engine starts goes to, and the conversation's

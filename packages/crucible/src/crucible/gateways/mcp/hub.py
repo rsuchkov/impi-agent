@@ -48,13 +48,11 @@ from typing import Any
 from aiohttp import web
 
 from crucible.gateways.http.journal import (
-    EV_FILE,
-    EV_MESSAGE,
-    EV_NOTICE,
     EV_PROGRESS,
     EV_TOOL_AWAITING,
     EV_TOOL_STARTED,
     STATUS_AWAITING_INPUT,
+    answer_of,
 )
 from crucible.gateways.http.turns import HttpTurns, Turn, TurnInProgress
 from crucible.gateways.mcp.auth import (
@@ -912,28 +910,7 @@ class McpHub:
 
     @staticmethod
     def _answer(turn: Turn) -> str:
-        """What the turn said, out of its journal: its replies, else its
-        notices (how it ended, when it said nothing else); the files it sent,
-        by name."""
-        replies: list[str] = []
-        notices: list[str] = []
-        owed: list[str] = []  # said to the conversation while nothing ran: always told
-        files: list[str] = []
-        for event in turn.journal.since(0):
-            if event.type == EV_MESSAGE:
-                replies.append(str(event.payload.get("text", "")))
-            elif event.type == EV_NOTICE and event.payload.get("owed"):
-                owed.append(str(event.payload.get("text", "")))
-            elif event.type == EV_NOTICE:
-                notices.append(str(event.payload.get("text", "")))
-            elif event.type == EV_FILE:
-                if caption := event.payload.get("text"):
-                    replies.append(str(caption))
-                files.append(str(event.payload.get("name", "")))
-        parts = owed + (replies or notices)
-        if files:
-            parts.append("Files the agent produced (kept in its conversation): " + ", ".join(files))
-        return "\n\n".join(part for part in parts if part)[:ANSWER_MAX]
+        return answer_of(turn.journal)
 
     # -- answers ----------------------------------------------------------------------
 

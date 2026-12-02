@@ -84,8 +84,10 @@ class _ManagedSession:
     agent: str  # whose per-agent permit this session holds
     created_at: float
     # The profile its process was started with (spawn_fingerprint): a turn
-    # that arrives with another restarts the process.
+    # that arrives with another restarts the process — as does one that
+    # arrives with another working directory (``cwd``).
     fingerprint: str = ""
+    cwd: str = ""
     last_used: float = 0.0
 
 
@@ -339,13 +341,14 @@ class PiRuntime:
         lock = self._locks.setdefault(session_id, asyncio.Lock())
         async with lock:
             managed = self._sessions.get(session_id)
-            if managed is not None and managed.fingerprint != fingerprint:
+            if managed is not None and (managed.fingerprint != fingerprint or managed.cwd != (cwd or "")):
                 # The process was started with another profile — other tools,
-                # another system prompt, a reloaded agent. The runtime bakes
-                # those in at spawn, so the conversation gets a new process;
-                # its memory is on disk and the new one resumes it.
+                # another system prompt, a reloaded agent — or in another
+                # directory. The runtime bakes those in at spawn, so the
+                # conversation gets a new process; its memory is on disk and
+                # the new one resumes it.
                 logger.info(
-                    "session %s: its profile changed; restarting its process", session_id
+                    "session %s: its profile or directory changed; restarting its process", session_id
                 )
                 await self._drop_session(session_id)
                 managed = None
@@ -355,7 +358,7 @@ class PiRuntime:
                 )
                 managed = _ManagedSession(
                     session=session, agent=pi_profile.name, created_at=self._now(),
-                    fingerprint=fingerprint,
+                    fingerprint=fingerprint, cwd=cwd or "",
                 )
                 self._sessions[session_id] = managed
 
@@ -595,7 +598,7 @@ class PiRuntime:
         if profile.loop_guard:
             env[LOOP_GUARD_ENV] = json.dumps(profile.loop_guard, separators=(",", ":"))
             extensions.append(str(LOOP_GUARD_EXTENSION_PATH))
-        scope = await self._scopes.scope_for(profile.name, safe_id) if self._scopes else None
+        scope = await self._scopes.scope_for(profile.name, safe_id, cwd=cwd) if self._scopes else None
         request = SpawnRequest(
             agent=profile.name,
             profile_dir=profile.config_dir,

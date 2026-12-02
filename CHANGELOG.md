@@ -6,7 +6,27 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **A turn the engine starts answers back.** `TurnDispatcher.run_turn`
+  returns a `TurnResult` — `outcome`, `text` (the final answer, when the
+  request asked for it back or the gateway keeps a record of it anyway: the
+  http journal), `flags` (the notes the turn's tools left, `TurnScope.flag`)
+  and `data` — instead of a bare `TurnOutcome`, so a program that runs an
+  agent as a step of its own process reads what the agent said without
+  reading the conversation. `TurnRequest` takes three more fields for such a
+  step: `reply=REPLY_RETURN` keeps the answer for the caller and posts
+  nothing into the conversation; `cwd` is the directory the agent's process
+  works in for this turn, writable to a confined process and restarting the
+  process when it changes, as another profile does; `output_schema` is a
+  JSON schema the answer must match — the flow reads the final text as JSON
+  (a code fence forgiven), asks the model once more with what did not match,
+  and a turn that still misses ends `TurnOutcome.OFF_SCHEMA` (new) with its
+  text as it is, while one that matches hands the object back as `data`
+  (`crucible.answer_shape.shaped`; `jsonschema` is a dependency now).
+  `IncomingMessage` carries `cwd` and `output_schema` under the same names.
+  **Breaks:** a `TurnDispatcher` of your own returns `TurnResult`, and a
+  caller of `run_turn` reads `.outcome`; a `ProcessScopes` of your own takes
+  `cwd=` on `scope_for`; a table over every `TurnOutcome` needs
+  `OFF_SCHEMA`.
 
 ## v0.59.1 — 2026-11-28
 

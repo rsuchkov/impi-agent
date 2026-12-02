@@ -862,7 +862,7 @@ async def test_the_applications_scope_reaches_the_spawn_whole(monkeypatch) -> No
     monkeypatch.setattr("crucible.runtimes.pi.hosts.local.LocalHost.open", fake_open)
 
     class Scopes:
-        async def scope_for(self, agent, session_id):
+        async def scope_for(self, agent, session_id, *, cwd=None):
             captured["asked"] = (agent, session_id)
             return ProcessScope(writable=(Path("/x"),), env={"TMPDIR": "/x/t"})
 
@@ -897,7 +897,7 @@ async def test_a_process_that_never_started_hands_its_scope_back(monkeypatch) ->
     released: list[ProcessScope] = []
 
     class Scopes:
-        async def scope_for(self, agent, session_id):
+        async def scope_for(self, agent, session_id, *, cwd=None):
             return ProcessScope(env={"TMPDIR": "/x/t"})
 
         def release(self, agent, scope):
@@ -922,7 +922,7 @@ def test_no_unconfined_warning_without_landlock_or_with_scopes(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     class _Scopes:
-        async def scope_for(self, agent: str, session_id: str | None) -> None:
+        async def scope_for(self, agent: str, session_id: str | None, *, cwd: str | None = None) -> None:
             return None
 
         def release(self, agent: str, scope: object) -> None:
@@ -1003,6 +1003,19 @@ async def test_a_turn_with_another_profile_restarts_the_conversations_process() 
 
     assert first.closed and first.calls == [("prompt", "a")]
     assert second.calls == [("prompt", "b")]
+    assert len(rt._created) == 2  # type: ignore[attr-defined]
+
+
+async def test_a_turn_in_another_directory_restarts_the_conversations_process() -> None:
+    first, second = FakeSession(), FakeSession()
+    rt = _runtime_with([first, second])
+
+    await rt.run_stateful(_profile(), "assistant--T1", "a", cwd="/work/step-1")
+    await rt.run_stateful(_profile(), "assistant--T1", "b", cwd="/work/step-1")
+    await rt.run_stateful(_profile(), "assistant--T1", "c", cwd="/work/step-2")
+
+    assert first.closed and [p for _, p in first.calls] == ["a", "b"]
+    assert [p for _, p in second.calls] == ["c"]
     assert len(rt._created) == 2  # type: ignore[attr-defined]
 
 

@@ -113,7 +113,7 @@ class AgentProcessScopes:
             return "off"
         return self._default_level
 
-    async def scope_for(self, agent: str, session_id: str | None) -> ProcessScope | None:
+    async def scope_for(self, agent: str, session_id: str | None, *, cwd: str | None = None) -> ProcessScope | None:
         level = self.level_for(agent)
         if level == "off":
             return None
@@ -122,6 +122,10 @@ class AgentProcessScopes:
         tmp, home = private_dir(scratch / "tmp"), private_dir(scratch / "home")
         readable: list[Path] = []
         writable: list[Path] = [tmp, home]
+        if cwd:
+            # The turn's own directory — a step of a process: the one place it
+            # may write besides its scratch, as its caller set it aside.
+            writable.append(Path(cwd).expanduser().resolve())
         env = {"TMPDIR": str(tmp), "HOME": str(home)}
         ports: list[int] = list(self._network_ports)
         if spec is not None:

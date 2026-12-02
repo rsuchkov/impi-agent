@@ -25,6 +25,7 @@ from typing import Any
 from aiohttp import web
 from aiohttp.typedefs import Middleware
 
+from crucible.answer_shape import shaped
 from crucible.approvals import APPROVAL_KEY, ApprovalOutcome
 from crucible.attachments import AttachmentStore
 from crucible.gateways.dispatch import GatewayDispatcher
@@ -35,6 +36,7 @@ from crucible.gateways.http.journal import (
     EV_MESSAGE_JOINED,
     EV_MESSAGE_READ,
     STATUS_RUNNING,
+    answer_of,
 )
 from crucible.gateways.http.turns import (
     STARTED_BY_ENGINE,
@@ -70,6 +72,7 @@ from crucible.ports.engine_turn import (
     ConversationBusy,
     DispatchError,
     TurnRequest,
+    TurnResult,
     requested_message,
 )
 from crucible.ports.traces import decode_calls
@@ -211,12 +214,14 @@ class HttpHub:
 
     # -- TurnDispatcher: a turn the engine starts on this gateway ---------------
 
-    async def run_turn(self, request: TurnRequest) -> TurnOutcome:
+    async def run_turn(self, request: TurnRequest) -> TurnResult:
         """Open a turn in the request's conversation the way a caller's message
         would — a journal the client reads, `activeTurn` while it runs — and
-        answer with how it ended. ``conversation_id`` is the engine's key
-        (realm-namespaced, as ``conversation_key`` spells it); the turn belongs
-        to ``user_id`` in that realm, who is the one to read its journal."""
+        answer with how it ended and what it said (out of the journal, which
+        is this gateway's record of it either way). ``conversation_id`` is the
+        engine's key (realm-namespaced, as ``conversation_key`` spells it); the
+        turn belongs to ``user_id`` in that realm, who is the one to read its
+        journal."""
         entry = self._agents.get(request.agent)
         if entry is None:
             raise DispatchError(f"agent {request.agent!r} is not on this gateway")
@@ -250,7 +255,11 @@ class HttpHub:
         except Exception:
             self.turns.abandon(turn)
             raise
-        return await self._settle(turn, outcome)
+        ended = await self._settle(turn, outcome)
+        text = answer_of(turn.journal)
+        data = shaped(text, request.output_schema)[0] if request.output_schema is not None and text else None
+        flags = frozenset(message.turn.flags) if message.turn is not None else frozenset()
+        return TurnResult(ended, text=text, flags=flags, data=data)
 
     # -- for an application's own routes ----------------------------------------
 

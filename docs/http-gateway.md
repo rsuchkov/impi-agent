@@ -377,7 +377,10 @@ confirmation can take minutes.
   turn in the conversation exactly as a posted message would: `activeTurn`
   shows it while it runs, its journal reads the same, its first event says
   `startedBy: "engine"`, and it belongs to the user the request names — in
-  that realm — who is the one to read it. A message posted meanwhile is
+  that realm — who is the one to read it. The `TurnResult` `run_turn` answers
+  with carries the turn's answer out of that journal (`text`, as the MCP
+  gateway reads it for a tool call), whether or not the request asked for it
+  back. A message posted meanwhile is
   refused with `turn_in_progress` — or joins it, with `join_running_turns` —
   like any other; `startedSince` is how a
   client learns it happened without being told.

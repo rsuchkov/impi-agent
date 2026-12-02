@@ -36,10 +36,11 @@ class ProcessScopes(Protocol):
     when it has ended. The runtime sees both moments; whatever the application
     set aside for the process (scratch space) is its own to keep or clear."""
 
-    async def scope_for(self, agent: str, session_id: str | None) -> ProcessScope | None:
+    async def scope_for(self, agent: str, session_id: str | None, *, cwd: str | None = None) -> ProcessScope | None:
         """For one conversation, or for a memoryless run (``session_id``
-        None). None = this process runs unconfined (its agent's level is
-        ``off``)."""
+        None); ``cwd`` is the directory the process works in when the turn
+        names one (``TurnRequest.cwd``), writable to it. None = this process
+        runs unconfined (its agent's level is ``off``)."""
         ...
 
     def release(self, agent: str, scope: ProcessScope) -> None:

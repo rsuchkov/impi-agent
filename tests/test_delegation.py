@@ -85,7 +85,12 @@ from crucible.ports.delegation import (
     delegated_conversation_key,
     per_conversation_key,
 )
-from crucible.ports.engine_turn import ConversationBusy, DispatchError, TurnRequest
+from crucible.ports.engine_turn import (
+    ConversationBusy,
+    DispatchError,
+    TurnRequest,
+    TurnResult,
+)
 from crucible.ports.turn import (
     TurnPlace,
     TurnRefused,
@@ -149,14 +154,14 @@ class FakeTurnDispatcher:
         self.busy_times = busy_times
         self._error = error
 
-    async def run_turn(self, request: TurnRequest) -> TurnOutcome:
+    async def run_turn(self, request: TurnRequest) -> TurnResult:
         if self.busy_times:
             self.busy_times -= 1
             raise ConversationBusy("busy")
         if self._error is not None:
             raise self._error
         self.requests.append(request)
-        return TurnOutcome.REPLIED
+        return TurnResult(TurnOutcome.REPLIED)
 
 
 def _presence(sink) -> MappingPresence:

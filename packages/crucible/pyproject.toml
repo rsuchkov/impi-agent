@@ -20,6 +20,7 @@ dependencies = [
     # Round-trip YAML: assigning a skill edits a profile a human wrote and keeps
     # its comments and layout, which a pyyaml dump would erase.
     "ruamel.yaml>=0.18",
+    "jsonschema>=4.23",
 ]
 
 [project.optional-dependencies]

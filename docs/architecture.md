@@ -106,7 +106,8 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   it; `read` says whether it was), `Gateway` (a platform connection), `ChatAdmin` (channel administration),
   `InteractionService` (the tool-facing widget/form round-trip), `FileService`
   (the tool-facing "send this file"), `MessageSink` / `Flow` (inbound entry
-  point, returning a `TurnOutcome`), `AgentDirectory` (who our agents are), and
+  point, returning a `TurnOutcome`; `TurnDispatcher.run_turn`, the engine's own
+  entry point, returns a `TurnResult` — the outcome and the answer), `AgentDirectory` (who our agents are), and
   `types` (the neutral vocabulary: `ConversationRef`, `IncomingMessage`,
   `Attachment`, `Action`, `Form`, …).
 - **Tasks** (`ports/tasks`): `TaskService` — the tool-facing "schedule this for

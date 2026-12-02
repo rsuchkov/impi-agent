@@ -174,6 +174,7 @@ _STATUS_BY_OUTCOME = {
     TurnOutcome.ACTED: DELEGATION_ANSWERED,
     TurnOutcome.EMPTY: DELEGATION_ANSWERED,
     TurnOutcome.TRUNCATED: DELEGATION_ANSWERED,
+    TurnOutcome.OFF_SCHEMA: DELEGATION_ANSWERED,  # a task asks no shape; the text is the answer
     TurnOutcome.TIMEOUT: DELEGATION_TIMED_OUT,
     TurnOutcome.STOPPED: DELEGATION_CANCELLED,
 }

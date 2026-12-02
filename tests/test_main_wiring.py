@@ -343,14 +343,15 @@ async def test_the_scheduler_dispatches_through_the_agents_own_sink(tmp_path: Pa
     sinks = {"assistant": AgentSink(sink=MessageCoalescer(flow), gateways={"mattermost": chat}, default="mattermost")}
     dispatcher = SinkTurnDispatcher(sinks)
 
-    outcome = await dispatcher.run_turn(
+    result = await dispatcher.run_turn(
         TurnRequest(
             agent="assistant", channel_id="ch1", conversation_id="root1", kind="thread",
             text="the digest, please", message_id="sched-abc", username="roman",
         )
     )
 
-    assert outcome is TurnOutcome.REPLIED
+    assert result.outcome is TurnOutcome.REPLIED
+    assert result.text == ""  # posted into the conversation, not returned
     (message,) = flow.batches[0]
     assert message.synthetic and message.mentioned  # addressed, not typed
     assert message.ref.thread_root_id == "root1"  # a thread task answers in its thread
@@ -361,6 +362,38 @@ async def test_the_scheduler_dispatches_through_the_agents_own_sink(tmp_path: Pa
             TurnRequest(agent="nobody", channel_id="c", conversation_id="c", kind="dm",
                         text="hi", message_id="sched-x")
         )
+
+
+async def test_an_engine_turn_whose_answer_is_asked_back_posts_nothing_and_returns_it(tmp_path: Path) -> None:
+    from crucible.interactions import AgentSink
+    from crucible.ports.chat.flow import TurnOutcome
+    from crucible.ports.engine_turn import REPLY_RETURN, TurnRequest
+    from impi.scheduling import SinkTurnDispatcher
+    from tests.fakes.fake_chat import FakeChat
+
+    class Answering:
+        async def handle_batch(self, msgs, chat) -> TurnOutcome:
+            (msg,) = msgs
+            msg.turn.flag("checked")
+            await chat.post_reply(msg.ref, '```json\n{"ok": true, "n": 2}\n```')
+            return TurnOutcome.REPLIED
+
+    chat = FakeChat()
+    sinks = {"assistant": AgentSink(sink=MessageCoalescer(Answering()), gateways={"mattermost": chat}, default="mattermost")}
+    dispatcher = SinkTurnDispatcher(sinks)
+
+    result = await dispatcher.run_turn(
+        TurnRequest(
+            agent="assistant", channel_id="ch1", conversation_id="root1", kind="thread",
+            text="check it", message_id="step-1", username="pipeline", reply=REPLY_RETURN,
+            cwd=str(tmp_path / "step-1"), output_schema={"type": "object", "required": ["ok"]},
+        )
+    )
+
+    assert result.outcome is TurnOutcome.REPLIED
+    assert result.text == '```json\n{"ok": true, "n": 2}\n```' and result.data == {"ok": True, "n": 2}
+    assert result.flags == frozenset({"checked"})
+    assert chat.replies == []  # nothing reached the conversation
 
 
 def test_an_engine_agent_is_told_where_the_engine_is_even_with_tools_off(
@@ -902,7 +935,7 @@ def test_configured_providers_are_the_logins_and_the_definitions(tmp_path: Path)
 
 async def test_an_engine_turn_for_an_http_agent_goes_through_the_hub(tmp_path: Path) -> None:
     from crucible.ports.chat.flow import TurnOutcome
-    from crucible.ports.engine_turn import TurnRequest
+    from crucible.ports.engine_turn import TurnRequest, TurnResult
     from impi.scheduling import SinkTurnDispatcher
 
     class Hub:
@@ -912,16 +945,16 @@ async def test_an_engine_turn_for_an_http_agent_goes_through_the_hub(tmp_path: P
         def serves(self, agent: str) -> bool:
             return agent == "web"
 
-        async def run_turn(self, request) -> TurnOutcome:
+        async def run_turn(self, request) -> TurnResult:
             self.requests.append(request)
-            return TurnOutcome.ACTED
+            return TurnResult(TurnOutcome.ACTED, text="done")
 
     hub = Hub()
     dispatcher = SinkTurnDispatcher({}, http=hub)  # type: ignore[arg-type]
     request = TurnRequest(agent="web", channel_id="portal:c1", conversation_id="portal:c1",
                           kind="dm", text="hi", message_id="ev-1")
 
-    assert await dispatcher.run_turn(request) is TurnOutcome.ACTED
+    assert (await dispatcher.run_turn(request)).outcome is TurnOutcome.ACTED
     assert hub.requests == [request]
 
 

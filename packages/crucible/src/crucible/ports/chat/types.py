@@ -11,6 +11,7 @@ a top-level channel post starts a new thread (kind=thread); a whole-channel
 session is kind=channel.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -427,6 +428,12 @@ class IncomingMessage:
     # The click this message was made from, when it was (``synthetic``): the
     # control's id and the application's data on it. Not shown to the model.
     click: Click | None = None
+    # The directory the turn's process works in, "" for the agent's own: a
+    # step of a process runs in a directory of its own (``TurnRequest.cwd``).
+    cwd: str = ""
+    # A JSON schema the answer must match (``TurnRequest.output_schema``):
+    # the flow holds the model to it, once more when it misses.
+    output_schema: Mapping[str, Any] | None = None
     # A turn the engine started by itself — on a schedule, on an event — not
     # one a person's message opened: ``text`` is then the engine's words, not
     # the person's, whatever ``user_id`` says. Recorded on the conversation so

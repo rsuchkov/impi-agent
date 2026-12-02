@@ -30,6 +30,9 @@ class TurnOutcome(Enum):
     TRUNCATED = auto()
     TIMEOUT = auto()  # the turn ran past its limit, stalled, or the engine was full; a notice said which
     ERROR = auto()  # the runtime failed; the internal-error message was posted
+    # The answer was asked for as an object of a given shape
+    # (``TurnRequest.output_schema``) and, asked once more, still is not one.
+    OFF_SCHEMA = auto()
     DUPLICATE = auto()  # every message in the batch had already been processed
     # A person stopped the turn (a command, a button, a cancel frame): what it
     # had was posted, then a notice saying so. The conversation keeps its memory.

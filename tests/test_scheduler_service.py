@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from crucible.ports.chat.flow import TurnOutcome
-from crucible.ports.engine_turn import ConversationBusy, DispatchError
+from crucible.ports.engine_turn import ConversationBusy, DispatchError, TurnResult
 from crucible.ports.replica import ConversationOwner, Replica
 from crucible.scheduler.health import ALIVE, NEVER, STALE, liveness
 from crucible.scheduler.service import Scheduler
@@ -77,13 +77,13 @@ class FakeDispatcher:
         self.error = error
         self.gate: asyncio.Event | None = None
 
-    async def run_turn(self, request) -> TurnOutcome:
+    async def run_turn(self, request) -> TurnResult:
         self.requests.append(request)
         if self.gate is not None:
             await self.gate.wait()
         if self.error is not None:
             raise self.error
-        return self.outcome
+        return TurnResult(self.outcome)
 
 
 class FakePrompts:
