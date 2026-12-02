@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.60.0 — 2026-12-02
+
 - **A turn the engine starts answers back.** `TurnDispatcher.run_turn`
   returns a `TurnResult` — `outcome`, `text` (the final answer, when the
   request asked for it back or the gateway keeps a record of it anyway: the
