@@ -397,6 +397,39 @@ def test_tools_in_shared_narrows_what_a_room_may_use_in_the_same_forms(tmp_path:
             spec_of(block, name=f"bad{n}")
 
 
+def test_models_a_conversation_may_run_on_and_the_tools_by_credential(tmp_path: Path) -> None:
+    from crucible.ports.agent.spec import ModelOption
+
+    def spec_of(block: str, name: str = "assistant"):
+        root = tmp_path / name
+        _write_agent(root, name, f"name: {name}\nrole: r\nruntime:\n" + block)
+        return FsProfileStore(root, library=None).get(name)
+
+    spec = spec_of(
+        "  provider: openai\n  model: gpt-5\n  tools: [read, bash, send_file]\n"
+        "  models:\n    - openai/gpt-5-mini\n    - {model: openai/gpt-5, credential: connection:openai}\n"
+        "  tools_by_credential:\n    connection: {except: [bash]}\n", "a1",
+    )
+    assert spec.models == (ModelOption("openai/gpt-5-mini"), ModelOption("openai/gpt-5", "connection:openai"))
+    assert spec.tools_by_credential == (("connection", ("read", "send_file")),)
+    assert spec.tools_with("connection:openai") == ("read", "send_file")
+    assert spec.tools_with("platform") is None
+    assert spec.own_model == "openai/gpt-5"
+    assert spec.model_option("openai/gpt-5") == ModelOption("openai/gpt-5")  # the agent's own comes first
+    assert spec.model_option("openai/gpt-5-mini") == ModelOption("openai/gpt-5-mini")
+    assert spec.model_option("anthropic/claude") is None
+    for n, (body, problem) in enumerate([
+        ("  models: openai/gpt-5\n", "must be a list"),
+        ("  models: [gpt-5]\n", "not a provider/model"),
+        ("  models: [{model: openai/gpt-5, credential: token}]\n", "is not a credential"),
+        ("  models: [{model: openai/gpt-5, key: x}]\n", "is provider/model, or"),
+        ("  tools: [read]\n  tools_by_credential:\n    person: [read]\n", "a credential is platform or connection"),
+        ("  tools: [read]\n  tools_by_credential:\n    connection: [bash]\n", "runtime.tools does not"),
+    ]):
+        with pytest.raises(ProfileError, match=problem):
+            spec_of(body, name=f"bad{n}")
+
+
 def test_tools_by_gateway_narrows_the_agents_list_per_gateway_and_never_widens_it(tmp_path: Path) -> None:
     """A gateway named in the map gets its list, one not named gets the agent's
     whole; a name the agent's list lacks is a profile error, as is a gateway

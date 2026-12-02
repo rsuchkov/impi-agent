@@ -5,10 +5,13 @@ import dataclasses
 import json
 from pathlib import Path
 
+import pytest
+
 from crucible.config import ToolSettings
 from crucible.conversation_profiles import EntitledProfiles
 from crucible.ports.agent import AgentSpec
-from crucible.ports.entitlement import Entitlement
+from crucible.ports.agent.spec import ModelOption, connection_credential
+from crucible.ports.entitlement import Entitlement, ModelNotAllowed
 from crucible.runtimes.pi.profiles import (
     PiProfile,
     build_pi_profile,
@@ -44,10 +47,12 @@ def test_a_narrower_entitlement_narrows_the_allowlist_the_manifest_and_the_serve
     wiring, spec = _wiring(tmp_path)
     base = _agent_profile(wiring, spec)
 
-    scoped = EntitledProfiles(wiring, narrow_pi_profile).build(
+    built = EntitledProfiles(wiring, narrow_pi_profile).build(
         "assistant", base, Entitlement(tools=("read", "ask_user_buttons", "not_the_agents"), instructions=""),
         "assistant--dm1",
     )
+    assert (built.model, built.credential) == ("", "platform")  # the agent's own, as the deployment sets it
+    scoped = built.profile
 
     assert isinstance(scoped, PiProfile)
     # --tools: built-ins included, in the agent's order, the agent's list the ceiling.
@@ -69,7 +74,7 @@ def test_instructions_follow_the_agents_appended_prompt_as_trusted_text(tmp_path
 
     scoped = EntitledProfiles(wiring, narrow_pi_profile).build(
         "assistant", base, Entitlement(instructions="  The person is a project admin.\n"), "assistant--dm1"
-    )
+    ).profile
 
     assert isinstance(scoped, PiProfile)
     assert scoped.append_system_prompt == "Answer in Markdown.\n\nThe person is a project admin."
@@ -89,7 +94,7 @@ def test_the_default_entitlement_gives_the_agents_profile_back_and_clears_the_do
     profiles.build("assistant", base, Entitlement(tools=("read",)), "assistant--dm1")
     assert "assistant--dm1" in wiring.session_allowlists
 
-    back = profiles.build("assistant", base, Entitlement(), "assistant--dm1")
+    back = profiles.build("assistant", base, Entitlement(), "assistant--dm1").profile
 
     assert back == base  # the same profile, so the runtime keeps the process it has
     assert "assistant--dm1" not in wiring.session_allowlists
@@ -99,7 +104,7 @@ def test_no_tool_at_all_is_an_empty_set_not_the_agents(tmp_path: Path) -> None:
     wiring, spec = _wiring(tmp_path)
     base = _agent_profile(wiring, spec)
 
-    scoped = EntitledProfiles(wiring, narrow_pi_profile).build("assistant", base, Entitlement(tools=()), "assistant--dm1")
+    scoped = EntitledProfiles(wiring, narrow_pi_profile).build("assistant", base, Entitlement(tools=()), "assistant--dm1").profile
 
     assert isinstance(scoped, PiProfile)
     assert scoped.tools == ()
@@ -111,7 +116,7 @@ def test_with_tools_off_an_entitlement_still_narrows_the_runtimes_own_tools(tmp_
     wiring, spec = _wiring(tmp_path, enabled=False)
     base = with_tool_env(build_pi_profile(spec), wiring.profile_env(spec))
 
-    scoped = EntitledProfiles(wiring, narrow_pi_profile).build("assistant", base, Entitlement(tools=("bash",)), "assistant--dm1")
+    scoped = EntitledProfiles(wiring, narrow_pi_profile).build("assistant", base, Entitlement(tools=("bash",)), "assistant--dm1").profile
 
     assert isinstance(scoped, PiProfile)
     assert scoped.tools == ("bash",)
@@ -128,8 +133,8 @@ def test_a_scoped_profile_is_the_same_object_turn_after_turn(tmp_path: Path) -> 
     profiles = EntitledProfiles(wiring, narrow_pi_profile)
     entitlement = Entitlement(tools=("read", "open_form"), instructions="Be brief.")
 
-    first = profiles.build("assistant", base, entitlement, "assistant--dm1")
-    second = profiles.build("assistant", base, entitlement, "assistant--dm1")
+    first = profiles.build("assistant", base, entitlement, "assistant--dm1").profile
+    second = profiles.build("assistant", base, entitlement, "assistant--dm1").profile
 
     assert first == second
 
@@ -192,7 +197,7 @@ async def test_the_gateway_source_entitles_a_conversation_to_what_its_gateway_ma
     # And the profile a Slack conversation runs with is the narrowed one.
     scoped = EntitledProfiles(wiring, narrow_pi_profile).build(
         "assistant", _agent_profile(wiring, spec), await source.entitlement("assistant", msg("slack")), "assistant--slack1",
-    )
+    ).profile
     assert isinstance(scoped, PiProfile) and scoped.tools == ("read", "ask_user_buttons")
     assert wiring.session_allowlists["assistant--slack1"] == frozenset({"ask_user_buttons"})
 
@@ -242,7 +247,7 @@ def test_a_deferred_tool_stays_allowed_is_named_to_the_bridge_and_the_search_too
         "assistant", base,
         Entitlement(tools=("read", "ask_user_buttons", "open_form"), instructions="Be brief.", deferred=("open_form", "not_the_agents")),
         "assistant--dm1",
-    )
+    ).profile
     assert isinstance(scoped, PiProfile)
     assert scoped.tools == ("read", "ask_user_buttons", "open_form", TOOL_SEARCH)
     assert scoped.env[DEFERRED_ENV] == "open_form"  # the conversation's tools alone, in the agent's order
@@ -252,19 +257,19 @@ def test_a_deferred_tool_stays_allowed_is_named_to_the_bridge_and_the_search_too
     # Deferring two names the conversation has: both named, once each, search added once.
     two = profiles.build(
         "assistant", base, Entitlement(deferred=("open_form", "ask_user_buttons", "read")), "assistant--dm1",
-    )
+    ).profile
     assert isinstance(two, PiProfile)
     assert two.env[DEFERRED_ENV] == "ask_user_buttons,open_form" and two.tools.count(TOOL_SEARCH) == 1  # read is a built-in: declared as it is
     # A built-in alone: nothing to hold back, so nothing is said or added.
-    builtin_only = profiles.build("assistant", base, Entitlement(deferred=("read",)), "assistant--dm1")
+    builtin_only = profiles.build("assistant", base, Entitlement(deferred=("read",)), "assistant--dm1").profile
     assert isinstance(builtin_only, PiProfile)
     assert DEFERRED_ENV not in builtin_only.env and TOOL_SEARCH not in builtin_only.tools and "not declared" not in builtin_only.append_system_prompt
     # An agent that names the search tool itself does not get it twice.
     names_it = dataclasses.replace(base, tools=(*base.tools, TOOL_SEARCH))
-    again = profiles.build("assistant", names_it, Entitlement(deferred=("open_form",)), "assistant--dm1")
+    again = profiles.build("assistant", names_it, Entitlement(deferred=("open_form",)), "assistant--dm1").profile
     assert isinstance(again, PiProfile) and again.tools.count(TOOL_SEARCH) == 1
     # Nothing deferred: no env, no search tool, no note — the profile as it always was.
-    plain = profiles.build("assistant", base, Entitlement(deferred=()), "assistant--dm1")
+    plain = profiles.build("assistant", base, Entitlement(deferred=()), "assistant--dm1").profile
     assert isinstance(plain, PiProfile)
     assert DEFERRED_ENV not in plain.env and TOOL_SEARCH not in plain.tools and "not declared" not in plain.append_system_prompt
     # The two differ in what the process is started with, so a change restarts it.
@@ -372,3 +377,74 @@ async def test_an_mcp_client_that_may_only_read_gets_the_agent_without_the_tools
     assert (await source.entitlement("assistant", msg("mcp", "read"))).tools == ("bash",)
     assert inner.ceilings[-1] == ("bash", "delegate")
     assert (await source.entitlement("assistant", msg("mcp", "act"))).tools == ("bash", "delegate")
+
+
+def _with_models(spec: AgentSpec) -> AgentSpec:
+    return dataclasses.replace(
+        spec, provider="openai", model="gpt-5", fallback_models=("other/backup",),
+        models=(ModelOption("openai/gpt-5-mini"), ModelOption("openai/gpt-5", connection_credential("openai"))),
+        tools_by_credential=(("connection", ("read", "ask_user_buttons")),),
+    )
+
+
+def test_a_conversation_runs_on_the_model_it_is_entitled_to_when_the_profile_allows_it(tmp_path: Path) -> None:
+    wiring, spec = _wiring(tmp_path)
+    spec = _with_models(spec)
+    base = _agent_profile(wiring, spec)
+    profiles = EntitledProfiles(wiring, narrow_pi_profile, spec_of=lambda name: spec)
+
+    # The agent's own model, named: the platform's credential, the profile's fallbacks, every tool.
+    own = profiles.build("assistant", base, Entitlement(model="openai/gpt-5"), "assistant--dm1")
+    assert (own.model, own.credential) == ("openai/gpt-5", "platform")
+    assert isinstance(own.profile, PiProfile)
+    assert (own.profile.provider, own.profile.model, own.profile.fallback_models) == ("openai", "gpt-5", ("other/backup",))
+    assert own.profile.tools == spec.tools
+
+    # A listed model: the process is started with it.
+    other = profiles.build("assistant", base, Entitlement(model="openai/gpt-5-mini"), "assistant--dm1")
+    assert isinstance(other.profile, PiProfile)
+    assert (other.profile.provider, other.profile.model) == ("openai", "gpt-5-mini")
+
+
+def test_a_model_on_the_persons_account_takes_that_credentials_tools_and_no_fallback(tmp_path: Path) -> None:
+    wiring, spec = _wiring(tmp_path)
+    spec = _with_models(spec)
+    base = _agent_profile(wiring, spec)
+    profiles = EntitledProfiles(wiring, narrow_pi_profile, spec_of=lambda name: spec)
+
+    # The agent's own model comes first: a ref that is the agent's own runs on
+    # the platform's credential whatever else lists the same ref.
+    assert profiles.build("assistant", base, Entitlement(model="openai/gpt-5"), "assistant--dm1").credential == "platform"
+
+    spec = dataclasses.replace(spec, provider=None, model=None)  # the agent's own left to the deployment
+    profiles = EntitledProfiles(wiring, narrow_pi_profile, spec_of=lambda name: spec)
+    built = profiles.build(
+        "assistant", base, Entitlement(tools=("read", "bash", "ask_user_buttons"), model="openai/gpt-5"), "assistant--dm1",
+    )
+    assert (built.model, built.credential) == ("openai/gpt-5", "connection:openai")
+    assert isinstance(built.profile, PiProfile)
+    assert (built.profile.provider, built.profile.model) == ("openai", "gpt-5")  # the process runs on it
+    # The tools: what the entitlement allows AND what the profile allows a conversation on a person's account.
+    assert built.profile.tools == ("read", "ask_user_buttons")
+    assert wiring.session_allowlists["assistant--dm1"] == frozenset({"ask_user_buttons"})
+    # No fallback by itself: the profile's fallbacks would run on the platform's key.
+    assert built.profile.fallback_models == ()
+    # ...unless the entitlement names some.
+    named = profiles.build(
+        "assistant", base, Entitlement(model="openai/gpt-5", fallback_models=("other/backup",)), "assistant--dm1",
+    )
+    assert isinstance(named.profile, PiProfile) and named.profile.fallback_models == ("other/backup",)
+
+
+def test_a_model_the_profile_does_not_list_is_refused(tmp_path: Path) -> None:
+    wiring, spec = _wiring(tmp_path)
+    spec = _with_models(spec)
+    base = _agent_profile(wiring, spec)
+
+    with pytest.raises(ModelNotAllowed, match="may not run model 'anthropic/claude'"):
+        EntitledProfiles(wiring, narrow_pi_profile, spec_of=lambda name: spec).build(
+            "assistant", base, Entitlement(model="anthropic/claude"), "assistant--dm1",
+        )
+    # Without the profile to check against, any model named is refused.
+    with pytest.raises(ModelNotAllowed):
+        EntitledProfiles(wiring, narrow_pi_profile).build("assistant", base, Entitlement(model="openai/gpt-5"), "assistant--dm1")

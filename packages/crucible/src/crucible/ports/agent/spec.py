@@ -86,6 +86,49 @@ class TrustedAgent:
     outlives_turn: bool = False
 
 
+# What a model is called with: the deployment's own key for the provider
+# (``platform``), or a person's connected account at the provider
+# (``connection:<provider>``, ``crucible.ports.connections``) — the engine's
+# model proxy then signs the call with the account the conversation's person
+# connected, and the key never reaches the agent's process.
+CREDENTIAL_PLATFORM = "platform"
+CREDENTIAL_CONNECTION = "connection"
+
+
+def connection_credential(provider: str) -> str:
+    return f"{CREDENTIAL_CONNECTION}:{provider}"
+
+
+def credential_kind(credential: str) -> str:
+    """``platform`` or ``connection`` — the word ``tools_by_credential`` is keyed by."""
+    return credential.partition(":")[0]
+
+
+def credential_provider(credential: str) -> str:
+    """The provider of a ``connection:<provider>`` credential, "" for the platform's."""
+    return credential.partition(":")[2]
+
+
+def check_credential(value: str) -> str:
+    """``value`` as a credential word: ``platform`` or ``connection:<provider>``."""
+    credential = value.strip()
+    if credential == CREDENTIAL_PLATFORM:
+        return credential
+    if credential_kind(credential) == CREDENTIAL_CONNECTION and credential_provider(credential).strip():
+        return credential
+    raise ValueError(f"{value!r} is not a credential: {CREDENTIAL_PLATFORM} or {CREDENTIAL_CONNECTION}:<provider>")
+
+
+@dataclass(frozen=True)
+class ModelOption:
+    """A model a conversation of this agent may be entitled to run on
+    (``runtime.models``, ``Entitlement.model``): its ``provider/model`` and
+    what it is called with (``CREDENTIAL_*``)."""
+
+    ref: str
+    credential: str = CREDENTIAL_PLATFORM
+
+
 @dataclass(frozen=True)
 class AgentSpec:
     name: str
@@ -107,6 +150,16 @@ class AgentSpec:
     # The tools a channel's conversation — the channel, a thread in it — may
     # use, on any gateway (``runtime.tools_in_channels``); None = no narrowing.
     tools_in_channels: tuple[str, ...] | None = None
+    # Models a conversation may be entitled to beside the agent's own
+    # (``runtime.models``): the application names one of them in its
+    # ``Entitlement.model``, and any other is refused. Empty: the agent's own
+    # model, for every conversation.
+    models: tuple[ModelOption, ...] = ()
+    # What of ``tools`` a conversation may use by what its model is called with
+    # (``runtime.tools_by_credential``), keyed ``platform`` or ``connection``:
+    # a conversation on a person's own account may be kept from the tools
+    # that act for the deployment. Empty: every credential gets every tool.
+    tools_by_credential: tuple[tuple[str, tuple[str, ...]], ...] = ()
     # Skill references this agent gets: absolute paths (resolved by the store) or
     # bare names the runtime resolves to its own skill layout. No ambient
     # discovery — an agent gets exactly these.
@@ -184,3 +237,27 @@ class AgentSpec:
             if kind == gateway:
                 return names
         return None
+
+    def tools_with(self, credential: str) -> tuple[str, ...] | None:
+        """The tools a conversation whose model is called with ``credential``
+        may use (``tools_by_credential``, by the credential's kind), or None
+        for the agent's whole ``tools``."""
+        kind = credential_kind(credential)
+        for key, names in self.tools_by_credential:
+            if key == kind:
+                return names
+        return None
+
+    @property
+    def own_model(self) -> str:
+        """The agent's own model as ``provider/model``, "" when the profile
+        leaves either to the deployment's default."""
+        return f"{self.provider}/{self.model}" if self.provider and self.model else ""
+
+    def model_option(self, ref: str) -> ModelOption | None:
+        """The option a conversation entitled to ``ref`` runs on: the agent's
+        own model, with the platform's credential, or one of ``models``; None
+        when the agent may not run it."""
+        if ref and ref == self.own_model:
+            return ModelOption(ref)
+        return next((option for option in self.models if option.ref == ref), None)

@@ -25,12 +25,16 @@ from crucible.ports.agent.inherited_env import check_inherited_env
 from crucible.ports.agent.model_ref import check_model_ref, check_provider_has_model
 from crucible.ports.agent.spec import (
     BUDGET_KEYS,
+    CREDENTIAL_CONNECTION,
+    CREDENTIAL_PLATFORM,
     DELEGATION_SESSION_PER_TASK,
     DELEGATION_SESSIONS,
     TRUST_CONTEXT_TASK,
     TRUST_CONTEXTS,
     Budget,
+    ModelOption,
     TrustedAgent,
+    check_credential,
 )
 from crucible.ports.chat.gateway import (
     GATEWAY_DELEGATION,
@@ -220,6 +224,8 @@ class FsProfileStore:
                     "(but `mcp__<server>__*`), no +/- edits of the runtime's defaults"
                 )
         tools_by_gateway = _tools_by_gateway(manifest, runtime.get("tools_by_gateway"), tuple(tools))
+        tools_by_credential = _tools_by_credential(manifest, runtime.get("tools_by_credential"), tuple(tools))
+        models = _models(manifest, runtime.get("models"))
         tools_in_channels = (
             _narrowing_list(manifest, "runtime.tools_in_channels", runtime.get("tools_in_channels"), tuple(tools))
             if runtime.get("tools_in_channels") is not None else None
@@ -310,7 +316,9 @@ class FsProfileStore:
             thinking=thinking,
             tools=tuple(tools),
             tools_by_gateway=tools_by_gateway,
+            tools_by_credential=tools_by_credential,
             tools_in_channels=tools_in_channels,
+            models=models,
             skills=skill_paths,
             inherit=inherit,
             confinement=confinement,
@@ -499,6 +507,56 @@ def _confinement_paths(runtime: dict, key: str, manifest: Path) -> tuple[Path, .
     if not isinstance(raw, list) or not all(isinstance(p, str) and p.strip() for p in raw):
         raise ProfileError(f"{manifest}: runtime.{key} must be a list of paths")
     return tuple((manifest.parent / p).resolve() if not Path(p).is_absolute() else Path(p) for p in raw)
+
+
+def _tools_by_credential(
+    manifest: Path, raw: object, tools: tuple[str, ...],
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """``runtime.tools_by_credential``: what of ``runtime.tools`` a conversation
+    may use by what its model is called with — ``platform`` or ``connection``
+    — in the forms ``tools_by_gateway`` takes."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise ProfileError(f"{manifest}: runtime.tools_by_credential must be a mapping of credential to a list of tools")
+    out: list[tuple[str, tuple[str, ...]]] = []
+    for kind, names in raw.items():
+        if kind not in (CREDENTIAL_PLATFORM, CREDENTIAL_CONNECTION):
+            raise ProfileError(
+                f"{manifest}: runtime.tools_by_credential names {kind!r}; a credential is "
+                f"{CREDENTIAL_PLATFORM} or {CREDENTIAL_CONNECTION}"
+            )
+        out.append((kind, _narrowing_list(manifest, f"runtime.tools_by_credential.{kind}", names, tools)))
+    return tuple(out)
+
+
+def _models(manifest: Path, raw: object) -> tuple[ModelOption, ...]:
+    """``runtime.models``: the models a conversation may be entitled to beside
+    the agent's own — each a ``provider/model`` (called with the platform's
+    key) or ``{model: provider/model, credential: connection:<provider>}``."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ProfileError(f"{manifest}: runtime.models must be a list of provider/model, or of {{model, credential}}")
+    out: list[ModelOption] = []
+    for entry in raw:
+        credential = CREDENTIAL_PLATFORM
+        if isinstance(entry, dict):
+            if set(entry) - {"model", "credential"} or "model" not in entry:
+                raise ProfileError(f"{manifest}: an entry of runtime.models is provider/model, or {{model, credential}}")
+            try:
+                credential = check_credential(str(entry.get("credential") or CREDENTIAL_PLATFORM))
+            except ValueError as exc:
+                raise ProfileError(f"{manifest}: runtime.models: {exc}") from exc
+            entry = entry["model"]
+        if not isinstance(entry, str):
+            raise ProfileError(f"{manifest}: an entry of runtime.models is provider/model, or {{model, credential}}")
+        try:
+            ref = check_model_ref(entry)
+        except ValueError as exc:
+            raise ProfileError(f"{manifest}: runtime.models: {exc}") from exc
+        out.append(ModelOption(ref, credential))
+    return tuple(out)
 
 
 def _tools_by_gateway(

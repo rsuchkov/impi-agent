@@ -455,7 +455,10 @@ def _build_unit(
         # reset) gets its thread replayed again instead of starting mid-air.
         control=control,
         entitlements=GatewayEntitlements(lambda name: spec if name == spec.name else None) if by_gateway else None,
-        conversation_profiles=EntitledProfiles(tools, narrow_pi_profile) if by_gateway else None,
+        conversation_profiles=(
+            EntitledProfiles(tools, narrow_pi_profile, spec_of=lambda name: spec if name == spec.name else None)
+            if by_gateway else None
+        ),
         # What every turn cost goes to the ledger; an agent with a daily budget
         # is held to it before a turn (its per-turn budget is the runtime's).
         # The budget is read from the unit's profile as it is now — a reload

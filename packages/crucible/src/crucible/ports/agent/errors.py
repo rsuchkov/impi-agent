@@ -131,6 +131,9 @@ NOTICE_TIMEOUT = "timeout"
 NOTICE_STALLED = "stalled"
 NOTICE_OVER_BUDGET = "over_budget"
 NOTICE_MODEL_UNAVAILABLE = "model_unavailable"
+# The application entitled the conversation to a model the agent's profile
+# does not allow (``ports.entitlement.ModelNotAllowed``): nothing ran.
+NOTICE_MODEL_NOT_ALLOWED = "model_not_allowed"
 NOTICE_AGENT_ERROR = "agent_error"
 # Not a failure: a person stopped the turn. Listed with the codes a client acts
 # on because that is what it is for the client — the turn ended early, by request.
@@ -144,8 +147,8 @@ NOTICE_TRUNCATED = "truncated"
 # conversation: a turn that was not admitted, a tool's note about the turn.
 TURN_END_NOTICES = frozenset({
     NOTICE_RUNTIME_UNAVAILABLE, NOTICE_BUSY, NOTICE_QUOTA, NOTICE_CREDENTIALS, NOTICE_CONTEXT, NOTICE_TIMEOUT,
-    NOTICE_STALLED, NOTICE_OVER_BUDGET, NOTICE_MODEL_UNAVAILABLE, NOTICE_AGENT_ERROR, NOTICE_STOPPED,
-    NOTICE_EMPTY_ANSWER, NOTICE_TRUNCATED,
+    NOTICE_STALLED, NOTICE_OVER_BUDGET, NOTICE_MODEL_UNAVAILABLE, NOTICE_MODEL_NOT_ALLOWED, NOTICE_AGENT_ERROR,
+    NOTICE_STOPPED, NOTICE_EMPTY_ANSWER, NOTICE_TRUNCATED,
 })
 
 

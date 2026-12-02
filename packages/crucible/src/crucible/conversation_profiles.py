@@ -31,7 +31,12 @@ from collections.abc import Callable, Collection
 from dataclasses import replace
 
 from crucible.ports.agent.runtime import AgentProfile
-from crucible.ports.agent.spec import AgentSpec
+from crucible.ports.agent.spec import (
+    CREDENTIAL_PLATFORM,
+    AgentSpec,
+    ModelOption,
+    credential_kind,
+)
 from crucible.ports.chat.gateway import (
     MCP_SCOPE_ACT,
     MCP_SCOPES_ATTRIBUTE,
@@ -39,8 +44,10 @@ from crucible.ports.chat.gateway import (
 )
 from crucible.ports.chat.types import IncomingMessage
 from crucible.ports.entitlement import (
+    ConversationProfile,
     Entitlement,
     EntitlementSource,
+    ModelNotAllowed,
     ProfileNarrowing,
     shared_entitlement,
 )
@@ -52,13 +59,25 @@ class EntitledProfiles:
     """``ConversationProfiles`` over the application's ``ToolWiring`` and its
     runtime driver's ``ProfileNarrowing``."""
 
-    def __init__(self, tools: ToolWiring, narrow: ProfileNarrowing) -> None:
+    def __init__(
+        self, tools: ToolWiring, narrow: ProfileNarrowing, *,
+        spec_of: Callable[[str], AgentSpec | None] | None = None,
+    ) -> None:
         self._tools = tools
         self._narrow = narrow
+        # The agent's profile, for what a conversation may run on: the models
+        # it lists and the tools it keeps from a conversation on a person's
+        # own account. Without it an entitlement naming a model is refused.
+        self._spec_of = spec_of
 
     def build(
         self, agent: str, profile: AgentProfile, entitlement: Entitlement, runtime_session_id: str
-    ) -> AgentProfile:
+    ) -> ConversationProfile:
+        spec = self._spec_of(agent) if self._spec_of is not None else None
+        option = self._model_option(agent, spec, entitlement)
+        if spec is not None and (by_credential := spec.tools_with(option.credential)) is not None:
+            # The tools both allow; the rest of the answer — the model among it — stays.
+            entitlement = replace(entitlement, tools=shared_entitlement([entitlement, Entitlement(tools=by_credential)]).tools)
         env = self._tools.session_env(agent, runtime_session_id, entitlement.tools)
         # Only a tool the manifest advertises can be held back — the runtime's
         # built-ins are not in it and are declared as they are; the driver is
@@ -68,9 +87,25 @@ class EntitledProfiles:
             tuple(n for n in entitlement.deferred if registry is not None and registry.get(n) is not None)
             if entitlement.deferred else None
         )
-        return self._narrow(
+        fallback: Collection[str] | None = entitlement.fallback_models
+        if fallback is None and entitlement.model is not None and credential_kind(option.credential) != CREDENTIAL_PLATFORM:
+            # A model on a person's account falls back to nothing by itself:
+            # the profile's fallbacks run on the platform's key.
+            fallback = ()
+        narrowed = self._narrow(
             profile, tools=entitlement.tools, instructions=entitlement.instructions, env=env, deferred=deferred,
+            model=entitlement.model, fallback_models=fallback,
         )
+        return ConversationProfile(narrowed, model=option.ref, credential=option.credential)
+
+    @staticmethod
+    def _model_option(agent: str, spec: AgentSpec | None, entitlement: Entitlement) -> ModelOption:
+        if entitlement.model is None:
+            return ModelOption(spec.own_model if spec is not None else "")
+        option = spec.model_option(entitlement.model) if spec is not None else None
+        if option is None:
+            raise ModelNotAllowed(agent, entitlement.model)
+        return option
 
 
 class GatewayEntitlements:

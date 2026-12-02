@@ -33,6 +33,9 @@ runtime:
   fallback_models: [other-provider/other-model]  # optional; tried in order when the model is down
   fallback_on: ['There are no healthy deployments']  # optional; failure texts (regular expressions)
                           # that move the turn on too, beside what the runtime retries; this is the default
+  models:                 # optional; models a conversation may be entitled to beside the agent's own
+    - openai/gpt-5-mini   #   (see "Models a conversation may run on"): provider/model, called with the
+    - {model: openai/gpt-5, credential: connection:openai}  # platform's key, or with the person's own account
   timeout: 180            # seconds per turn (active time: waiting on a person does not count)
   idle_timeout: 120       # optional; seconds without a sign of life from the model — no text,
                           # no reasoning, no tool activity — before the turn is called stalled and
@@ -58,6 +61,8 @@ runtime:
     http: {except: [bash]} #   one not named gets them all
   tools_in_channels: [read] # optional; a channel or a thread, on any gateway, gets
                           #   only these (same forms) — a direct message, all of `tools`
+  tools_by_credential:    # optional; a conversation whose model is called with a person's own
+    connection: [read]    #   account (`connection`) or the platform's key (`platform`) gets only these
   skills: [<name>, ...]   # optional; bare names -> .pi/skills/<name>, or paths
   env: [MYSERVICE_*]      # optional; engine environment variables its process inherits
   confinement: agent      # optional; conversation | agent | off (default: RUNTIME_CONFINEMENT)
@@ -105,6 +110,35 @@ the agent's own `.pi/settings.json` beside `agent.yaml` (that file is the
 runtime's, read for the agent's process alone), or in the runtime's global
 settings. `impi doctor` and the engine's start-up log warn when the order is
 the other way round.
+
+### Models a conversation may run on
+
+An agent runs on its own model for everyone — unless the application says a
+conversation runs on another: its `Entitlement(model=…)`, asked every turn as
+the tools are ([building-an-app.md](building-an-app.md) "What a conversation
+may do"). The profile is the ceiling: `runtime.models` lists what a
+conversation may be entitled to beside the agent's own, each a
+`provider/model` or `{model: provider/model, credential: …}`, and a model
+named in neither ends the turn before it starts with the notice
+`model_not_allowed` — the application's answer and the profile disagree, and
+that is the deployment's to settle. `credential` says what the model is called
+with: `platform`, the deployment's own key for the provider (the default, and
+always the agent's own model's), or `connection:<provider>`, the person's own
+account at the provider ([connections.md](connections.md)) — the engine's
+model proxy signs the call with the account the conversation's person
+connected, and the key never reaches the agent's process. A conversation on a
+person's account falls back to nothing by itself (`fallback_models` would run
+on the platform's key); the entitlement may name fallbacks of its own. The
+process is started with the model as with its tools, so a change restarts it
+and the conversation's memory goes on. Each model call's record
+(`ModelCalled.credential`, [telemetry.md](telemetry.md)) says what it was
+called with — whose spend it is.
+
+`runtime.tools_by_credential` keeps a conversation on a person's own account
+to fewer of `tools`: `{connection: [read], platform: {except: []}}`, in the
+forms `tools_by_gateway` takes, keyed by the credential's kind. The turn gets
+the tools on every list that applies — the gateway's, the channel's, the
+credential's, the entitlement's own.
 
 ### Loop guard
 

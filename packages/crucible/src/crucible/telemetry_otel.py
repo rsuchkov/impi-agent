@@ -152,7 +152,10 @@ class OtelTelemetry:
             return None
         attributes: dict[str, object] = {
             SPAN_KIND_ATTRIBUTE: SPAN_KIND_LLM, SESSION_ID: event.conversation_id, USER_ID: event.user_id,
-            **_own_attributes(agent=event.agent, gateway=event.gateway, index=event.index, stop_reason=event.stop_reason),
+            **_own_attributes(
+                agent=event.agent, gateway=event.gateway, index=event.index, stop_reason=event.stop_reason,
+                credential=event.credential,
+            ),
         }
         if event.model:
             attributes[LLM_MODEL_NAME] = event.model

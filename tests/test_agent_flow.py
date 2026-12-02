@@ -1561,8 +1561,65 @@ class FakeConversationProfiles:
         self.built: list[tuple[str, object, Entitlement, str]] = []
 
     def build(self, agent: str, profile, entitlement: Entitlement, runtime_session_id: str):
+        from crucible.ports.entitlement import ConversationProfile, ModelNotAllowed
+
         self.built.append((agent, profile, entitlement, runtime_session_id))
-        return ("scoped", profile, entitlement.tools, runtime_session_id)
+        if entitlement.model == "nobody/has-this":
+            raise ModelNotAllowed(agent, entitlement.model)
+        return ConversationProfile(
+            ("scoped", profile, entitlement.tools, runtime_session_id),  # type: ignore[arg-type]
+            model=entitlement.model or "", credential="connection:openai" if entitlement.model else "platform",
+        )
+
+
+async def test_a_model_the_profile_does_not_allow_ends_the_turn_with_a_notice(tmp_path: Path) -> None:
+    from crucible.ports.agent import NOTICE_MODEL_NOT_ALLOWED
+
+    runtime = FakeRuntime()
+    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant",
+                     entitlements=FakeEntitlements(Entitlement(model="nobody/has-this")),
+                     conversation_profiles=FakeConversationProfiles())
+    chat = FakeChat()
+
+    assert await flow.handle(_dm("hi"), chat) is TurnOutcome.ERROR
+
+    assert runtime.calls == []  # nothing ran
+    assert chat.notice_codes == [NOTICE_MODEL_NOT_ALLOWED] and "may not run" in chat.notices[0][1]
+    await store.close()
+
+
+async def test_each_model_call_says_what_the_model_was_called_with(tmp_path: Path) -> None:
+    """A turn on a person's own account records its calls as that account's;
+    a fallback model that answered instead was called with the platform's key."""
+    from crucible.ports.agent.events import ModelCallEnded
+    from crucible.ports.telemetry import ModelCalled
+
+    class _Telemetry:
+        def __init__(self) -> None:
+            self.events: list[object] = []
+
+        def record(self, event) -> None:
+            self.events.append(event)
+
+    class _Answering(FakeRuntime):
+        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+            assert on_event is not None
+            on_event(ModelCallEnded(index=0, model="openai/gpt-5.5", stop_reason="toolUse", duration_s=0.1))
+            on_event(ModelCallEnded(index=1, model="other/backup", stop_reason="stop", duration_s=0.1))
+            return await super().run_stateful(profile, session_id, message, on_event=on_event, cwd=cwd, images=images)
+
+    telemetry = _Telemetry()
+    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    flow = AgentFlow(_Answering(), PROFILE, store, agent_name="assistant", telemetry=telemetry,
+                     entitlements=FakeEntitlements(Entitlement(model="openai/gpt-5.5")),
+                     conversation_profiles=FakeConversationProfiles())
+    await flow.handle(_dm("hi"), FakeChat())
+
+    own, fallback = [e for e in telemetry.events if isinstance(e, ModelCalled)]
+    assert (own.model, own.credential) == ("openai/gpt-5.5", "connection:openai")
+    assert (fallback.model, fallback.credential) == ("other/backup", "platform")
+    await store.close()
 
 
 async def test_the_turn_runs_with_the_conversations_profile_when_the_application_entitles_it(
@@ -1581,7 +1638,7 @@ async def test_the_turn_runs_with_the_conversations_profile_when_the_application
         # the flow's CURRENT profile for this conversation's session.
         assert entitlements.asked == [("assistant", "u1")]
         assert profiles.built == [("assistant", PROFILE, Entitlement(tools=("read",)), "assistant--dm1")]
-        assert runtime.profiles == [("scoped", PROFILE, ("read",), "assistant--dm1")]
+        assert runtime.profiles == [("scoped", PROFILE, ("read",), "assistant--dm1")]  # the built profile, as built
     finally:
         await store.close()
 
@@ -1707,6 +1764,11 @@ def test_a_shared_entitlement_is_the_intersection_and_agreement() -> None:
     assert shared_entitlement([Entitlement(agents=("jira", "coder")), Entitlement(agents=("coder",))]).agents == ("coder",)
     assert shared_entitlement([Entitlement(agents=("jira",)), Entitlement(agents=())]).agents == ()
     assert shared_entitlement([Entitlement(), Entitlement()]).agents is None
+    # A model: only when everyone's answer names the same one — a person's own account answers for nobody else.
+    same = shared_entitlement([Entitlement(model="a/b", fallback_models=("c/d",)), Entitlement(model="a/b", fallback_models=("c/d",))])
+    assert (same.model, same.fallback_models) == ("a/b", ("c/d",))
+    mixed = shared_entitlement([Entitlement(model="a/b", fallback_models=()), Entitlement()])
+    assert (mixed.model, mixed.fallback_models) == (None, None)
 
 
 class _Captions:

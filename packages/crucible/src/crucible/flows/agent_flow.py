@@ -23,6 +23,7 @@ from crucible.content_types import format_size, sniff_image
 from crucible.ports.admission import NotAdmitted, TurnAdmission
 from crucible.ports.agent import (
     NOTICE_EMPTY_ANSWER,
+    NOTICE_MODEL_NOT_ALLOWED,
     NOTICE_STOPPED,
     NOTICE_TRUNCATED,
     STOPPED_MESSAGE,
@@ -49,6 +50,7 @@ from crucible.ports.agent.events import (
     ToolStarted,
 )
 from crucible.ports.agent.runtime import TokenUsage
+from crucible.ports.agent.spec import CREDENTIAL_PLATFORM
 from crucible.ports.attachments import FileKeeper, ReceivedFiles
 from crucible.ports.chat.client import ChatClient, ConversationView, WhisperedNotices
 from crucible.ports.chat.context import ContextSource, HistorySource
@@ -65,9 +67,11 @@ from crucible.ports.chat.types import (
 from crucible.ports.connections import CONNECTION_WANTED_FLAG
 from crucible.ports.delegation import parent_turn_of
 from crucible.ports.entitlement import (
+    ConversationProfile,
     ConversationProfiles,
     Entitlement,
     EntitlementSource,
+    ModelNotAllowed,
     shared_entitlement,
 )
 from crucible.ports.telemetry import (
@@ -97,6 +101,10 @@ EMPTY_ANSWER_MESSAGE = "I thought about it but produced no answer — please try
 SILENT_TOOLS_MESSAGE = "I looked things up but came back without an answer — please ask again."
 # The model ran out of room. Two sentences for the two cases, because what the
 # person just saw differs: a reply that stops mid-way, or nothing at all.
+MODEL_NOT_ALLOWED_MESSAGE = (
+    "This conversation was given a model the agent may not run. Nothing was done; "
+    "the deployment's configuration has to say which models the agent may use."
+)
 TRUNCATED_MESSAGE = "That answer hit the model's length limit and stops where it does."
 TRUNCATED_EMPTY_MESSAGE = (
     "The model hit its length limit before it had answered, so there is nothing to show "
@@ -179,6 +187,10 @@ class _TurnFacts:
         # caller's, a task's), else one of the flow's — every turn has an id.
         self.scope = scope if scope is not None else TurnScope(turn_id=secrets.token_hex(8))
         self.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        # The model the turn was built to run on ("" when not spelled) and what
+        # it is called with: the record of each model call says whose spend it is.
+        self.model = ""
+        self.credential = CREDENTIAL_PLATFORM
         # Messages put to the turn while it runs, by the text they were put as,
         # in order: each resolved when the model reads it or the turn ends.
         self.joined: list[tuple[str, Joined]] = []
@@ -460,11 +472,12 @@ class AgentFlow:
         ]
         return answers[0] if len(answers) == 1 else shared_entitlement(answers)
 
-    def _turn_profile(self, entitlement: Entitlement | None, record: SessionRecord) -> AgentProfile:
+    def _turn_profile(self, entitlement: Entitlement | None, record: SessionRecord) -> ConversationProfile:
         """The profile this turn runs with: the agent's, or the conversation's
-        own when the application entitles it to less or tells it more."""
+        own when the application entitles it to less or tells it more — and
+        which model it runs on, called with what. Raises ``ModelNotAllowed``."""
         if entitlement is None or self._conversation_profiles is None:
-            return self._profile
+            return ConversationProfile(self._profile)
         return self._conversation_profiles.build(
             self._agent_name, self._profile, entitlement, record.runtime_session_id
         )
@@ -791,12 +804,16 @@ class AgentFlow:
     def _tell_answer(self, anchor: IncomingMessage, key: str, facts: _TurnFacts, call: ModelCallEnded) -> None:
         assert self._telemetry is not None
         try:
+            # A fallback model that answered instead is called with the
+            # platform's key: a person's account pays for their model alone.
+            own = not facts.model or not call.model or call.model == facts.model
             self._telemetry.record(ModelCalled(
                 agent=self._agent_name, turn_id=facts.scope.turn_id, conversation_id=key, user_id=anchor.user_id,
                 gateway=anchor.gateway, index=call.index, model=call.model, usage=call.usage,
                 stop_reason=call.stop_reason, duration_s=call.duration_s,
                 started_at=(datetime.now(timezone.utc) - timedelta(seconds=call.duration_s)).isoformat(timespec="seconds"),
                 parent_turn_id=parent_turn_of(facts.scope),
+                credential=facts.credential if own else CREDENTIAL_PLATFORM,
             ))
         except Exception:  # noqa: BLE001 - telemetry must never cost the turn
             logger.warning("telemetry failed to record a model call", exc_info=True)
@@ -846,7 +863,17 @@ class AgentFlow:
             await self._sessions.set_cut_short(self._agent_name, anchor.conversation_id, "")
         images = await self._inline_images(fresh)
         entitlement = await self._turn_entitlement(fresh)
-        profile = self._turn_profile(entitlement, record)
+        try:
+            built = self._turn_profile(entitlement, record)
+        except ModelNotAllowed as exc:
+            # The application's answer and the agent's profile disagree: the
+            # deployment's to settle, and nothing runs meanwhile.
+            logger.error("agent turn for %s refused: %s", record.runtime_session_id, exc)
+            facts.notice = NOTICE_MODEL_NOT_ALLOWED
+            await chat.post_notice(anchor.ref, MODEL_NOT_ALLOWED_MESSAGE, code=NOTICE_MODEL_NOT_ALLOWED)
+            return TurnOutcome.ERROR
+        profile = built.profile
+        facts.model, facts.credential = built.model, built.credential
         if entitlement is not None and entitlement.agents is not None:
             # Whom the turn may hand a task to rides on its scope: the tool
             # server and the delegation service read it there. A scope that

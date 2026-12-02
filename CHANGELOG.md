@@ -27,6 +27,22 @@ when a release is cut, and `impi update` shows the target version's section.
   caller of `run_turn` reads `.outcome`; a `ProcessScopes` of your own takes
   `cwd=` on `scope_for`; a table over every `TurnOutcome` needs
   `OFF_SCHEMA`.
+- **A conversation runs on the model it is entitled to.** `Entitlement(model=
+  "provider/model")` runs the conversation on that model — the agent's own or
+  one of its profile's `runtime.models` (new), each a `provider/model` or
+  `{model, credential}`; a model named in neither ends the turn before it
+  starts (`ModelNotAllowed`, the notice `model_not_allowed`). `credential`
+  says what the model is called with: `platform`, the deployment's key, or
+  `connection:<provider>`, the person's own account. A conversation on a
+  person's account takes the tools `runtime.tools_by_credential` (new, keyed
+  `platform`/`connection`, the forms of `tools_by_gateway`) allows it, and
+  falls back to nothing unless `Entitlement(fallback_models=…)` says what to.
+  `EntitledProfiles(tools, narrow, spec_of=…)` answers a
+  `ConversationProfile(profile, model, credential)`, and each model call's
+  record says what it was called with (`ModelCalled.credential`, an attribute
+  on the OTLP span). **Breaks:** a `ConversationProfiles` of your own returns
+  `ConversationProfile`, and a `ProfileNarrowing` of your own takes `model=`
+  and `fallback_models=`.
 
 ## v0.59.1 — 2026-11-28
 

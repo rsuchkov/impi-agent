@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from crucible.ports.agent.runtime import AgentProfile
+from crucible.ports.agent.spec import CREDENTIAL_PLATFORM
 from crucible.ports.chat.types import IncomingMessage
 
 
@@ -55,13 +56,24 @@ class Entitlement:
     there for it: the tools list the others, and asking is answered as asking
     an agent that does not run here. For an agent of a team — its own words,
     knowledge and model, for the people of the team — to answer only them,
-    whoever the asker asks for.
+    whoever the asker asks for. ``model``: the ``provider/model`` this
+    conversation runs on — the agent's own or one of its profile's
+    ``runtime.models`` (any other is refused: the profile is the ceiling, as
+    for tools); ``None`` leaves the agent's own. A model called with a
+    person's connected account (``connection:<provider>``) takes the tools
+    ``runtime.tools_by_credential`` allows such a conversation. ``fallback_models``:
+    the models the turn moves on to when that one fails as a service fails;
+    ``None`` leaves the profile's for a model on the platform's credential
+    and none for one on a person's (the platform's key would pay for the
+    fallback), ``()`` leaves none.
     """
 
     tools: Collection[str] | None = None
     instructions: str = ""
     deferred: Collection[str] | None = None
     agents: Collection[str] | None = None
+    model: str | None = None
+    fallback_models: Collection[str] | None = None
 
 
 def shared_entitlement(entitlements: Sequence[Entitlement]) -> Entitlement:
@@ -73,7 +85,10 @@ def shared_entitlement(entitlements: Sequence[Entitlement]) -> Entitlement:
     application vouches for about one person cannot stand for another.
     Deferred: what any answer defers — a declaration held back for one person
     is held back for the turn, since the model that reads it is one. Agents:
-    as tools — only the ones every one of them may ask."""
+    as tools — only the ones every one of them may ask. Model, and the
+    fallbacks: only when every answer says the same — a model one person is
+    entitled to (their own account at a provider) cannot answer for another —
+    else the agent's own."""
     if not entitlements:
         return Entitlement()
     ordered = _allowed_by_all(tuple(e.tools for e in entitlements))
@@ -82,11 +97,15 @@ def shared_entitlement(entitlements: Sequence[Entitlement]) -> Entitlement:
     deferred: tuple[str, ...] | None = None
     if any(e.deferred for e in entitlements):
         deferred = tuple(dict.fromkeys(name for e in entitlements for name in (e.deferred or ())))
+    models = {e.model for e in entitlements}
+    fallbacks = {tuple(e.fallback_models) if e.fallback_models is not None else None for e in entitlements}
     return Entitlement(
         tools=ordered,
         instructions=next(iter(instructions)) if len(instructions) == 1 else "",
         deferred=deferred,
         agents=agents,
+        model=next(iter(models)) if len(models) == 1 else None,
+        fallback_models=next(iter(fallbacks)) if len(fallbacks) == 1 and len(models) == 1 else None,
     )
 
 
@@ -121,15 +140,40 @@ class EntitlementSource(Protocol):
         ...
 
 
+class ModelNotAllowed(Exception):
+    """The entitlement names a model the agent's profile does not allow it to
+    run — neither its own nor one of ``runtime.models``. The application's
+    answer and the profile disagree; the turn does not run."""
+
+    def __init__(self, agent: str, model: str) -> None:
+        super().__init__(f"agent {agent!r} may not run model {model!r}")
+        self.agent = agent
+        self.model = model
+
+
+@dataclass(frozen=True)
+class ConversationProfile:
+    """What one conversation's turn runs with: the profile for its process,
+    the ``provider/model`` it runs on ("" when the agent's own is left to the
+    deployment's default) and what that model is called with
+    (``CREDENTIAL_*``) — the last two for the turn's record of its model
+    calls."""
+
+    profile: AgentProfile
+    model: str = ""
+    credential: str = CREDENTIAL_PLATFORM
+
+
 class ConversationProfiles(Protocol):
     """Builds the profile a conversation's process runs with: the agent's
     profile, narrowed and extended by an entitlement, for one runtime session.
     The same inputs give the same profile, so a runtime can tell by comparing
-    profiles whether the process it holds is the one this turn needs."""
+    profiles whether the process it holds is the one this turn needs. Raises
+    ``ModelNotAllowed`` for a model the profile does not allow."""
 
     def build(
         self, agent: str, profile: AgentProfile, entitlement: Entitlement, runtime_session_id: str
-    ) -> AgentProfile: ...
+    ) -> ConversationProfile: ...
 
 
 class ProfileNarrowing(Protocol):
@@ -137,8 +181,10 @@ class ProfileNarrowing(Protocol):
     agent's profile, the tool names the conversation may use (None = all of
     the agent's), the instructions to append, the tool env the conversation's
     process gets (its manifest among it; None when tools are off) and the
-    names whose declaration is deferred (None = none), give back the profile
-    for its process. Each runtime driver has one; the neutral
+    names whose declaration is deferred (None = none), the ``provider/model``
+    the conversation runs on (None = the profile's own) and the models to
+    fall back to (None = the profile's own), give back the profile for its
+    process. Each runtime driver has one; the neutral
     ``crucible.conversation_profiles`` calls it and never looks inside."""
 
     def __call__(
@@ -149,4 +195,6 @@ class ProfileNarrowing(Protocol):
         instructions: str,
         env: Mapping[str, str] | None,
         deferred: Collection[str] | None = None,
+        model: str | None = None,
+        fallback_models: Collection[str] | None = None,
     ) -> AgentProfile: ...

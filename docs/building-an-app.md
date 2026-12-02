@@ -461,6 +461,27 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   message and names the team's agent for its members alone. `/v1/agents` on
   the http gateway lists the deployment's agents to the caller and is not a
   turn's; it stays as it is.
+  **Which model a conversation runs on.** `Entitlement(model="provider/model")`
+  runs the conversation on that model: the agent's own, or one of its profile's
+  `runtime.models` — the profile is the ceiling, and a model named in neither
+  ends the turn before it starts (`ModelNotAllowed` from the builder, the
+  notice `model_not_allowed`, `TurnOutcome.ERROR`): the application's answer
+  and the profile disagree, and nothing runs meanwhile. `EntitledProfiles`
+  needs the profile to check against — `EntitledProfiles(tools, narrow,
+  spec_of=…)`, the same lookup `GatewayEntitlements` takes — and answers a
+  `ConversationProfile(profile, model, credential)`: the profile for the
+  process, the model it runs on and what the model is called with
+  (`CREDENTIAL_PLATFORM`, the deployment's key; `connection:<provider>`, the
+  person's own account, [creating-agents.md](creating-agents.md) "Models a
+  conversation may run on"). A model on a person's account takes the tools
+  `runtime.tools_by_credential` allows such a conversation, narrowed with the
+  entitlement's own, and falls back to nothing unless
+  `Entitlement(fallback_models=…)` names what to (`()` for none on any model).
+  The flow records each model call with the credential (`ModelCalled.credential`;
+  a fallback model that answered instead is the platform's). A batch of several
+  people runs on a model only when every answer names the same one, else on
+  the agent's own. `GatewayEntitlements` names no model; the inner source's is
+  followed.
   **Tools the model is not told about until it asks.** Every tool a
   conversation has is declared to the model, with its description and its
   schema, on every call — fifty tools are a page of the model's window each

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from crucible.ports.agent.runtime import TokenUsage
+from crucible.ports.agent.spec import CREDENTIAL_PLATFORM
 from crucible.ports.turn import TurnSecrets
 from crucible.redaction import REDACTED, scrub
 
@@ -125,6 +126,10 @@ class ModelCalled:
     duration_s: float
     started_at: str  # ISO 8601 UTC
     parent_turn_id: str = ""  # the asker's turn, when the turn is a task's
+    # What the model was called with: the platform's key, or a person's
+    # connected account (``connection:<provider>``, ``CREDENTIAL_*``) — whose
+    # spend the answer is.
+    credential: str = CREDENTIAL_PLATFORM
 
 
 @dataclass(frozen=True)

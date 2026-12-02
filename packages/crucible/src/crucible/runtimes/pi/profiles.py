@@ -140,6 +140,8 @@ def narrow_pi_profile(
     instructions: str,
     env: Mapping[str, str] | None,
     deferred: Collection[str] | None = None,
+    model: str | None = None,
+    fallback_models: Collection[str] | None = None,
 ) -> PiProfile:
     """This driver's ``ProfileNarrowing`` (``crucible.ports.entitlement``): the
     agent's profile as one conversation's process gets it. ``--tools`` keeps
@@ -154,8 +156,14 @@ def narrow_pi_profile(
     session starts, the runtime's ``tool_search`` is added to the list so the
     model can load it, and the prompt names what can be loaded — a model is
     not told about the tools it was not told about any other way. The env is
-    part of what a process is started with, so a change restarts it."""
+    part of what a process is started with, so a change restarts it — as is
+    the model (``provider/model``) and the fallback list, when given."""
     base = require_pi_profile(profile)
+    if model is not None:
+        provider, _, name = model.partition("/")
+        base = dataclasses.replace(base, provider=provider, model=name)
+    if fallback_models is not None:
+        base = dataclasses.replace(base, fallback_models=tuple(fallback_models))
     if tools is not None:
         allowed = set(tools)
         base = dataclasses.replace(base, tools=tuple(t for t in base.tools if t in allowed))
