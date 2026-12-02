@@ -481,7 +481,15 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   a fallback model that answered instead is the platform's). A batch of several
   people runs on a model only when every answer names the same one, else on
   the agent's own. `GatewayEntitlements` names no model; the inner source's is
-  followed.
+  followed. A model on a person's account runs through the engine's model
+  proxy on the tool server (`crucible.model_proxy`): `build_server(model_proxy=
+  ModelProxy(settings.model_proxy_upstreams(), may_use=…))` when
+  `MODEL_PROXY_ENABLED` (the `ToolSettings.model_proxy` flag and the argument
+  must agree, and `connections=` is needed), `may_use(agent, connection)` your
+  rule for whether the agent's profile lists a model on that provider's
+  accounts; `EntitledProfiles` puts the route into such a conversation's process
+  environment (`RUNTIME_MODEL_PROXY`) and refuses the model when the proxy is
+  off ([connections.md](connections.md) "A model on the person's account").
   **Tools the model is not told about until it asks.** Every tool a
   conversation has is declared to the model, with its description and its
   schema, on every call — fifty tools are a page of the model's window each

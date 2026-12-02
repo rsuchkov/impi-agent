@@ -145,8 +145,8 @@ class ModelNotAllowed(Exception):
     run — neither its own nor one of ``runtime.models``. The application's
     answer and the profile disagree; the turn does not run."""
 
-    def __init__(self, agent: str, model: str) -> None:
-        super().__init__(f"agent {agent!r} may not run model {model!r}")
+    def __init__(self, agent: str, model: str, why: str = "") -> None:
+        super().__init__(f"agent {agent!r} may not run model {model!r}" + (f": {why}" if why else ""))
         self.agent = agent
         self.model = model
 

@@ -13,7 +13,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from crucible.ports.agent import AgentProfile, AgentSpec
+from crucible.ports.agent.runtime import MODEL_PROXY_ENV
 from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S
+from crucible.runtimes.pi.protocol import proxied_ref
 from crucible.tool_manifests import DEFERRED_ENV, MANIFEST_ENV
 
 
@@ -160,7 +162,9 @@ def narrow_pi_profile(
     the model (``provider/model``) and the fallback list, when given."""
     base = require_pi_profile(profile)
     if model is not None:
-        provider, _, name = model.partition("/")
+        # A model called through the engine's proxy (the route is in the env)
+        # goes by the proxied provider's name in the process.
+        provider, _, name = (proxied_ref(model) if env and MODEL_PROXY_ENV in env else model).partition("/")
         base = dataclasses.replace(base, provider=provider, model=name)
     if fallback_models is not None:
         base = dataclasses.replace(base, fallback_models=tuple(fallback_models))

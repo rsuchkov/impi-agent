@@ -43,6 +43,31 @@ when a release is cut, and `impi update` shows the target version's section.
   on the OTLP span). **Breaks:** a `ConversationProfiles` of your own returns
   `ConversationProfile`, and a `ProfileNarrowing` of your own takes `model=`
   and `fallback_models=`.
+- **A model on the person's account, through the engine.** A conversation on
+  a model with `credential: connection:<provider>` never holds the person's
+  key: its process is started with a route (`RUNTIME_MODEL_PROXY`) and the
+  runtime's new `extension/modelproxy.ts` registers the provider as
+  `<provider>-via-engine` (the built-in catalog copied; a login the
+  deployment holds for the provider itself would otherwise win over the
+  proxy), the process started on that name and the engine reading the model's
+  own name back for its records, so that provider's requests go to the
+  engine's model proxy on the tool server (`crucible.model_proxy`,
+  `/models/<connection>/…`), which — behind the doors a tool call passes: the
+  agent's token, the proven session, a turn running on it, the person the
+  conversation is with, and the agent's profile listing such a model
+  (`may_use`) — takes the person's token out of `Connections` for that one
+  request, signs it in the upstream's form and streams the answer back; a 401
+  ends the connection and flags `connection_wanted:<provider>`, a person with
+  no account there is refused with the same flag. Off by default:
+  `MODEL_PROXY_ENABLED`, with `MODEL_PROXY_URL__<PROVIDER>` and
+  `MODEL_PROXY_AUTH__<PROVIDER>` (`bearer` or a header name) naming, per
+  connections provider, where its accounts are spent — the deployment names
+  the upstream, never the process. With the proxy off such a model is refused
+  (`model_not_allowed`) rather than called with the deployment's key.
+  `ToolSettings.model_proxy`, `build_server(model_proxy=ModelProxy(...))`,
+  `ToolWiring.model_proxy_env`; the agent image loads the extension beside
+  the others (`RUNTIME_RELAY_EXTENSIONS`). `MODEL_PROXY_*` is a reserved
+  family a runtime process cannot inherit.
 
 ## v0.59.1 — 2026-11-28
 

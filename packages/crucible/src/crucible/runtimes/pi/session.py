@@ -31,7 +31,7 @@ from crucible.runtimes.pi.errors import (
     PiStalled,
     PiTimeout,
 )
-from crucible.runtimes.pi.protocol import PiEvent
+from crucible.runtimes.pi.protocol import PiEvent, own_ref
 from crucible.runtimes.pi.transport import PiTransport
 
 logger = logging.getLogger(__name__)
@@ -758,7 +758,7 @@ def _usage_from_agent_end(event: PiEvent) -> TokenUsage | None:
 
 def _model_of_message(message: dict) -> str:
     provider, model = message.get("provider"), message.get("model")
-    return f"{provider}/{model}" if isinstance(provider, str) and isinstance(model, str) and provider and model else ""
+    return own_ref(f"{provider}/{model}") if isinstance(provider, str) and isinstance(model, str) and provider and model else ""
 
 
 def _model_call_ended(turn: _Turn, message: object) -> ModelCallEnded | None:

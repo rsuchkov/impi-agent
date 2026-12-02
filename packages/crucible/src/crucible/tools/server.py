@@ -26,6 +26,7 @@ from aiohttp import web
 
 from crucible.approvals.ports import ConfirmOutcome, NotAsked, ToolApproving
 from crucible.constant_time import find_by_secret
+from crucible.model_proxy import MODEL_PROXY_PATH, ModelProxy
 from crucible.ports.agent.runtime import TurnClock
 from crucible.ports.attachments import ReceivedFiles
 from crucible.ports.chat.admin import ChatAdmin
@@ -159,8 +160,13 @@ class ToolServer:
         session_proofs: SessionProofBook | None = None,
         telemetry: Telemetry | None = None,
         telemetry_content: str = CONTENT_NONE,
+        model_proxy: ModelProxy | None = None,
     ) -> None:
         self._registry = registry
+        # Model calls made with a person's own account go through here too,
+        # past the same doors as a tool call: the token, the proven session,
+        # a turn running on it, and the person the conversation is with.
+        self._model_proxy = model_proxy
         self._directory = directory
         self._admins = admins
         # By gateway, when the agent has several: a call is served with the
@@ -219,6 +225,8 @@ class ToolServer:
     async def start(self) -> None:
         app = web.Application()
         app.router.add_post("/tool/{name}", self._handle)
+        if self._model_proxy is not None:
+            app.router.add_route("*", MODEL_PROXY_PATH + "/{connection}/{tail:.*}", self._model_call)
         # A caller that hangs up cancels its handler: the runtime's extension
         # closes the connection when the turn is aborted (or gives up on a call),
         # and a confirmation still waiting on a person must then be withdrawn
@@ -238,6 +246,8 @@ class ToolServer:
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None
+        if self._model_proxy is not None:
+            await self._model_proxy.close()
 
     def _agent_for_token(self, presented: str) -> str | None:
         return find_by_secret(self._tokens.items(), presented)
@@ -266,6 +276,56 @@ class ToolServer:
             except Exception:  # noqa: BLE001 - telemetry must never cost the call
                 logger.warning("telemetry failed to record a tool call", exc_info=True)
         return response
+
+    def _proven_session(self, request: web.Request, agent: str, what: str) -> tuple[str, web.Response | None]:
+        """The session the call names, once proven: "" and no refusal when the
+        server keeps no proofs and none was named; a refusal when the server
+        does and the call names none, or names one without its proof."""
+        runtime_session_id = request.headers.get(_SESSION_HEADER, "")
+        if self._proofs is not None and not runtime_session_id:
+            # Every process the runtime starts names a session and proves it,
+            # a memoryless run included. A call naming none did not come from
+            # one — a shell in the agent's container calling the server by
+            # hand, with the token it found in the environment.
+            logger.warning("%s: agent %s called without a session; refused", what, agent)
+            return "", web.json_response({"error": "session required"}, status=403)
+        if runtime_session_id and self._proofs is not None:
+            if not self._proofs.verify(runtime_session_id, request.headers.get(_PROOF_HEADER, "")):
+                logger.warning("%s: agent %s named session %s without its proof; refused", what, agent, runtime_session_id)
+                return "", web.json_response({"error": "session not proven"}, status=403)
+        return runtime_session_id, None
+
+    async def _model_call(self, request: web.Request) -> web.StreamResponse:
+        """A model request from a conversation's process, to be signed with the
+        person's account: the same doors as a tool call, then the proxy's."""
+        assert self._model_proxy is not None
+        agent = self._agent_for_token(request.headers.get(_TOKEN_HEADER, ""))
+        if agent is None:
+            return web.json_response({"error": "unauthorized"}, status=401)
+        connection = request.match_info["connection"]
+        runtime_session_id, refused = self._proven_session(request, agent, f"model call on {connection}")
+        if refused is not None:
+            return refused
+        turn = self._turns.current(runtime_session_id) if self._turns is not None and runtime_session_id else None
+        if turn is None:
+            # The model is called within a turn or not at all: a process
+            # between turns has nothing to answer, and nobody to spend for.
+            logger.warning("model call on %s: agent %s has no turn on session %s; refused", connection, agent, runtime_session_id)
+            return web.json_response({"error": "no turn is running"}, status=403)
+        conversation = (
+            await self._conversation_resolver(agent, runtime_session_id)
+            if self._conversation_resolver is not None else None
+        )
+        access = (
+            self._connections(agent, conversation.user_id, conversation.gateway, turn)
+            if self._connections is not None and conversation is not None and conversation.user_id else None
+        )
+        if access is None:
+            logger.warning("model call on %s: agent %s's session %s acts for nobody; refused", connection, agent, runtime_session_id)
+            return web.json_response({"error": "this turn acts for nobody whose account could be used"}, status=403)
+        return await self._model_proxy.forward(
+            request, agent=agent, connection=connection, tail=request.match_info["tail"], access=access, turn=turn,
+        )
 
     async def _serve(self, request: web.Request, call: _CallFacts) -> web.Response:
         agent = self._agent_for_token(request.headers.get(_TOKEN_HEADER, ""))
@@ -296,23 +356,10 @@ class ToolServer:
         if not isinstance(args, dict):
             args = {}
 
-        runtime_session_id = request.headers.get(_SESSION_HEADER, "")
-        if self._proofs is not None and not runtime_session_id:
-            # Every process the runtime starts names a session and proves it,
-            # a memoryless run included. A call naming none did not come from
-            # one — a shell in the agent's container calling the server by
-            # hand, with the token it found in the environment.
-            logger.warning("tool %s: agent %s called without a session; refused", tool.name, agent)
+        runtime_session_id, refused = self._proven_session(request, agent, f"tool {tool.name}")
+        if refused is not None:
             call.outcome = "no_session"
-            return web.json_response({"error": "session required"}, status=403)
-        if runtime_session_id and self._proofs is not None:
-            if not self._proofs.verify(runtime_session_id, request.headers.get(_PROOF_HEADER, "")):
-                logger.warning(
-                    "tool %s: agent %s named session %s without its proof; refused",
-                    tool.name, agent, runtime_session_id,
-                )
-                call.outcome = "no_session"
-                return web.json_response({"error": "session not proven"}, status=403)
+            return refused
         scoped = self._session_allowlists.get(runtime_session_id) if runtime_session_id else None
         if scoped is not None and name not in scoped:
             # The agent has the tool; this conversation was not given it. The

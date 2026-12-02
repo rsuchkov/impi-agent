@@ -19,6 +19,7 @@ from pathlib import Path
 
 from crucible.approvals.ports import ToolApproving
 from crucible.config import ToolSettings
+from crucible.model_proxy import ModelProxy, model_proxy_env
 from crucible.ports.agent import AgentSpec, TurnClock
 from crucible.ports.attachments import ReceivedFiles
 from crucible.ports.chat.admin import ChatAdmin
@@ -306,6 +307,15 @@ class ToolWiring:
         self.allowlists[spec.name] = frozenset(advertised)
         return self.registry.write_manifest(self.manifests_dir, spec.name, advertised)
 
+    def model_proxy_env(self, connection: str, provider: str) -> dict[str, str] | None:
+        """What a conversation's process is started with to call ``provider``'s
+        models through the tool server's model proxy, on the person's account
+        at ``connection`` (``crucible.model_proxy``); None when the proxy is
+        off, or there is no tool server to carry it — such a model cannot run."""
+        if self.registry is None or not self._tools.model_proxy:
+            return None
+        return model_proxy_env(self._tools.server_url, connection, provider)
+
     def session_env(
         self, agent: str, runtime_session_id: str, tools: Collection[str] | None
     ) -> dict[str, str] | None:
@@ -351,9 +361,17 @@ class ToolWiring:
         session_proofs: SessionProofBook | None = None,
         telemetry: Telemetry | None = None,
         telemetry_content: str = CONTENT_NONE,
+        model_proxy: ModelProxy | None = None,
     ) -> ToolServer | None:
         if self.registry is None:
             return None
+        if self._tools.model_proxy != (model_proxy is not None):
+            raise ValueError(
+                "ToolSettings(model_proxy=…) and build_server(model_proxy=…) disagree: a conversation "
+                "is entitled to a model on a person's account exactly when the server can proxy the call"
+            )
+        if model_proxy is not None and connections is None:
+            raise ValueError("build_server(model_proxy=…) needs connections= to take the person's token from")
         # The capability advertised the tools; the gate is what answers for them.
         # Promising one without the other is a composition error, and an error
         # at startup beats a tool that is advertised and refused on every call.
@@ -398,6 +416,7 @@ class ToolWiring:
             conversation_resolver=conversation_resolver,
             received_files_for=received_files_for,
             connections=connections,
+            model_proxy=model_proxy,
             tool_gate=tool_gate,
             clock=clock,
             turns=turns,

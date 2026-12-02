@@ -265,3 +265,26 @@ def tool_is_error(event: PiEvent) -> bool:
     """Whether a tool_execution_end reports failure. Absent means it succeeded:
     the runtime sets the flag only when it means it."""
     return event.raw.get("isError") is True
+
+
+# A model called through the engine's model proxy is registered in the process
+# under a provider of its own, the built-in provider's name with this suffix
+# (``extension/modelproxy.ts``): pi would otherwise prefer a login stored for
+# the provider itself — the deployment's own account — over the proxy's key.
+# The engine spells the ref on the way in and reads it back on the way out, so
+# the rest of the engine knows the model by its own name.
+PROXIED_PROVIDER_SUFFIX = "-via-engine"
+
+
+def proxied_ref(ref: str) -> str:
+    """``provider/model`` as the process knows it when the model is proxied."""
+    provider, _, model = ref.partition("/")
+    return f"{provider}{PROXIED_PROVIDER_SUFFIX}/{model}"
+
+
+def own_ref(ref: str) -> str:
+    """``provider/model`` as the engine knows it, whatever the process called it."""
+    provider, sep, model = ref.partition("/")
+    if provider.endswith(PROXIED_PROVIDER_SUFFIX):
+        provider = provider[: -len(PROXIED_PROVIDER_SUFFIX)]
+    return f"{provider}{sep}{model}"

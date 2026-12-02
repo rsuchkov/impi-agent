@@ -960,6 +960,27 @@ async def test_a_profile_with_fallback_models_loads_the_fallback_extension_and_n
     assert FALLBACK_EXTENSION_PATH.is_file()
 
 
+async def test_a_process_started_with_the_model_proxys_route_loads_its_extension(monkeypatch) -> None:
+    from crucible.ports.agent.runtime import MODEL_PROXY_ENV
+    from crucible.runtimes.pi.runtime import MODEL_PROXY_EXTENSION_PATH
+
+    captured = []
+
+    async def fake_open(self, request):
+        captured.append(request)
+        return SimpleNamespace()
+
+    monkeypatch.setattr("crucible.runtimes.pi.hosts.local.LocalHost.open", fake_open)
+    rt = PiRuntime(extra_extensions=["/bridge/index.ts"])
+    routed = dataclasses.replace(_profile(), env={MODEL_PROXY_ENV: '{"url":"http://e/models/openai","provider":"openai"}'})
+    await rt._spawn_session(routed, "assistant--c1")
+    await rt._spawn_session(_profile(), "assistant--c2")
+    with_proxy, plain = captured
+    assert with_proxy.extensions == ("/bridge/index.ts", str(MODEL_PROXY_EXTENSION_PATH))
+    assert plain.extensions == ("/bridge/index.ts",)
+    assert MODEL_PROXY_EXTENSION_PATH.is_file()
+
+
 async def test_the_chain_skips_the_profiles_own_model_and_repeats(monkeypatch) -> None:
     """Its own model in the chain would send a failed turn back where it failed:
     the extension moves past the model that failed. However the spec was made."""

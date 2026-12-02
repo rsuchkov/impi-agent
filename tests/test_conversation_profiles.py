@@ -10,6 +10,7 @@ import pytest
 from crucible.config import ToolSettings
 from crucible.conversation_profiles import EntitledProfiles
 from crucible.ports.agent import AgentSpec
+from crucible.ports.agent.runtime import MODEL_PROXY_ENV
 from crucible.ports.agent.spec import ModelOption, connection_credential
 from crucible.ports.entitlement import Entitlement, ModelNotAllowed
 from crucible.runtimes.pi.profiles import (
@@ -23,9 +24,9 @@ from crucible.tools import ToolWiring
 from impi.engine_tools import engine_tool_registry
 
 
-def _wiring(tmp_path: Path, *, enabled: bool = True) -> tuple[ToolWiring, AgentSpec]:
+def _wiring(tmp_path: Path, *, enabled: bool = True, model_proxy: bool = False) -> tuple[ToolWiring, AgentSpec]:
     wiring = ToolWiring(
-        ToolSettings(enabled=enabled, server_host="127.0.0.1", server_port=8422, max_grant_s=900),
+        ToolSettings(enabled=enabled, server_host="127.0.0.1", server_port=8422, max_grant_s=900, model_proxy=model_proxy),
         registry=engine_tool_registry(), data_dir=str(tmp_path), interactivity_on=True,
     )
     spec = AgentSpec(
@@ -407,7 +408,7 @@ def test_a_conversation_runs_on_the_model_it_is_entitled_to_when_the_profile_all
 
 
 def test_a_model_on_the_persons_account_takes_that_credentials_tools_and_no_fallback(tmp_path: Path) -> None:
-    wiring, spec = _wiring(tmp_path)
+    wiring, spec = _wiring(tmp_path, model_proxy=True)
     spec = _with_models(spec)
     base = _agent_profile(wiring, spec)
     profiles = EntitledProfiles(wiring, narrow_pi_profile, spec_of=lambda name: spec)
@@ -423,12 +424,16 @@ def test_a_model_on_the_persons_account_takes_that_credentials_tools_and_no_fall
     )
     assert (built.model, built.credential) == ("openai/gpt-5", "connection:openai")
     assert isinstance(built.profile, PiProfile)
-    assert (built.profile.provider, built.profile.model) == ("openai", "gpt-5")  # the process runs on it
+    # The process runs on it under the proxied provider's name: a login the
+    # deployment holds for the provider itself cannot stand in for the person's.
+    assert (built.profile.provider, built.profile.model) == ("openai-via-engine", "gpt-5")
     # The tools: what the entitlement allows AND what the profile allows a conversation on a person's account.
     assert built.profile.tools == ("read", "ask_user_buttons")
     assert wiring.session_allowlists["assistant--dm1"] == frozenset({"ask_user_buttons"})
     # No fallback by itself: the profile's fallbacks would run on the platform's key.
     assert built.profile.fallback_models == ()
+    # The process calls the model through the engine's proxy, on this person's account.
+    assert json.loads(built.profile.env[MODEL_PROXY_ENV]) == {"url": "http://127.0.0.1:8422/models/openai", "provider": "openai"}
     # ...unless the entitlement names some.
     named = profiles.build(
         "assistant", base, Entitlement(model="openai/gpt-5", fallback_models=("other/backup",)), "assistant--dm1",
@@ -448,3 +453,19 @@ def test_a_model_the_profile_does_not_list_is_refused(tmp_path: Path) -> None:
     # Without the profile to check against, any model named is refused.
     with pytest.raises(ModelNotAllowed):
         EntitledProfiles(wiring, narrow_pi_profile).build("assistant", base, Entitlement(model="openai/gpt-5"), "assistant--dm1")
+
+
+def test_without_the_model_proxy_a_model_on_the_persons_account_does_not_run(tmp_path: Path) -> None:
+    wiring, spec = _wiring(tmp_path)  # the proxy is off
+    spec = dataclasses.replace(_with_models(spec), provider=None, model=None)
+    base = _agent_profile(wiring, spec)
+
+    with pytest.raises(ModelNotAllowed, match="model proxy is off"):
+        EntitledProfiles(wiring, narrow_pi_profile, spec_of=lambda name: spec).build(
+            "assistant", base, Entitlement(model="openai/gpt-5"), "assistant--dm1",
+        )
+    # The platform's own model needs no proxy.
+    own = EntitledProfiles(wiring, narrow_pi_profile, spec_of=lambda name: spec).build(
+        "assistant", base, Entitlement(model="openai/gpt-5-mini"), "assistant--dm1",
+    )
+    assert isinstance(own.profile, PiProfile) and MODEL_PROXY_ENV not in own.profile.env

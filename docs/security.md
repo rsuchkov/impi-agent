@@ -118,7 +118,17 @@ What remains, and what the engine does about it:
   session id is proven, not only by the shorter manifest its process was
   started with: a call for a tool outside the set answers `not available in
   this conversation`, whatever the process claims — a model that read a tool's
-  name in a ticket gets a refusal, not the tool.
+  name in a ticket gets a refusal, not the tool;
+- a conversation on a person's own model account ([connections.md](connections.md)
+  "A model on the person's account") never holds the person's key: its process
+  calls the model through the server's model proxy, which signs the request
+  with the token for that one call behind the same doors — the agent's token,
+  the proven session, a turn running on it, the person the conversation is
+  with — and only at the upstream the deployment named for that connections
+  provider (`MODEL_PROXY_URL__<PROVIDER>`), so a process cannot have an
+  unrelated account's token tried elsewhere; what a neighbour reading its
+  environment finds is the route, and the proxy answers it nothing without a
+  turn of its own.
 
 The weighed alternatives — a kernel-attested caller identity over a unix
 socket, a user id per conversation, `hidepid` on `/proc` — are not needed
@@ -418,6 +428,7 @@ engine use it at every start.
 | the operator's broker certificate | `~/.impi/operator`, mounted into nothing an agent runs in | the operator |
 | the store's unseal key and the broker's credential | `~/.impi/ward-recovery.txt` on the host, mode 600, mounted into nothing | the operator |
 | the tool token and session proof | the runtime's environment, minted at spawn | the process; an unconfined neighbour with a shell |
+| a person's model-provider token, when a conversation runs on their account | the store, sealed, as every connected account; put on a request by the model proxy in the engine | the engine; never the agent's process |
 | people's connected accounts (access and refresh tokens, and a credential the person entered on the engine's form — once, in the form's body, over the TLS the operator terminates in front of `CONNECTIONS_PORT`, never through the chat) | the inventory, sealed with `CONNECTIONS_KEYS` (Fernet) | the engine; the database alone reads whose and which account and the userinfo fields kept beside it, not the tokens. The key is in `conf/.env`, so an unconfined agent with `read` has both — the tokens never enter an agent's process otherwise ([connections.md](connections.md)) |
 | the OAuth applications' secrets (`CONNECTION_CLIENT_SECRET__*`) | `conf/.env`, in the clear | the engine; an unconfined agent with `read` |
 

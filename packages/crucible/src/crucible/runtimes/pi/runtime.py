@@ -35,6 +35,7 @@ from crucible.confinement import landlock_abi
 from crucible.ports.agent.confinement import ProcessScopes
 from crucible.ports.agent.envelope import ENVELOPE_NOTE
 from crucible.ports.agent.runtime import (
+    MODEL_PROXY_ENV,
     AgentProfile,
     PromptImage,
     RuntimeStats,
@@ -65,6 +66,9 @@ FALLBACK_EXTENSION_PATH = Path(__file__).with_name("extension") / "fallback.ts"
 # on, with the profile's value handed on as JSON — the limits, their defaults
 # and what they mean are the extension's.
 LOOP_GUARD_EXTENSION_PATH = Path(__file__).with_name("extension") / "loopguard.ts"
+# The model proxy's side in the process: loaded for a process started with the
+# proxy's route (MODEL_PROXY_ENV), which calls its model through the engine.
+MODEL_PROXY_EXTENSION_PATH = Path(__file__).with_name("extension") / "modelproxy.ts"
 LOOP_GUARD_ENV = "RUNTIME_LOOP_GUARD"
 FALLBACK_MODELS_ENV = "RUNTIME_FALLBACK_MODELS"
 FALLBACK_ON_ENV = "RUNTIME_FALLBACK_ON"
@@ -598,6 +602,8 @@ class PiRuntime:
         if profile.loop_guard:
             env[LOOP_GUARD_ENV] = json.dumps(profile.loop_guard, separators=(",", ":"))
             extensions.append(str(LOOP_GUARD_EXTENSION_PATH))
+        if MODEL_PROXY_ENV in env:
+            extensions.append(str(MODEL_PROXY_EXTENSION_PATH))
         scope = await self._scopes.scope_for(profile.name, safe_id, cwd=cwd) if self._scopes else None
         request = SpawnRequest(
             agent=profile.name,

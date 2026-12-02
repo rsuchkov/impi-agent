@@ -98,6 +98,13 @@ class AgentProfile(Protocol):
     """
 
 
+# The variable a process reads the engine's model proxy from, when it calls
+# its model through the engine with a person's own account instead of at the
+# provider with the deployment's key (JSON: ``url``, the base URL to call the
+# model's provider at; ``provider``, the model provider it stands in for).
+# Unset for a process that calls its model itself. Set by ``crucible.model_proxy``.
+MODEL_PROXY_ENV = "RUNTIME_MODEL_PROXY"
+
 # What a runtime tells the model when a turn reaches the profile's
 # ``wrap_up_after``: a message in the model's own conversation, read before its
 # next call, so the turn rounds off instead of being cut off. One text for every

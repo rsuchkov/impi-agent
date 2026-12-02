@@ -288,6 +288,45 @@ token does not.
   first, and `disconnect` ends the ones it chooses (a session past its time,
   an account of somebody who left the group). There is no `impi` command for it.
 
+## A model on the person's account
+
+A conversation may run its model on the person's own account at a model
+provider rather than on the deployment's key: the agent's profile lists the
+model with `credential: connection:<provider>` (`runtime.models`,
+[creating-agents.md](creating-agents.md) "Models a conversation may run on"),
+the application entitles the conversation to it (`Entitlement(model=…)`), and
+the person connects to that provider as to any other — an OAuth provider, or
+one that takes a credential they enter (an API key). Their token never reaches
+the agent's process. The process is started with a route instead
+(`RUNTIME_MODEL_PROXY`) and calls the model through the engine's **model
+proxy**, on the tool server's port, with its session and proof on every
+request — under a provider of its own in the process, `<provider>-via-engine`
+with the built-in catalog copied, since the runtime would otherwise prefer a
+login the deployment holds for the provider itself (the engine reads the
+model's name back for its records, so it is still `openai/gpt-5` everywhere else); the proxy — past the same doors as a tool call: the agent's token,
+the proven session, a turn running on it, the person the conversation is
+with, and the agent's profile listing a model on that provider's accounts —
+takes the person's token out of the store for that one request, signs the
+request with it and streams the model's answer back. A token the provider
+refuses (401) ends that connection as it would for a tool, and the turn is
+flagged `connection_wanted:<provider>` for the application's Connect button.
+A person with no account there gets the same flag, and the turn ends with
+the model refused — the agent has no key of its own to fall back on, and
+such a conversation has no fallback models unless the entitlement names some.
+
+The proxy is off by default: `MODEL_PROXY_ENABLED=true` turns it on, and
+`MODEL_PROXY_URL__<PROVIDER>` names, per connections provider, the base URL
+the model's request path is appended to (`https://api.openai.com/v1`,
+`https://api.anthropic.com`), with `MODEL_PROXY_AUTH__<PROVIDER>` saying how
+the token is presented — `bearer` (the default: `Authorization: Bearer`) or
+the header it goes in as it is (`x-api-key`). The deployment names the
+upstream, never the process: a request can only have the person's token at
+the provider that issued it. With the proxy off, a conversation entitled to
+such a model does not run (`model_not_allowed`): without the proxy the
+process would call the provider with the deployment's key, as the person's.
+Each model call's record says whose spend it is (`ModelCalled.credential`,
+[telemetry.md](telemetry.md)).
+
 ## What it does not do
 
 - **A skill's own CLI gets no token.** These tools run in the engine; nothing

@@ -81,6 +81,7 @@ from crucible.interactions.screens import ScreenRegistry
 from crucible.interactions.tooltrace import sweep_traces
 from crucible.loopguard import LoopGuard
 from crucible.mcp import CheckReport, McpLibrary, McpServers
+from crucible.model_proxy import ModelProxy
 from crucible.ports.agent import (
     AgentProfile,
     AgentRuntime,
@@ -89,7 +90,7 @@ from crucible.ports.agent import (
     ChainedCaptions,
     RuntimeControl,
 )
-from crucible.ports.agent.spec import TrustedAgent
+from crucible.ports.agent.spec import TrustedAgent, connection_credential
 from crucible.ports.attachments import FileKeeper, ReceivedFiles
 from crucible.ports.chat.flow import Flow
 from crucible.ports.chat.gateway import (
@@ -1036,6 +1037,23 @@ def build_app(settings: ImpiSettings) -> App:
                 "they can resolve",
                 settings.tools.server_url,
             )
+    model_proxy: ModelProxy | None = None
+    if settings.model_proxy_enabled:
+        if connections is None:
+            raise ValueError("MODEL_PROXY_ENABLED needs connections (CONNECTION_*): the proxy spends a person's connected account")
+        upstreams = settings.model_proxy_upstreams()
+        if not upstreams:
+            logger.warning("MODEL_PROXY_ENABLED, but no MODEL_PROXY_URL__<PROVIDER> names where an account's model is called")
+
+        def _may_use(agent: str, connection: str) -> bool:
+            # Only an agent whose profile lists a model on that provider's accounts.
+            try:
+                spec = profiles.get(agent)
+            except ProfileError:
+                return False
+            return any(option.credential == connection_credential(connection) for option in spec.models)
+
+        model_proxy = ModelProxy(upstreams, may_use=_may_use)
     tool_server = tools.build_server(
         directory=registry,
         interaction_svc=interactions.interaction_svc,
@@ -1054,6 +1072,7 @@ def build_app(settings: ImpiSettings) -> App:
         clock=runtime,
         session_proofs=session_proofs,
         turns=turns,
+        model_proxy=model_proxy,
     )
     # Scheduled work. Built after the units, because its dispatcher reads the
     # live {agent: AgentSink} map and its prompt runner the units' profiles.

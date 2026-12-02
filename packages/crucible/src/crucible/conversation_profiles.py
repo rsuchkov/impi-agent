@@ -32,10 +32,12 @@ from dataclasses import replace
 
 from crucible.ports.agent.runtime import AgentProfile
 from crucible.ports.agent.spec import (
+    CREDENTIAL_CONNECTION,
     CREDENTIAL_PLATFORM,
     AgentSpec,
     ModelOption,
     credential_kind,
+    credential_provider,
 )
 from crucible.ports.chat.gateway import (
     MCP_SCOPE_ACT,
@@ -79,6 +81,15 @@ class EntitledProfiles:
             # The tools both allow; the rest of the answer — the model among it — stays.
             entitlement = replace(entitlement, tools=shared_entitlement([entitlement, Entitlement(tools=by_credential)]).tools)
         env = self._tools.session_env(agent, runtime_session_id, entitlement.tools)
+        if credential_kind(option.credential) == CREDENTIAL_CONNECTION:
+            # The process calls the model through the engine, which signs the
+            # call with the person's account; without the proxy the process
+            # would call the provider with the deployment's key, as the
+            # person's — so the model does not run at all.
+            route = self._tools.model_proxy_env(credential_provider(option.credential), option.ref.partition("/")[0])
+            if route is None:
+                raise ModelNotAllowed(agent, option.ref, "the model proxy is off (MODEL_PROXY_ENABLED), and a person's account is called through it alone")
+            env = {**(env or {}), **route}
         # Only a tool the manifest advertises can be held back — the runtime's
         # built-ins are not in it and are declared as they are; the driver is
         # told nothing of a name it would only tell the model a falsehood about.

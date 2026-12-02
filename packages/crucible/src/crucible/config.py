@@ -18,6 +18,7 @@ from dotenv import dotenv_values
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from crucible.model_proxy import AUTH_BEARER, ModelUpstream
 from crucible.ports.agent.confinement import check_confinement_level
 from crucible.ports.agent.inherited_env import check_inherited_env
 from crucible.ports.agent.model_ref import check_model_ref, check_provider_has_model
@@ -94,6 +95,9 @@ class ToolSettings(BaseModel):
     # 0.0.0.0 and the caller needs a name that resolves on its own network.
     # Empty = they are the same thing, which is the single-container case.
     public_url: str = ""
+    # Whether the server also proxies model calls made with a person's own
+    # account (``crucible.model_proxy``); off, such a model is refused.
+    model_proxy: bool = False
 
     @property
     def server_url(self) -> str:
@@ -491,6 +495,14 @@ class Settings(BaseSettings):
     # Where agents reach the tool server, when that is not where it binds. Set
     # when the agents run in containers of their own; empty otherwise.
     tool_public_url: str = ""
+    # The model proxy (docs/connections.md "A model on the person's account"):
+    # a conversation entitled to a model on a person's connected account calls
+    # it through the tool server, which signs the call with the account. Off =
+    # such a model is refused. Where each connections provider's accounts are
+    # spent: MODEL_PROXY_URL__<PROVIDER> (the base URL the model's request
+    # path is appended to) and MODEL_PROXY_AUTH__<PROVIDER> (``bearer``, the
+    # default, or the header the token goes in — ``x-api-key``).
+    model_proxy_enabled: bool = False
     # How often the MCP servers' tools are compared with their snapshots again
     # (seconds; 0 = only when a server says they changed or the operator reloads).
     mcp_recheck_s: float = Field(default=300.0, ge=0)
@@ -932,7 +944,23 @@ class Settings(BaseSettings):
             max_grant_s_by_gateway=_seconds_by_gateway(self.tool_max_grant_s_by_gateway),
             approvers=tuple(a.strip() for a in self.tool_approvers.split(",") if a.strip()),
             public_url=self.tool_public_url,
+            model_proxy=self.model_proxy_enabled,
         )
+
+    def model_proxy_upstreams(self) -> dict[str, ModelUpstream]:
+        """Where the model proxy spends each connections provider's accounts:
+        MODEL_PROXY_URL__<PROVIDER> names the base URL, MODEL_PROXY_AUTH__<PROVIDER>
+        how the token is presented (``bearer`` unless set). The provider is the
+        key suffix, lower-cased with '_' back to '-', as the callers' names."""
+        merged = {**self._dotenv, **os.environ}
+        upstreams: dict[str, ModelUpstream] = {}
+        for key, url in merged.items():
+            if not key.startswith("MODEL_PROXY_URL__") or not url.strip():
+                continue
+            suffix = key[len("MODEL_PROXY_URL__"):]
+            auth = (self._override(f"MODEL_PROXY_AUTH__{suffix}") or AUTH_BEARER).strip().lower()
+            upstreams[suffix.lower().replace("_", "-")] = ModelUpstream(url=url.strip(), auth=auth)
+        return upstreams
 
     @property
     def integrations(self) -> IntegrationsSettings:

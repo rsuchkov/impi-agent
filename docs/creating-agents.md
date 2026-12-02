@@ -124,9 +124,12 @@ named in neither ends the turn before it starts with the notice
 that is the deployment's to settle. `credential` says what the model is called
 with: `platform`, the deployment's own key for the provider (the default, and
 always the agent's own model's), or `connection:<provider>`, the person's own
-account at the provider ([connections.md](connections.md)) — the engine's
-model proxy signs the call with the account the conversation's person
-connected, and the key never reaches the agent's process. A conversation on a
+account at the provider ([connections.md](connections.md) "A model on the
+person's account") — the engine's model proxy (`MODEL_PROXY_ENABLED`, with
+`MODEL_PROXY_URL__<PROVIDER>` naming the model's endpoint per connections
+provider) signs the call with the account the conversation's person
+connected, and the key never reaches the agent's process; with the proxy off
+such a model does not run. A conversation on a
 person's account falls back to nothing by itself (`fallback_models` would run
 on the platform's key); the entitlement may name fallbacks of its own. The
 process is started with the model as with its tools, so a change restarts it
