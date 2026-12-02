@@ -232,5 +232,7 @@ Create a bot account, copy its token, and put it in `.env`. See
   compose overlay names the variables it adds for the agents under a key of its
   own, because overlays cannot merge one list — and impi's
   `CONNECTION_<FIELD>__<NAME>`, because the providers a deployment connects
-  are named by the operator, open-ended, and each needs several fields. A new
-  family needs a reason that strong.
+  are named by the operator, open-ended, and each needs several fields — and
+  `MODEL_PROXY_<FIELD>__<PROVIDER>` for the same reason: where each of those
+  providers' accounts spend at a model is the operator's to name, per
+  provider, URL and auth each. A new family needs a reason that strong.

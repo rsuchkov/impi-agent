@@ -31,14 +31,7 @@ from collections.abc import Callable, Collection
 from dataclasses import replace
 
 from crucible.ports.agent.runtime import AgentProfile
-from crucible.ports.agent.spec import (
-    CREDENTIAL_CONNECTION,
-    CREDENTIAL_PLATFORM,
-    AgentSpec,
-    ModelOption,
-    credential_kind,
-    credential_provider,
-)
+from crucible.ports.agent.spec import AgentSpec, ModelOption
 from crucible.ports.chat.gateway import (
     MCP_SCOPE_ACT,
     MCP_SCOPES_ATTRIBUTE,
@@ -52,6 +45,12 @@ from crucible.ports.entitlement import (
     ModelNotAllowed,
     ProfileNarrowing,
     shared_entitlement,
+)
+from crucible.ports.turn import (
+    CREDENTIAL_CONNECTION,
+    CREDENTIAL_PLATFORM,
+    credential_kind,
+    credential_provider,
 )
 from crucible.tools.registry import ToolRegistry
 from crucible.tools.wiring import ToolWiring, declared
@@ -86,7 +85,7 @@ class EntitledProfiles:
             # call with the person's account; without the proxy the process
             # would call the provider with the deployment's key, as the
             # person's — so the model does not run at all.
-            route = self._tools.model_proxy_env(credential_provider(option.credential), option.ref.partition("/")[0])
+            route = self._tools.model_proxy_route(credential_provider(option.credential), option.ref.partition("/")[0])
             if route is None:
                 raise ModelNotAllowed(agent, option.ref, "the model proxy is off (MODEL_PROXY_ENABLED), and a person's account is called through it alone")
             env = {**(env or {}), **route}

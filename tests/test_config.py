@@ -382,7 +382,7 @@ def test_the_grant_ceiling_by_gateway_is_read_as_pairs(tmp_path) -> None:
 
 
 def test_the_model_proxys_upstreams_are_read_per_connections_provider(monkeypatch) -> None:
-    from crucible.model_proxy import ModelUpstream
+    from crucible.config import ModelUpstream
 
     monkeypatch.setenv("MODEL_PROXY_ENABLED", "true")
     monkeypatch.setenv("MODEL_PROXY_URL__OPENAI_PERSONAL", "https://api.openai.com/v1")
@@ -390,9 +390,9 @@ def test_the_model_proxys_upstreams_are_read_per_connections_provider(monkeypatc
     monkeypatch.setenv("MODEL_PROXY_AUTH__ANTHROPIC", "x-api-key")
     monkeypatch.setenv("MODEL_PROXY_URL__EMPTY", "")
     settings = _settings(dotenv_path="/dev/null")
-    assert settings.tools.model_proxy is True
+    assert settings.tools.model_proxy_enabled is True
     assert settings.model_proxy_upstreams() == {
         "openai-personal": ModelUpstream("https://api.openai.com/v1"),
         "anthropic": ModelUpstream("https://api.anthropic.com", auth="x-api-key"),
     }
-    assert _settings(dotenv_path="/dev/null", model_proxy_enabled=False).tools.model_proxy is False
+    assert _settings(dotenv_path="/dev/null", model_proxy_enabled=False).tools.model_proxy_enabled is False

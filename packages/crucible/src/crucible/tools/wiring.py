@@ -307,12 +307,12 @@ class ToolWiring:
         self.allowlists[spec.name] = frozenset(advertised)
         return self.registry.write_manifest(self.manifests_dir, spec.name, advertised)
 
-    def model_proxy_env(self, connection: str, provider: str) -> dict[str, str] | None:
+    def model_proxy_route(self, connection: str, provider: str) -> dict[str, str] | None:
         """What a conversation's process is started with to call ``provider``'s
         models through the tool server's model proxy, on the person's account
         at ``connection`` (``crucible.model_proxy``); None when the proxy is
         off, or there is no tool server to carry it — such a model cannot run."""
-        if self.registry is None or not self._tools.model_proxy:
+        if self.registry is None or not self._tools.model_proxy_enabled:
             return None
         return model_proxy_env(self._tools.server_url, connection, provider)
 
@@ -365,9 +365,9 @@ class ToolWiring:
     ) -> ToolServer | None:
         if self.registry is None:
             return None
-        if self._tools.model_proxy != (model_proxy is not None):
+        if self._tools.model_proxy_enabled != (model_proxy is not None):
             raise ValueError(
-                "ToolSettings(model_proxy=…) and build_server(model_proxy=…) disagree: a conversation "
+                "ToolSettings(model_proxy_enabled=…) and build_server(model_proxy=…) disagree: a conversation "
                 "is entitled to a model on a person's account exactly when the server can proxy the call"
             )
         if model_proxy is not None and connections is None:

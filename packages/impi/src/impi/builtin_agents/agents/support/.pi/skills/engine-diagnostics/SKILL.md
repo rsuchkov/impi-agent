@@ -68,6 +68,13 @@ edits need only a reload.
 The **engine itself refuses to start** on a setting it cannot honour, and says
 which in the first lines of `impi logs`:
 
+- `MODEL_PROXY_ENABLED needs connections (CONNECTION_*)`: the model proxy
+  spends a person's connected account, so it needs a connections provider
+  configured; set one up (the connections skill) or turn the proxy off. An
+  engine that starts but logs `MODEL_PROXY_ENABLED, but no
+  MODEL_PROXY_URL__<PROVIDER> names where an account's model is called` has
+  the proxy on with nowhere to send a call: every such model is refused
+  (`no_upstream`) until the operator names the endpoint;
 - on MongoDB, after an update that made `sessions.runtime_session_id` unique:
   Mongo will not change an index in place, so the operator runs
   `db.sessions.dropIndex("runtime_session_id_1")` once, then starts again
@@ -175,6 +182,12 @@ agent-containers skill's "forgot everything" diagnosis does not apply.
   `not_admitted`, seen by that person alone) — the application's admission
   rule did not let the turn run; not the engine's doing, and not a failure.
   A scheduled run of such an agent ends as `not_admitted` for the same reason.
+- "This conversation was given a model the agent may not run" (notice code
+  `model_not_allowed`) — the application entitled the conversation to a model
+  the agent's `runtime.models` does not list (or to one on the person's own
+  account while the model proxy is off, `MODEL_PROXY_ENABLED`); nothing ran.
+  The deployment settles it: list the model in `agent.yaml`, or turn the proxy
+  on with `MODEL_PROXY_URL__<PROVIDER>` set. Not the engine's failure.
 - "This turn ran past its time limit and was stopped" (notice code `timeout`)
   — the turn's active time hit `runtime.timeout`. The next turn's prompt is told
   which tool calls the stopped one finished and which was still running without
@@ -562,9 +575,12 @@ attaches the file again.
 
 The engine writes one JSON line per event on the logger `impi.telemetry`
 (`TELEMETRY_LOG`, on by default; `docs/telemetry.md`): `turn_ended` (agent,
-gateway, user, outcome, notice, duration, the model that answered, the tools
-called, `usage` with tokens and pi's cost estimate), `model_called` (one per
-answer of the model within a turn, with that answer's `usage`), `tool_called`
+gateway, user, outcome — `off_schema` when an engine-started turn's answer
+missed the shape it asked for — notice, duration, the model that answered,
+the tools called, `usage` with tokens and pi's cost estimate), `model_called`
+(one per answer of the model within a turn, with that answer's `usage` and
+`credential`: `platform`, the deployment's key, or `connection:<provider>`,
+the person's own account — whose spend it is), `tool_called`
 (with the outcome word — `ok`, `error`, `denied`, `not_allowed`, …),
 `card_answered`, `mcp_called`, `mcp_checked`, `task_ran`,
 `connection_changed`, `mcp_grant_changed` (only from an application running the

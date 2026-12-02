@@ -121,8 +121,6 @@ TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
 RESULT_TASK = "task"
 # One request may weigh this much: a question and its arguments, no files.
 MAX_BODY_BYTES = 1024 * 1024
-# How much of an agent's answer goes back to the client.
-ANSWER_MAX = 100_000
 # How long a call that runs a turn is held open for a client without tasks
 # before it is answered with where the turn stands: under the minute some
 # clients cut a call at.

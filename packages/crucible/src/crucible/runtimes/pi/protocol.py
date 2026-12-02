@@ -282,7 +282,7 @@ def proxied_ref(ref: str) -> str:
     return f"{provider}{PROXIED_PROVIDER_SUFFIX}/{model}"
 
 
-def own_ref(ref: str) -> str:
+def unproxied_ref(ref: str) -> str:
     """``provider/model`` as the engine knows it, whatever the process called it."""
     provider, sep, model = ref.partition("/")
     if provider.endswith(PROXIED_PROVIDER_SUFFIX):

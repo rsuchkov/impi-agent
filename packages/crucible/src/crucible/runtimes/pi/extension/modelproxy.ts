@@ -56,6 +56,7 @@ export default async function (pi: ExtensionAPI) {
     apiKey: proof || "proxy",
     api: catalog[0].api as never,
     headers: {
+      "X-Tool-Token": process.env.TOOL_TOKEN || "",
       "X-Runtime-Session": process.env.RUNTIME_SESSION_ID || "",
       "X-Session-Proof": proof,
     },

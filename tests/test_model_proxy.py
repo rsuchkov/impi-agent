@@ -6,9 +6,11 @@ from dataclasses import dataclass
 
 import aiohttp
 import pytest
+import yarl
 from aiohttp import web
 
-from crucible.model_proxy import ModelProxy, ModelUpstream, model_proxy_env
+from crucible.config import ModelUpstream
+from crucible.model_proxy import ModelProxy, model_proxy_env
 from crucible.ports.agent.runtime import MODEL_PROXY_ENV
 from crucible.ports.connections import (
     REASON_NEVER,
@@ -90,6 +92,8 @@ class _Access:
 
 async def _server(port: int, proxy: ModelProxy, access: _Access, *, turns: TurnRegistry, proofs: SessionProofBook | None = None) -> ToolServer:
     async def resolver(agent: str, rsid: str):
+        if rsid == "assistant--shared":
+            return SessionConversation("C2", "u-7", kind="channel", direct=False, gateway="mattermost")
         return SessionConversation("C1", "u-7" if rsid == "assistant--conv" else "", kind="dm", direct=True, gateway="mattermost")
 
     server = ToolServer(
@@ -106,10 +110,10 @@ async def test_a_model_call_is_signed_with_the_persons_account_and_streamed_back
     await upstream.start(8611)
     access = _Access()
     turns = TurnRegistry()
-    proxy = ModelProxy({"openai": ModelUpstream("http://127.0.0.1:8611/v1")}, may_use=lambda agent, c: c == "openai")
+    proxy = ModelProxy({"openai": ModelUpstream("http://127.0.0.1:8611/v1")})
     server = await _server(8612, proxy, access, turns=turns)
     try:
-        async with turns.bind("assistant--conv", TurnScope(turn_id="t1")), aiohttp.ClientSession() as s:
+        async with turns.bind("assistant--conv", TurnScope(turn_id="t1", credential="connection:openai")), aiohttp.ClientSession() as s:
             async with s.post("http://127.0.0.1:8612/models/openai/responses?stream=true", json={"model": "gpt-5"}, headers=HEADERS) as resp:
                 assert resp.status == 200 and resp.headers["Content-Type"] == "text/event-stream"
                 assert await resp.read() == b"data: one\n\ndata: two\n\n"
@@ -132,7 +136,7 @@ async def test_a_token_the_provider_refuses_ends_that_connection_and_asks_for_it
     proxy = ModelProxy({"anthropic": ModelUpstream("http://127.0.0.1:8613", auth="x-api-key")})
     server = await _server(8614, proxy, access, turns=turns)
     try:
-        scope = TurnScope(turn_id="t1")
+        scope = TurnScope(turn_id="t1", credential="connection:anthropic")
         async with turns.bind("assistant--conv", scope), aiohttp.ClientSession() as s:
             async with s.post("http://127.0.0.1:8614/models/anthropic/v1/messages", json={}, headers=HEADERS) as resp:
                 assert resp.status == 401
@@ -148,7 +152,7 @@ async def test_a_token_the_provider_refuses_ends_that_connection_and_asks_for_it
 async def test_the_proxys_refusals(monkeypatch) -> None:
     turns = TurnRegistry()
     proofs = SessionProofBook()
-    proxy = ModelProxy({"openai": ModelUpstream("http://127.0.0.1:1")}, may_use=lambda agent, c: c == "openai")
+    proxy = ModelProxy({"openai": ModelUpstream("http://127.0.0.1:1")})
     access = _Access(connected=False)
     server = await _server(8615, proxy, access, turns=turns, proofs=proofs)
     proof = proofs.issue("assistant--conv")
@@ -156,32 +160,44 @@ async def test_the_proxys_refusals(monkeypatch) -> None:
     try:
         async with aiohttp.ClientSession() as s:
             async def call(path: str, headers: dict) -> tuple[int, dict]:
-                async with s.post(f"http://127.0.0.1:8615{path}", json={}, headers=headers) as resp:
+                url = yarl.URL(f"http://127.0.0.1:8615{path}", encoded=True)  # as written, dots and all
+                async with s.post(url, json={}, headers=headers) as resp:
                     return resp.status, await resp.json()
 
             assert (await call("/models/openai/responses", {**proven, "X-Tool-Token": "nope"}))[0] == 401  # not an agent's token
             assert (await call("/models/openai/responses", {**proven, "X-Session-Proof": "wrong"}))[0] == 403  # session not proven
             status, body = await call("/models/openai/responses", proven)
             assert (status, body["error"]) == (403, "no turn is running")  # a model is called within a turn alone
-            async with turns.bind("assistant--conv", TurnScope(turn_id="t1")):
+            on_account = TurnScope(turn_id="t1", credential="connection:openai")
+            async with turns.bind("assistant--conv", on_account):
                 status, body = await call("/models/openai/responses", {**proven, "X-Runtime-Session": "assistant--nobody"})
                 assert status == 403  # the other session's turn is not running either
-            async with turns.bind("assistant--nobody", TurnScope(turn_id="t2")):
+            async with turns.bind("assistant--conv", TurnScope(turn_id="t2")):
+                status, body = await call("/models/openai/responses", proven)
+                assert status == 403 and "does not run on that account" in body["error"]  # a turn on the platform's key
+            async with turns.bind("assistant--conv", TurnScope(turn_id="t2b", credential="connection:gitlab")):
+                status, body = await call("/models/openai/responses", proven)
+                assert status == 403 and "does not run on that account" in body["error"]  # another provider's account
+            async with turns.bind("assistant--nobody", TurnScope(turn_id="t3", credential="connection:openai")):
                 status, body = await call("/models/openai/responses", {**proven, "X-Runtime-Session": "assistant--nobody", "X-Session-Proof": proofs.issue("assistant--nobody")})
                 assert status == 403 and "acts for nobody" in body["error"]  # no person behind the conversation
-            async with turns.bind("assistant--conv", TurnScope(turn_id="t3")):
+            async with turns.bind("assistant--shared", TurnScope(turn_id="t3b", credential="connection:openai")):
+                status, body = await call("/models/openai/responses", {**proven, "X-Runtime-Session": "assistant--shared", "X-Session-Proof": proofs.issue("assistant--shared")})
+                assert status == 403 and "own conversation alone" in body["error"]  # a conversation several people read
+            async with turns.bind("assistant--conv", TurnScope(turn_id="t4", credential="connection:gitlab")):
                 status, body = await call("/models/gitlab/responses", proven)
                 assert (status, body["error"]["type"]) == (404, "no_upstream")
+            async with turns.bind("assistant--conv", on_account):
+                status, body = await call("/models/openai/../admin/x", proven)
+                assert (status, body["error"]["type"]) == (400, "bad_path")  # the path stays under the endpoint
+                status, body = await call("/models/openai/%2e%2e/admin/x", proven)
+                assert (status, body["error"]["type"]) == (400, "bad_path")
+                status, body = await call("/models/openai/v1//responses", proven)
+                assert (status, body["error"]["type"]) == (400, "bad_path")
                 status, body = await call("/models/openai/responses", proven)
                 assert (status, body["error"]["type"]) == (401, "not_connected")  # the person has no account there
-            proxy_limited = ModelProxy({"openai": ModelUpstream("http://127.0.0.1:1")}, may_use=lambda agent, c: False)
-            server._model_proxy = proxy_limited  # type: ignore[attr-defined]
-            async with turns.bind("assistant--conv", TurnScope(turn_id="t4")):
-                status, body = await call("/models/openai/responses", proven)
-                assert (status, body["error"]["type"]) == (403, "not_allowed")  # the agent's profile lists no such model
-            server._model_proxy = proxy  # type: ignore[attr-defined]
             access.connected = True
-            async with turns.bind("assistant--conv", TurnScope(turn_id="t5")):
+            async with turns.bind("assistant--conv", on_account):
                 status, body = await call("/models/openai/responses", proven)
                 assert (status, body["error"]["type"]) == (502, "upstream_unreachable")
     finally:
@@ -198,7 +214,7 @@ def test_the_server_with_a_proxy_needs_connections_and_the_settings_to_agree(tmp
     from crucible.tools import ToolWiring
 
     on = ToolWiring(
-        ToolSettings(enabled=True, server_host="127.0.0.1", server_port=8422, max_grant_s=900, model_proxy=True),
+        ToolSettings(enabled=True, server_host="127.0.0.1", server_port=8422, max_grant_s=900, model_proxy_enabled=True),
         registry=ToolRegistry(()), data_dir=str(tmp_path), interactivity_on=False, connections_on=True,
     )
     build = {"directory": FakeDirectory(AGENTS), "interaction_svc": None, "dotenv_path": str(tmp_path / "none.env")}
@@ -210,5 +226,5 @@ def test_the_server_with_a_proxy_needs_connections_and_the_settings_to_agree(tmp
     )
     with pytest.raises(ValueError, match="disagree"):
         off.build_server(**build, connections=lambda a, u, g, t: None, model_proxy=ModelProxy({}))  # type: ignore[arg-type]
-    assert off.model_proxy_env("openai", "openai") is None
-    assert on.model_proxy_env("openai", "openai") == model_proxy_env("http://127.0.0.1:8422", "openai", "openai")
+    assert off.model_proxy_route("openai", "openai") is None
+    assert on.model_proxy_route("openai", "openai") == model_proxy_env("http://127.0.0.1:8422", "openai", "openai")

@@ -102,7 +102,8 @@ class AgentProfile(Protocol):
 # its model through the engine with a person's own account instead of at the
 # provider with the deployment's key (JSON: ``url``, the base URL to call the
 # model's provider at; ``provider``, the model provider it stands in for).
-# Unset for a process that calls its model itself. Set by ``crucible.model_proxy``.
+# Unset for a process that calls its model itself; set through the tool
+# wiring's route when the conversation's profile is built.
 MODEL_PROXY_ENV = "RUNTIME_MODEL_PROXY"
 
 # What a runtime tells the model when a turn reaches the profile's

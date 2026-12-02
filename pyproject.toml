@@ -460,7 +460,7 @@ forbidden_modules = [
 [[tool.importlinter.contracts]]
 name = "Constant-time comparison and log redaction are leaves — they import nothing of the workspace"
 type = "forbidden"
-source_modules = ["crucible.constant_time", "crucible.content_types", "crucible.redaction", "crucible.tool_manifests"]
+source_modules = ["crucible.answer_shape", "crucible.constant_time", "crucible.content_types", "crucible.redaction", "crucible.tool_manifests"]
 forbidden_modules = [
     "crucible.approvals",
     "crucible.attachments",
@@ -589,6 +589,26 @@ forbidden_modules = [
     "crucible.tools",
     "mattermostautodriver",
     "slack_bolt",
+]
+
+[[tool.importlinter.contracts]]
+name = "The model proxy speaks through the ports and the settings — no runtime, gateway, flow, store or tool machinery"
+type = "forbidden"
+source_modules = ["crucible.model_proxy"]
+forbidden_modules = [
+    "crucible.approvals",
+    "crucible.attachments",
+    "crucible.connections",
+    "crucible.flows",
+    "crucible.gateways",
+    "crucible.interactions",
+    "crucible.mcp",
+    "crucible.profiles",
+    "crucible.runtimes",
+    "crucible.scheduler",
+    "crucible.skills",
+    "crucible.store",
+    "crucible.tools",
 ]
 
 [[tool.importlinter.contracts]]

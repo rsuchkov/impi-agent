@@ -90,7 +90,7 @@ from crucible.ports.agent import (
     ChainedCaptions,
     RuntimeControl,
 )
-from crucible.ports.agent.spec import TrustedAgent, connection_credential
+from crucible.ports.agent.spec import TrustedAgent
 from crucible.ports.attachments import FileKeeper, ReceivedFiles
 from crucible.ports.chat.flow import Flow
 from crucible.ports.chat.gateway import (
@@ -1044,16 +1044,7 @@ def build_app(settings: ImpiSettings) -> App:
         upstreams = settings.model_proxy_upstreams()
         if not upstreams:
             logger.warning("MODEL_PROXY_ENABLED, but no MODEL_PROXY_URL__<PROVIDER> names where an account's model is called")
-
-        def _may_use(agent: str, connection: str) -> bool:
-            # Only an agent whose profile lists a model on that provider's accounts.
-            try:
-                spec = profiles.get(agent)
-            except ProfileError:
-                return False
-            return any(option.credential == connection_credential(connection) for option in spec.models)
-
-        model_proxy = ModelProxy(upstreams, may_use=_may_use)
+        model_proxy = ModelProxy(upstreams)
     tool_server = tools.build_server(
         directory=registry,
         interaction_svc=interactions.interaction_svc,

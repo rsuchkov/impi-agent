@@ -8,7 +8,7 @@ loop stays testable without any of them.
 import logging
 from collections.abc import Callable, Mapping
 
-from crucible.answer_shape import shaped
+from crucible.answer_shape import shaped_or_none
 from crucible.flows.coalescer import MessageCoalescer
 from crucible.gateways.delegation import DelegationChatClient
 from crucible.gateways.http import HttpHub
@@ -101,7 +101,7 @@ class SinkTurnDispatcher:
         kept = DelegationChatClient() if request.reply == REPLY_RETURN else None
         outcome = await sink.submit_tracked(message, kept if kept is not None else target.chat_for(gateway))
         text = kept.answer if kept is not None else ""
-        data = shaped(text, request.output_schema)[0] if kept is not None and request.output_schema is not None and text else None
+        data = shaped_or_none(text, request.output_schema) if kept is not None else None
         flags = frozenset(message.turn.flags) if message.turn is not None else frozenset()
         return TurnResult(outcome, text=text, flags=flags, data=data)
 

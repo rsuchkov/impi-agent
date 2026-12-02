@@ -121,7 +121,7 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   starts by itself — a scheduled task, an event the application reports, the
   answer to a task one agent handed another — with the `EventReport` it is
   about and the `TurnScope` it runs under), `TurnDispatcher` (runs it where
-  the agent lives and answers with the outcome; the http hub is one, an
+  the agent lives and answers with a `TurnResult`, the outcome and what it said; the http hub is one, an
   application's sink dispatcher another; `ConversationBusy` when the
   conversation is mid-turn and the request may be made again),
   `requested_message` (the one way a request becomes the sink's message).

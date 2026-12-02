@@ -67,8 +67,9 @@ class TurnRequest:
     # request a task was finds it by this.
     task_id: str = ""
     # Where the answer goes (``REPLY_*``): posted into the conversation, or
-    # returned to the caller alone — nothing is posted, and a card the turn
-    # raises finds nobody to answer it.
+    # returned to the caller alone — nothing is posted on a chat gateway, and
+    # a card the turn raises finds nobody to answer it; the http gateway
+    # journals the turn either way, its journal being the conversation.
     reply: str = REPLY_POST
     # The directory the agent's process works in for this turn, "" for its
     # own: a step of a process gets an empty directory of its own, the one

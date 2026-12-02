@@ -27,8 +27,8 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from crucible.ports.agent.runtime import AgentProfile
-from crucible.ports.agent.spec import CREDENTIAL_PLATFORM
 from crucible.ports.chat.types import IncomingMessage
+from crucible.ports.turn import CREDENTIAL_PLATFORM
 
 
 @dataclass(frozen=True)

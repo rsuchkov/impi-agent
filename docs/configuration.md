@@ -330,7 +330,7 @@ which is separate: it decides whether the generated overlay is merged at all.
 | `TOOL_SERVER_HOST` | `127.0.0.1` | tool-server bind host |
 | `TOOL_SERVER_PORT` | `8422` | tool-server port |
 | `TOOL_PUBLIC_URL` | `""` | what agents should CALL, when that is not where it binds (set with agent containers) |
-| `MODEL_PROXY_ENABLED` | `false` | the model proxy on the tool server: a conversation entitled to a model on a person's connected account calls it through the engine, which signs the call with the account ([connections.md](connections.md) "A model on the person's account"); off, such a model is refused |
+| `MODEL_PROXY_ENABLED` | `false` | the model proxy on the tool server: a conversation entitled to a model on a person's connected account calls it through the engine, which signs the call with the account ([connections.md](connections.md) "A model on the person's account"); off, such a model is refused. Needs a connections provider (`CONNECTION_*`): the engine refuses to start otherwise, and only warns when no `MODEL_PROXY_URL__<PROVIDER>` is set |
 | `MODEL_PROXY_URL__<PROVIDER>`, `MODEL_PROXY_AUTH__<PROVIDER>` | unset | per connections provider: the base URL the model's request path is appended to, and how the token is presented — `bearer` (default) or the header it goes in (`x-api-key`) |
 
 Individual tools read their own settings from `TOOL_<TOOL>_*` keys (loaded by the

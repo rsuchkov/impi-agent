@@ -303,10 +303,13 @@ proxy**, on the tool server's port, with its session and proof on every
 request — under a provider of its own in the process, `<provider>-via-engine`
 with the built-in catalog copied, since the runtime would otherwise prefer a
 login the deployment holds for the provider itself (the engine reads the
-model's name back for its records, so it is still `openai/gpt-5` everywhere else); the proxy — past the same doors as a tool call: the agent's token,
-the proven session, a turn running on it, the person the conversation is
-with, and the agent's profile listing a model on that provider's accounts —
-takes the person's token out of the store for that one request, signs the
+model's name back for its records, so it is still `openai/gpt-5` everywhere
+else); the proxy — past the same doors as a tool call: the agent's token, the
+proven session, a turn running on it, the person the conversation is with and
+theirs alone, and the turn's own credential (the flow writes what the
+conversation's model is called with on the turn's scope, so a process on the
+deployment's key naming an account by hand is refused) — takes the person's
+token out of the store for that one request, signs the
 request with it and streams the model's answer back. A token the provider
 refuses (401) ends that connection as it would for a tool, and the turn is
 flagged `connection_wanted:<provider>` for the application's Connect button.

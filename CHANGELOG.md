@@ -14,7 +14,8 @@ when a release is cut, and `impi update` shows the target version's section.
   agent as a step of its own process reads what the agent said without
   reading the conversation. `TurnRequest` takes three more fields for such a
   step: `reply=REPLY_RETURN` keeps the answer for the caller and posts
-  nothing into the conversation; `cwd` is the directory the agent's process
+  nothing into the conversation on a chat gateway (the http gateway journals
+  the turn either way: its journal is the conversation); `cwd` is the directory the agent's process
   works in for this turn, writable to a confined process and restarting the
   process when it changes, as another profile does; `output_schema` is a
   JSON schema the answer must match — the flow reads the final text as JSON
@@ -54,8 +55,11 @@ when a release is cut, and `impi update` shows the target version's section.
   engine's model proxy on the tool server (`crucible.model_proxy`,
   `/models/<connection>/…`), which — behind the doors a tool call passes: the
   agent's token, the proven session, a turn running on it, the person the
-  conversation is with, and the agent's profile listing such a model
-  (`may_use`) — takes the person's token out of `Connections` for that one
+  conversation is with and theirs alone, and the turn's own credential — the
+  flow writes what the conversation's model is called with on the turn's scope
+  (`TurnScope.credential`), so a process on the deployment's key naming an
+  account by hand is refused, whatever its agent's profile lists — takes the
+  person's token out of `Connections` for that one
   request, signs it in the upstream's form and streams the answer back; a 401
   ends the connection and flags `connection_wanted:<provider>`, a person with
   no account there is refused with the same flag. Off by default:

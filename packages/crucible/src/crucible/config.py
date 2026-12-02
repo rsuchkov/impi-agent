@@ -10,6 +10,7 @@ import os
 import re
 import socket
 from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
@@ -18,7 +19,6 @@ from dotenv import dotenv_values
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from crucible.model_proxy import AUTH_BEARER, ModelUpstream
 from crucible.ports.agent.confinement import check_confinement_level
 from crucible.ports.agent.inherited_env import check_inherited_env
 from crucible.ports.agent.model_ref import check_model_ref, check_provider_has_model
@@ -73,6 +73,21 @@ def _seconds_by_gateway(raw: str) -> dict[str, int]:
     return out
 
 
+# How a model upstream takes the token: ``bearer`` is ``Authorization: Bearer``;
+# any other word is the header the token goes in as it is (``x-api-key``).
+AUTH_BEARER = "bearer"
+
+
+@dataclass(frozen=True)
+class ModelUpstream:
+    """Where a connections provider's accounts are spent by the model proxy
+    (``crucible.model_proxy``): the base URL the runtime's request path is
+    appended to, and how the token is presented."""
+
+    url: str
+    auth: str = AUTH_BEARER
+
+
 class ToolSettings(BaseModel):
     """Tool-SERVER config as its own model (not per-tool settings — those belong
     to each tool). Bound from flat env names on Settings (see ``Settings.tools``)
@@ -97,7 +112,7 @@ class ToolSettings(BaseModel):
     public_url: str = ""
     # Whether the server also proxies model calls made with a person's own
     # account (``crucible.model_proxy``); off, such a model is refused.
-    model_proxy: bool = False
+    model_proxy_enabled: bool = False
 
     @property
     def server_url(self) -> str:
@@ -944,7 +959,7 @@ class Settings(BaseSettings):
             max_grant_s_by_gateway=_seconds_by_gateway(self.tool_max_grant_s_by_gateway),
             approvers=tuple(a.strip() for a in self.tool_approvers.split(",") if a.strip()),
             public_url=self.tool_public_url,
-            model_proxy=self.model_proxy_enabled,
+            model_proxy_enabled=self.model_proxy_enabled,
         )
 
     def model_proxy_upstreams(self) -> dict[str, ModelUpstream]:

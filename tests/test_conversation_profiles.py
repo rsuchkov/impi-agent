@@ -11,8 +11,9 @@ from crucible.config import ToolSettings
 from crucible.conversation_profiles import EntitledProfiles
 from crucible.ports.agent import AgentSpec
 from crucible.ports.agent.runtime import MODEL_PROXY_ENV
-from crucible.ports.agent.spec import ModelOption, connection_credential
+from crucible.ports.agent.spec import ModelOption
 from crucible.ports.entitlement import Entitlement, ModelNotAllowed
+from crucible.ports.turn import connection_credential
 from crucible.runtimes.pi.profiles import (
     PiProfile,
     build_pi_profile,
@@ -24,9 +25,9 @@ from crucible.tools import ToolWiring
 from impi.engine_tools import engine_tool_registry
 
 
-def _wiring(tmp_path: Path, *, enabled: bool = True, model_proxy: bool = False) -> tuple[ToolWiring, AgentSpec]:
+def _wiring(tmp_path: Path, *, enabled: bool = True, model_proxy_enabled: bool = False) -> tuple[ToolWiring, AgentSpec]:
     wiring = ToolWiring(
-        ToolSettings(enabled=enabled, server_host="127.0.0.1", server_port=8422, max_grant_s=900, model_proxy=model_proxy),
+        ToolSettings(enabled=enabled, server_host="127.0.0.1", server_port=8422, max_grant_s=900, model_proxy_enabled=model_proxy_enabled),
         registry=engine_tool_registry(), data_dir=str(tmp_path), interactivity_on=True,
     )
     spec = AgentSpec(
@@ -408,7 +409,7 @@ def test_a_conversation_runs_on_the_model_it_is_entitled_to_when_the_profile_all
 
 
 def test_a_model_on_the_persons_account_takes_that_credentials_tools_and_no_fallback(tmp_path: Path) -> None:
-    wiring, spec = _wiring(tmp_path, model_proxy=True)
+    wiring, spec = _wiring(tmp_path, model_proxy_enabled=True)
     spec = _with_models(spec)
     base = _agent_profile(wiring, spec)
     profiles = EntitledProfiles(wiring, narrow_pi_profile, spec_of=lambda name: spec)

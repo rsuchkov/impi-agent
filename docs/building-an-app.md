@@ -412,7 +412,7 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   better per conversation — the person's group was given some of the agent's
   tools and not others, the conversation runs inside a system the model
   should be told about in words it must trust — hand the flow
-  `AgentFlow(..., entitlements=…, conversation_profiles=EntitledProfiles(tools, narrow_pi_profile))`:
+  `AgentFlow(..., entitlements=…, conversation_profiles=EntitledProfiles(tools, narrow_pi_profile, spec_of=…))`:
   an `EntitlementSource` (`crucible.ports.entitlement`) whose
   `entitlement(agent, msg, *, tools=None)` answers, from the message that
   opens the turn, an `Entitlement(tools=…, instructions=…)` — `tools` the names this
@@ -483,11 +483,12 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   the agent's own. `GatewayEntitlements` names no model; the inner source's is
   followed. A model on a person's account runs through the engine's model
   proxy on the tool server (`crucible.model_proxy`): `build_server(model_proxy=
-  ModelProxy(settings.model_proxy_upstreams(), may_use=…))` when
-  `MODEL_PROXY_ENABLED` (the `ToolSettings.model_proxy` flag and the argument
-  must agree, and `connections=` is needed), `may_use(agent, connection)` your
-  rule for whether the agent's profile lists a model on that provider's
-  accounts; `EntitledProfiles` puts the route into such a conversation's process
+  ModelProxy(settings.model_proxy_upstreams()))` when `MODEL_PROXY_ENABLED`
+  (`ToolSettings.model_proxy_enabled` and the argument must agree, and
+  `connections=` is needed); the server lets a call through for the account the
+  turn runs on alone — the flow writes the conversation's credential on the
+  turn's scope (`TurnScope.credential`) — and in a conversation that is one
+  person's; `EntitledProfiles` puts the route into such a conversation's process
   environment (`RUNTIME_MODEL_PROXY`) and refuses the model when the proxy is
   off ([connections.md](connections.md) "A model on the person's account").
   **Tools the model is not told about until it asks.** Every tool a
@@ -705,8 +706,9 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   a `connection_wanted:<provider>` among them); and `data`, below. Three
   fields of the request shape a turn that is **a step of a program's own
   process** rather than a message to a conversation: `reply=REPLY_RETURN`
-  keeps the answer for the caller and posts nothing into the conversation
-  (the agent's memory still moves; a card the turn raises finds nobody to
+  keeps the answer for the caller and posts nothing into the conversation on
+  a chat gateway — the http gateway journals the turn either way, its journal
+  being the conversation — (the agent's memory still moves; a card the turn raises finds nobody to
   answer it, so such a turn is for reads and for tools that need no
   approval); `cwd` is the directory the agent's process works in for this
   turn — an empty directory of the program's own per step is the usual

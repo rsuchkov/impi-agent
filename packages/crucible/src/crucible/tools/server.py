@@ -34,7 +34,7 @@ from crucible.ports.chat.directory import AgentDirectory, EntitledDirectory
 from crucible.ports.chat.files import FileService
 from crucible.ports.chat.interactions import InteractionService
 from crucible.ports.chat.types import CallPreview, CannotRun
-from crucible.ports.connections import ConnectionAccessFactory
+from crucible.ports.connections import ConnectionAccessFactory, acts_for_one_person
 from crucible.ports.conversation import ConversationResolver, SessionConversation
 from crucible.ports.delegation import DelegationService, parent_turn_of
 from crucible.ports.tasks import TaskService
@@ -46,7 +46,7 @@ from crucible.ports.telemetry import (
     ToolCalled,
     content_text,
 )
-from crucible.ports.turn import TurnScopes
+from crucible.ports.turn import TurnScopes, connection_credential
 from crucible.tools.base import (
     CAP_CONFIRMATION,
     SPEAKS_TO_USER_NOTE,
@@ -312,10 +312,22 @@ class ToolServer:
             # between turns has nothing to answer, and nobody to spend for.
             logger.warning("model call on %s: agent %s has no turn on session %s; refused", connection, agent, runtime_session_id)
             return web.json_response({"error": "no turn is running"}, status=403)
+        if turn.credential != connection_credential(connection):
+            # The conversation was entitled to run on that account, or it was
+            # not: the flow wrote the turn's credential on its scope, and a
+            # process on the platform's key naming an account by hand is
+            # refused here, whatever its agent's profile lists.
+            logger.warning("model call on %s: agent %s's turn %s does not run on those accounts; refused", connection, agent, turn.turn_id)
+            return web.json_response({"error": "this turn does not run on that account"}, status=403)
         conversation = (
             await self._conversation_resolver(agent, runtime_session_id)
             if self._conversation_resolver is not None else None
         )
+        if conversation is not None and not acts_for_one_person(turn, direct=conversation.direct):
+            # A person's account is spent where the conversation is theirs
+            # alone, as every tool that acts as the person holds.
+            logger.warning("model call on %s: agent %s's conversation is not one person's; refused", connection, agent)
+            return web.json_response({"error": "a person's account is used in their own conversation alone"}, status=403)
         access = (
             self._connections(agent, conversation.user_id, conversation.gateway, turn)
             if self._connections is not None and conversation is not None and conversation.user_id else None

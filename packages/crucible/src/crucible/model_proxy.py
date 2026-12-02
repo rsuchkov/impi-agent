@@ -20,12 +20,12 @@ process cannot have an unrelated account's token tried at a model's door.
 
 import json
 import logging
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping
 
 import aiohttp
 from aiohttp import web
 
+from crucible.config import AUTH_BEARER, ModelUpstream
 from crucible.ports.agent.runtime import MODEL_PROXY_ENV
 from crucible.ports.connections import ConnectionAccess, NotConnected, connection_wanted
 from crucible.ports.turn import TurnScope
@@ -34,9 +34,6 @@ logger = logging.getLogger(__name__)
 
 # The proxy's place on the tool server, by connections provider.
 MODEL_PROXY_PATH = "/models"
-# How the upstream takes the token: ``bearer`` is ``Authorization: Bearer``;
-# any other word is the header the token goes in as it is (``x-api-key``).
-AUTH_BEARER = "bearer"
 # Headers that are the call's own with the proxy, not the upstream's: how the
 # process proved itself, and the auth the runtime put on for the proxy.
 _NOT_FORWARDED = frozenset({
@@ -48,15 +45,6 @@ _NOT_RETURNED = frozenset({"content-length", "connection", "transfer-encoding", 
 # between chunks, not for the whole.
 READ_TIMEOUT_S = 300.0
 CHUNK = 64 * 1024
-
-
-@dataclass(frozen=True)
-class ModelUpstream:
-    """Where a connections provider's accounts are spent: the base URL the
-    runtime's request path is appended to, and how the token is presented."""
-
-    url: str
-    auth: str = AUTH_BEARER
 
 
 def model_proxy_env(server_url: str, connection: str, provider: str) -> dict[str, str]:
@@ -75,19 +63,17 @@ def _refusal(status: int, kind: str, message: str) -> web.Response:
 class ModelProxy:
     """Forwards one model request with the person's token.
 
-    ``upstreams``: by connections provider. ``may_use(agent, connection)``:
-    whether the agent's profile lists a model on that provider's accounts at
-    all — a process may name only what its agent was given."""
+    ``upstreams``: by connections provider. Which turn may spend which
+    provider's accounts is the tool server's door (the turn's own
+    ``credential``), not the proxy's: it is handed a request already allowed."""
 
     def __init__(
         self,
         upstreams: Mapping[str, ModelUpstream],
         *,
-        may_use: Callable[[str, str], bool] | None = None,
         read_timeout_s: float = READ_TIMEOUT_S,
     ) -> None:
         self._upstreams = dict(upstreams)
-        self._may_use = may_use
         self._timeout = aiohttp.ClientTimeout(total=None, connect=30.0, sock_read=read_timeout_s)
         self._http: aiohttp.ClientSession | None = None
 
@@ -107,9 +93,14 @@ class ModelProxy:
         upstream = self._upstreams.get(connection)
         if upstream is None:
             return _refusal(404, "no_upstream", f"no model upstream is configured for {connection}")
-        if self._may_use is not None and not self._may_use(agent, connection):
-            logger.warning("model proxy: agent %s asked for %s's accounts, which its profile does not list", agent, connection)
-            return _refusal(403, "not_allowed", f"this agent may not call a model on {connection} accounts")
+        segments = tail.split("/")
+        if any(segment in ("", ".", "..") for segment in segments):
+            # The path stays under the base the deployment named: a segment
+            # that would climb out of it, or an empty one, is refused before a
+            # token is taken out — the person's token goes where the
+            # deployment said and nowhere else on that host.
+            logger.warning("model proxy: agent %s asked for a path outside %s's upstream; refused", agent, connection)
+            return _refusal(400, "bad_path", "the model path must stay under the provider's endpoint")
         try:
             grant = await access.grant(connection)
         except NotConnected as exc:
@@ -121,7 +112,7 @@ class ModelProxy:
             headers["Authorization"] = f"Bearer {grant.token.reveal()}"
         else:
             headers[upstream.auth] = grant.token.reveal()
-        url = f"{upstream.url.rstrip('/')}/{tail.lstrip('/')}"
+        url = f"{upstream.url.rstrip('/')}/{'/'.join(segments)}"
         if request.query_string:
             url = f"{url}?{request.query_string}"
         body = await request.read()

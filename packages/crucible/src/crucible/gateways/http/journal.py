@@ -106,8 +106,9 @@ class TurnJournal:
         self._changed = asyncio.Event()
 
 
-# How much of a turn's answer is handed back whole to a program that asked.
-ANSWER_MAX = 20_000
+# How much of a turn's answer is handed back whole to a program that asked:
+# an MCP client's tool result, a ``TurnResult``.
+ANSWER_MAX = 100_000
 
 
 def answer_of(journal: "TurnJournal") -> str:

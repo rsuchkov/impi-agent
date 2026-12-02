@@ -25,8 +25,6 @@ from crucible.ports.agent.inherited_env import check_inherited_env
 from crucible.ports.agent.model_ref import check_model_ref, check_provider_has_model
 from crucible.ports.agent.spec import (
     BUDGET_KEYS,
-    CREDENTIAL_CONNECTION,
-    CREDENTIAL_PLATFORM,
     DELEGATION_SESSION_PER_TASK,
     DELEGATION_SESSIONS,
     TRUST_CONTEXT_TASK,
@@ -34,12 +32,16 @@ from crucible.ports.agent.spec import (
     Budget,
     ModelOption,
     TrustedAgent,
-    check_credential,
 )
 from crucible.ports.chat.gateway import (
     GATEWAY_DELEGATION,
     GATEWAY_KINDS,
     GATEWAY_TRUSTED_DELEGATION,
+)
+from crucible.ports.turn import (
+    CREDENTIAL_CONNECTION,
+    CREDENTIAL_PLATFORM,
+    check_credential,
 )
 from crucible.profiles.errors import ProfileError
 from crucible.tool_manifests import MCP_SERVER_TOOLS

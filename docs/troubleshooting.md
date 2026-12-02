@@ -41,6 +41,20 @@ running config"). Set the model, or clear the provider. The `azure` provider
 was called `azure-openai-responses` before `pi` 1.0.3: rename it in the
 settings, `models.json` and `auth.json` (or log in again).
 
+"This conversation was given a model the agent may not run" (notice code
+`model_not_allowed`) means the application entitled the conversation to a
+model the agent's `runtime.models` does not list — or to one on the person's
+own account (`credential: connection:<provider>`) while the model proxy is off
+(`MODEL_PROXY_ENABLED`). Nothing ran; list the model in `agent.yaml`, or turn
+the proxy on with `MODEL_PROXY_URL__<PROVIDER>` set
+([connections.md](connections.md) "A model on the person's account"). A model
+on a person's account whose turn ends with a 401 from the proxy is the person
+having no account there — the proxy's body says `<provider> is not connected
+for this person` — or the provider refusing their token, which the engine log
+notes as `model proxy: <provider> refused the person's token … connection
+forgotten`; either way the turn is flagged `connection_wanted:<provider>` for
+the application's Connect button.
+
 "The model's service is not answering right now" (notice code
 `model_unavailable`) means the provider or the gateway in front of it answered
 with a 5xx, or could not be reached at all: the request was fine and nothing

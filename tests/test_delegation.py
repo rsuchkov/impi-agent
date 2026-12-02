@@ -1667,3 +1667,10 @@ async def test_a_persons_file_goes_under_their_name_and_arrives_as_the_persons_i
     with pytest.raises(DelegationError, match="is not the file the person sent any more"):
         await svc.delegate("assistant", record.runtime_session_id, "coder", "x", [shot.path])
     assert len(sink.submitted) == 1
+
+
+def test_an_answer_off_its_schema_is_still_an_answer_to_the_asker() -> None:
+    from crucible.interactions.delegation import _STATUS_BY_OUTCOME
+    from crucible.ports.delegation import DELEGATION_ANSWERED
+
+    assert _STATUS_BY_OUTCOME[TurnOutcome.OFF_SCHEMA] == DELEGATION_ANSWERED  # a task asks no shape; the text is the answer

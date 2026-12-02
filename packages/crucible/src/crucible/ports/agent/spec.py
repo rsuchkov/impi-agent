@@ -12,6 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from crucible.ports.agent.confinement import ConfinementLevel
+from crucible.ports.turn import (
+    CREDENTIAL_PLATFORM,
+    credential_kind,
+)
 
 DEFAULT_IDLE_TIMEOUT_S = 120.0
 # The failure texts a turn moves on to a fallback model for, beside what the
@@ -84,39 +88,6 @@ class TrustedAgent:
     connections: tuple[str, ...] = ()
     context: str = TRUST_CONTEXT_TASK
     outlives_turn: bool = False
-
-
-# What a model is called with: the deployment's own key for the provider
-# (``platform``), or a person's connected account at the provider
-# (``connection:<provider>``, ``crucible.ports.connections``) — the engine's
-# model proxy then signs the call with the account the conversation's person
-# connected, and the key never reaches the agent's process.
-CREDENTIAL_PLATFORM = "platform"
-CREDENTIAL_CONNECTION = "connection"
-
-
-def connection_credential(provider: str) -> str:
-    return f"{CREDENTIAL_CONNECTION}:{provider}"
-
-
-def credential_kind(credential: str) -> str:
-    """``platform`` or ``connection`` — the word ``tools_by_credential`` is keyed by."""
-    return credential.partition(":")[0]
-
-
-def credential_provider(credential: str) -> str:
-    """The provider of a ``connection:<provider>`` credential, "" for the platform's."""
-    return credential.partition(":")[2]
-
-
-def check_credential(value: str) -> str:
-    """``value`` as a credential word: ``platform`` or ``connection:<provider>``."""
-    credential = value.strip()
-    if credential == CREDENTIAL_PLATFORM:
-        return credential
-    if credential_kind(credential) == CREDENTIAL_CONNECTION and credential_provider(credential).strip():
-        return credential
-    raise ValueError(f"{value!r} is not a credential: {CREDENTIAL_PLATFORM} or {CREDENTIAL_CONNECTION}:<provider>")
 
 
 @dataclass(frozen=True)

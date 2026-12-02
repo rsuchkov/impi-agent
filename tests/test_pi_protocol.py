@@ -185,15 +185,18 @@ def test_tool_args_is_the_object_not_a_string_and_never_something_else() -> None
 def test_a_proxied_models_ref_is_spelled_for_the_process_and_read_back_for_the_engine() -> None:
     from crucible.runtimes.pi.protocol import (
         PROXIED_PROVIDER_SUFFIX,
-        own_ref,
         proxied_ref,
+        unproxied_ref,
     )
     from crucible.runtimes.pi.session import _model_of_message
 
     assert proxied_ref("openai/gpt-5") == "openai-via-engine/gpt-5"
-    assert own_ref("openai-via-engine/gpt-5") == "openai/gpt-5"
-    assert own_ref("openai/gpt-5") == "openai/gpt-5" and own_ref("") == ""
+    assert unproxied_ref("openai-via-engine/gpt-5") == "openai/gpt-5"
+    assert unproxied_ref("openai/gpt-5") == "openai/gpt-5" and unproxied_ref("") == ""
     assert _model_of_message({"provider": "openai-via-engine", "model": "gpt-5"}) == "openai/gpt-5"
     # The extension spells the same suffix.
     source = (Path(__file__).parents[1] / "packages/crucible/src/crucible/runtimes/pi/extension/modelproxy.ts").read_text()
     assert f'PROXIED_SUFFIX = "{PROXIED_PROVIDER_SUFFIX}"' in source
+    # ...and sends what the tool server's doors read: the agent's token, the session, its proof.
+    for header, variable in (("X-Tool-Token", "TOOL_TOKEN"), ("X-Runtime-Session", "RUNTIME_SESSION_ID"), ("X-Session-Proof", "TOOL_SESSION_PROOF")):
+        assert header in source and variable in source

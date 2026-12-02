@@ -43,6 +43,10 @@ runtime:
                              # provider needs a model, here or in DEFAULT_MODEL
   # fallback_models: [other-provider/other-model]   # optional; when the model is down
   # fallback_on: ['There are no healthy deployments']  # optional; error texts that move the turn on too (the default)
+  # models: [openai/gpt-5-mini, {model: openai/gpt-5, credential: connection:openai}]
+  #                          # optional; models a conversation may be entitled to beside the agent's own — the
+  #                          #   application picks one per conversation; `credential: connection:<provider>` = the
+  #                          #   person's own account, through the engine's model proxy (MODEL_PROXY_ENABLED)
   timeout: 180               # seconds of active time per turn (waiting on a person does not count)
   # idle_timeout: 120        # optional; seconds without a word from the model before the turn is stopped as stalled
   # wrap_up_after: 0         # optional; active seconds after which the model is told once to round off (below timeout)
@@ -57,6 +61,8 @@ runtime:
   # tools_by_gateway:        # optional; an agent on several gateways allowed less on one:
   #   slack: [read]          #   a gateway named here gets only these of `tools`, or
   #   http: {except: [bash]} #   all but these; one not named gets them all
+  # tools_by_credential:     # optional; a conversation whose model runs on the person's own account
+  #   connection: [read]     #   (`connection`) or the deployment's key (`platform`) gets only these (same forms)
   skills: [<name>, registry:<name>]   # private, and/or from the shared library
   # confinement: agent        # optional; conversation (default) | agent | off
   # confinement_write: [/srv/reports]   # optional; paths beyond its own
@@ -210,6 +216,14 @@ mounted and reloads as usual.
   A skill that writes outside `$AGENT_FILES_DIR` / `$TMPDIR` or reads outside
   its profile and the library needs the path in `runtime.confinement_read` /
   `confinement_write` — ask the user which paths, rather than reaching for `off`.
+- `runtime.models` in `agent.yaml` — the models a conversation may be entitled
+  to beside the agent's own (the application names one per conversation; the
+  profile is the ceiling, a model outside it ends the turn with
+  `model_not_allowed`); `credential: connection:<provider>` runs it on the
+  person's own account through the engine's model proxy, which needs
+  `MODEL_PROXY_ENABLED=true` and `MODEL_PROXY_URL__<PROVIDER>` in `.env` —
+  with the proxy off such a model is refused, never called with the
+  deployment's key. docs/creating-agents.md "Models a conversation may run on".
 - `runtime.fallback_models` in `agent.yaml` (`provider/model`, in order) /
   `AGENTS_FALLBACK_MODELS__<NAME>` / `DEFAULT_FALLBACK_MODELS` for every agent —
   where a turn goes when the agent's model is overloaded, rate-limited,

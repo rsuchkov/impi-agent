@@ -71,6 +71,39 @@ class TurnSecrets:
         raise TypeError("a turn's secrets cannot be pickled")
 
 
+# What a model is called with: the deployment's own key for the provider
+# (``platform``), or a person's connected account at the provider
+# (``connection:<provider>``, ``crucible.ports.connections``) — the engine's
+# model proxy then signs the call with the account the conversation's person
+# connected, and the key never reaches the agent's process.
+CREDENTIAL_PLATFORM = "platform"
+CREDENTIAL_CONNECTION = "connection"
+
+
+def connection_credential(provider: str) -> str:
+    return f"{CREDENTIAL_CONNECTION}:{provider}"
+
+
+def credential_kind(credential: str) -> str:
+    """``platform`` or ``connection`` — the word ``AgentSpec.tools_by_credential`` is keyed by."""
+    return credential.partition(":")[0]
+
+
+def credential_provider(credential: str) -> str:
+    """The provider of a ``connection:<provider>`` credential, "" for the platform's."""
+    return credential.partition(":")[2]
+
+
+def check_credential(value: str) -> str:
+    """``value`` as a credential word: ``platform`` or ``connection:<provider>``."""
+    credential = value.strip()
+    if credential == CREDENTIAL_PLATFORM:
+        return credential
+    if credential_kind(credential) == CREDENTIAL_CONNECTION and credential_provider(credential).strip():
+        return credential
+    raise ValueError(f"{value!r} is not a credential: {CREDENTIAL_PLATFORM} or {CREDENTIAL_CONNECTION}:<provider>")
+
+
 @dataclass(frozen=True)
 class TurnScope:
     """One turn's own data. ``attributes`` are plain facts a tool may read (a
@@ -85,6 +118,10 @@ class TurnScope:
     attributes: Mapping[str, str] = field(default_factory=dict)
     flags: set[str] = field(default_factory=set, compare=False)
     agents: Collection[str] | None = None
+    # What the turn's model is called with (``ports.agent.spec.CREDENTIAL_*``):
+    # the platform's key, or a person's connected account — the tool server
+    # lets a model call through its proxy for that account alone.
+    credential: str = CREDENTIAL_PLATFORM
 
     def flag(self, code: str) -> None:
         """Leave a note for whoever started the turn."""

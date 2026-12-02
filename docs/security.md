@@ -124,9 +124,12 @@ What remains, and what the engine does about it:
   calls the model through the server's model proxy, which signs the request
   with the token for that one call behind the same doors — the agent's token,
   the proven session, a turn running on it, the person the conversation is
-  with — and only at the upstream the deployment named for that connections
-  provider (`MODEL_PROXY_URL__<PROVIDER>`), so a process cannot have an
-  unrelated account's token tried elsewhere; what a neighbour reading its
+  with and theirs alone, and the turn's own credential, written on its scope
+  by the flow, so a process of a conversation on the deployment's key naming
+  an account by hand is refused — and only at the upstream the deployment
+  named for that connections provider (`MODEL_PROXY_URL__<PROVIDER>`), under
+  its path (a segment that would climb out of it is refused), so a process
+  cannot have an unrelated account's token tried elsewhere; what a neighbour reading its
   environment finds is the route, and the proxy answers it nothing without a
   turn of its own.
 

@@ -25,7 +25,7 @@ from typing import Any
 from aiohttp import web
 from aiohttp.typedefs import Middleware
 
-from crucible.answer_shape import shaped
+from crucible.answer_shape import shaped_or_none
 from crucible.approvals import APPROVAL_KEY, ApprovalOutcome
 from crucible.attachments import AttachmentStore
 from crucible.gateways.dispatch import GatewayDispatcher
@@ -257,7 +257,7 @@ class HttpHub:
             raise
         ended = await self._settle(turn, outcome)
         text = answer_of(turn.journal)
-        data = shaped(text, request.output_schema)[0] if request.output_schema is not None and text else None
+        data = shaped_or_none(text, request.output_schema)
         flags = frozenset(message.turn.flags) if message.turn is not None else frozenset()
         return TurnResult(ended, text=text, flags=flags, data=data)
 

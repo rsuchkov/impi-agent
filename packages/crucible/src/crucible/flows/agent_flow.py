@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from crucible.answer_shape import shaped
+from crucible.answer_shape import OffSchema, shaped
 from crucible.containment import one_line, quoted, speaker
 from crucible.content_types import format_size, sniff_image
 from crucible.ports.admission import NotAdmitted, TurnAdmission
@@ -50,7 +50,6 @@ from crucible.ports.agent.events import (
     ToolStarted,
 )
 from crucible.ports.agent.runtime import TokenUsage
-from crucible.ports.agent.spec import CREDENTIAL_PLATFORM
 from crucible.ports.attachments import FileKeeper, ReceivedFiles
 from crucible.ports.chat.client import ChatClient, ConversationView, WhisperedNotices
 from crucible.ports.chat.context import ContextSource, HistorySource
@@ -83,7 +82,13 @@ from crucible.ports.telemetry import (
     TurnEnded,
     content_text,
 )
-from crucible.ports.turn import ONE_PERSONS_ATTRIBUTE, TurnBinding, TurnPlace, TurnScope
+from crucible.ports.turn import (
+    CREDENTIAL_PLATFORM,
+    ONE_PERSONS_ATTRIBUTE,
+    TurnBinding,
+    TurnPlace,
+    TurnScope,
+)
 from crucible.store.base import (
     GatewayAddress,
     SessionRecord,
@@ -99,12 +104,12 @@ logger = logging.getLogger(__name__)
 LOADING_REACTION = "eyes"
 EMPTY_ANSWER_MESSAGE = "I thought about it but produced no answer — please try rephrasing."
 SILENT_TOOLS_MESSAGE = "I looked things up but came back without an answer — please ask again."
-# The model ran out of room. Two sentences for the two cases, because what the
-# person just saw differs: a reply that stops mid-way, or nothing at all.
 MODEL_NOT_ALLOWED_MESSAGE = (
     "This conversation was given a model the agent may not run. Nothing was done; "
     "the deployment's configuration has to say which models the agent may use."
 )
+# The model ran out of room. Two sentences for the two cases, because what the
+# person just saw differs: a reply that stops mid-way, or nothing at all.
 TRUNCATED_MESSAGE = "That answer hit the model's length limit and stops where it does."
 TRUNCATED_EMPTY_MESSAGE = (
     "The model hit its length limit before it had answered, so there is nothing to show "
@@ -806,14 +811,14 @@ class AgentFlow:
         try:
             # A fallback model that answered instead is called with the
             # platform's key: a person's account pays for their model alone.
-            own = not facts.model or not call.model or call.model == facts.model
+            on_turn_model = not facts.model or not call.model or call.model == facts.model
             self._telemetry.record(ModelCalled(
                 agent=self._agent_name, turn_id=facts.scope.turn_id, conversation_id=key, user_id=anchor.user_id,
                 gateway=anchor.gateway, index=call.index, model=call.model, usage=call.usage,
                 stop_reason=call.stop_reason, duration_s=call.duration_s,
                 started_at=(datetime.now(timezone.utc) - timedelta(seconds=call.duration_s)).isoformat(timespec="seconds"),
                 parent_turn_id=parent_turn_of(facts.scope),
-                credential=facts.credential if own else CREDENTIAL_PLATFORM,
+                credential=facts.credential if on_turn_model else CREDENTIAL_PLATFORM,
             ))
         except Exception:  # noqa: BLE001 - telemetry must never cost the turn
             logger.warning("telemetry failed to record a model call", exc_info=True)
@@ -874,6 +879,9 @@ class AgentFlow:
             return TurnOutcome.ERROR
         profile = built.profile
         facts.model, facts.credential = built.model, built.credential
+        # What the turn's model is called with rides on its scope: the tool
+        # server lets a call through its model proxy for that account alone.
+        facts.scope = replace(facts.scope, credential=built.credential)
         if entitlement is not None and entitlement.agents is not None:
             # Whom the turn may hand a task to rides on its scope: the tool
             # server and the delegation service read it there. A scope that
@@ -931,12 +939,13 @@ class AgentFlow:
                 if anchor.output_schema is not None and not facts.stopped:
                     # Held to the shape the caller asked for: once more, with
                     # what did not match, before the answer is called off-schema.
-                    _, missed = shaped(result.text, anchor.output_schema)
-                    if missed:
+                    try:
+                        shaped(result.text, anchor.output_schema)
+                    except OffSchema as miss:
                         logger.info("agent turn for %s answered off its schema (%s); asking once more",
-                                    record.runtime_session_id, missed)
+                                    record.runtime_session_id, miss.why)
                         result = await self._runtime.run_stateful(
-                            profile, record.runtime_session_id, self._reshape_prompt(anchor.output_schema, missed),
+                            profile, record.runtime_session_id, self._reshape_prompt(anchor.output_schema, miss.why),
                             on_event=observer, cwd=anchor.cwd or None,
                         )
             interrupted = False
@@ -1009,10 +1018,13 @@ class AgentFlow:
                 facts.notice = NOTICE_TRUNCATED
                 await chat.post_notice(anchor.ref, TRUNCATED_MESSAGE, code=NOTICE_TRUNCATED)
                 return TurnOutcome.TRUNCATED
-            if anchor.output_schema is not None and shaped(result.text, anchor.output_schema)[1]:
-                # Asked once more and still not the shape: the caller reads the
-                # text as it is and the outcome says what it is not.
-                return TurnOutcome.OFF_SCHEMA
+            if anchor.output_schema is not None:
+                try:
+                    shaped(result.text, anchor.output_schema)
+                except OffSchema:
+                    # Asked once more and still not the shape: the caller reads
+                    # the text as it is and the outcome says what it is not.
+                    return TurnOutcome.OFF_SCHEMA
             return TurnOutcome.REPLIED
         if truncated:
             # Not an empty turn: the model had no room left to answer, and

@@ -88,6 +88,15 @@ a token or a code.
 
 - A skill's own CLI gets no token. For a credential in a command line, use
   **ward** (that is the deployment's credential, not the person's).
+- A model on the person's own account is the one exception, and still no
+  token reaches the agent's process: `runtime.models` with `credential:
+  connection:<provider>` runs the conversation's model through the engine's
+  model proxy (`MODEL_PROXY_ENABLED=true`, `MODEL_PROXY_URL__<PROVIDER>` the
+  model endpoint, `MODEL_PROXY_AUTH__<PROVIDER>` `bearer` or a header name),
+  which signs each request with the account for that one call; a 401 ends the
+  connection and the turn is flagged `connection_wanted:<provider>`. Off, such a
+  model is refused (`model_not_allowed`). docs/connections.md "A model on the
+  person's account".
 - Scheduled tasks act as nobody, even one scheduled in somebody's DM.
 - A sign-in older than the application's rule allows is refused before the
   turn (`not_admitted`); the engine itself never requires one.

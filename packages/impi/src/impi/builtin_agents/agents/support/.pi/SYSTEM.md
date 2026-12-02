@@ -95,6 +95,8 @@ runtime:
                            # needs a model, here or in DEFAULT_MODEL
   fallback_models: [ ... ] # OPTIONAL — provider/model, tried in order when the model is down
   fallback_on: [ ... ]     # OPTIONAL — error texts (regular expressions) that move the turn on too; default LiteLLM's "no healthy deployments"
+  models: [ ... ]          # OPTIONAL — models a conversation may be entitled to beside the agent's own: provider/model, or
+                           # {model, credential: connection:<provider>} for the person's own account (through the model proxy)
   timeout: 180             # seconds of active time per turn (waiting on a person does not count)
   idle_timeout: 120        # OPTIONAL — seconds without a word from the model before the turn is stopped as stalled; 0 = never
   wrap_up_after: 0         # OPTIONAL — active seconds after which the model is told once to round off; 0 = never, must be below timeout

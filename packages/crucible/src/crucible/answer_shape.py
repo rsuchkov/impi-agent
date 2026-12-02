@@ -13,10 +13,19 @@ import jsonschema
 _FENCE = re.compile(r"\A\s*```[a-zA-Z0-9_-]*\s*\n(.*?)\n\s*```\s*\Z", re.DOTALL)
 
 
-def shaped(text: str, schema: Mapping[str, Any]) -> tuple[Any, str]:
-    """The text as the object ``schema`` describes, and "" — or None and why
-    not: not JSON, or JSON the schema refuses. A code fence around the JSON
-    is forgiven: models write one whatever they are told."""
+class OffSchema(ValueError):
+    """The text is not the object the schema describes: ``why`` says what is
+    missing or wrong, in words the model is asked again with."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+        self.why = why
+
+
+def shaped(text: str, schema: Mapping[str, Any]) -> Any:
+    """The text as the object ``schema`` describes. Raises ``OffSchema`` for
+    text that is not JSON, or JSON the schema refuses. A code fence around the
+    JSON is forgiven: models write one whatever they are told."""
     body = text.strip()
     fenced = _FENCE.match(body)
     if fenced is not None:
@@ -24,12 +33,23 @@ def shaped(text: str, schema: Mapping[str, Any]) -> tuple[Any, str]:
     try:
         data = json.loads(body)
     except ValueError as exc:
-        return None, f"not JSON: {exc}"
+        raise OffSchema(f"not JSON: {exc}") from exc
     try:
         jsonschema.validate(data, dict(schema))
     except jsonschema.SchemaError as exc:
-        return None, f"the schema itself is not valid: {exc.message}"
+        raise OffSchema(f"the schema itself is not valid: {exc.message}") from exc
     except jsonschema.ValidationError as exc:
         where = "/".join(str(p) for p in exc.absolute_path)
-        return None, f"{exc.message}" + (f" (at {where})" if where else "")
-    return data, ""
+        raise OffSchema(f"{exc.message}" + (f" (at {where})" if where else "")) from exc
+    return data
+
+
+def shaped_or_none(text: str, schema: Mapping[str, Any] | None) -> Any:
+    """The object when a schema was asked and the text matches it; None
+    otherwise — for a result that carries the text either way."""
+    if schema is None or not text:
+        return None
+    try:
+        return shaped(text, schema)
+    except OffSchema:
+        return None

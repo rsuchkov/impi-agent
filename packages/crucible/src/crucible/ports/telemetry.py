@@ -22,8 +22,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from crucible.ports.agent.runtime import TokenUsage
-from crucible.ports.agent.spec import CREDENTIAL_PLATFORM
-from crucible.ports.turn import TurnSecrets
+from crucible.ports.turn import CREDENTIAL_PLATFORM, TurnSecrets
 from crucible.redaction import REDACTED, scrub
 
 logger = logging.getLogger(__name__)
