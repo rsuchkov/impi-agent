@@ -474,6 +474,21 @@ And from the session check:
   `auth.json` alone. A key the runtime takes from the environment is not seen
   here, so with `LLM_*` this may be a false alarm.
 
+## 3b. A table or a chart in Slack looks wrong
+
+A Slack reply is posted as blocks: prose as sections, a Markdown table as a
+`table` block, a ```` ```chart ```` block (markvis 2) as Slack's chart when it is
+`bar`, `line`, `area` or `pie` within Slack's limits (two a message, ≤12
+series, ≤20 x values, labels ≤20 characters, title ≤50). A chart shown as a
+table instead is one Slack does not draw or one that broke the format — the
+line above the table says which (`_chart not drawn: E_…_`, the markvis error
+word: `E_UNKNOWN_TYPE`, `E_BAD_NUMBER`, `E_EXTRA_COLUMN`…); the numbers are
+never lost. A table of more than 20 columns or 100 rows is flattened into a
+list, as every table was before. Should blocks themselves render wrongly
+(Slack refusing the message, the log saying `invalid_blocks`), the operator
+sets `SLACK_REPLY_FORMAT=text` to post replies the old way meanwhile — a
+deprecated setting, gone in a later release — and reports what rendered wrong.
+
 ## 4. Widgets, forms or commands never arrive
 
 These come back over HTTP, so the Mattermost server must be able to reach the

@@ -659,7 +659,44 @@ By default an agent runs on `GATEWAY` (Mattermost). Override per agent with
 [configuration.md](configuration.md), *One agent, several gateways*). A Slack agent needs Slack
 tokens instead of a Mattermost token (see [configuration.md](configuration.md));
 the engine appends Slack formatting rules to that agent's system prompt
-automatically. A `ws` agent talks to your own programs over the engine's
+automatically.
+
+**Tables and charts.** An agent writes plain Markdown everywhere; what a
+gateway draws of it is the gateway's. A Markdown table is drawn as a table on
+Mattermost (natively) and on Slack (a `table` block with rich text cells and
+the columns' alignment, up to 20 columns and 100 rows; a larger one is
+flattened into a list). A chart is a markvis 2 block
+([spec](https://markvis.js.org/spec.html)) — a fenced ```` ```chart ```` block
+with header lines (`type: bar|line|area|pie`, `title`, `x`, `y`, optionally
+`series` and `unit`), a blank line, and the data as CSV or a GFM table with a
+header row, several series in long form (one row per x and series value):
+
+    ```chart
+    type: bar
+    title: Revenue by quarter
+    unit: USD k
+    x: quarter
+    y: revenue
+    series: region
+
+    quarter,region,revenue
+    Q1,North,120
+    Q1,South,95
+    Q2,North,140
+    Q2,South,110
+    ```
+
+Slack draws those four types as a chart (two a message, at most 12 series and
+20 x values, labels cut to 20 characters and the title to 50; a stacked layout
+is drawn grouped, a gap in a series as zero); any other type, or a block that
+is not a chart, is shown as its title (or the reason it was not drawn) and a
+table of the numbers — the numbers are never lost. Mattermost shows a chart as
+its title and the table; the http, ws and MCP gateways pass the Markdown
+through as written for the program to draw. The Slack hint tells the agent
+all of this; nothing is asked of the profile. Should a reply render wrongly as
+blocks, `SLACK_REPLY_FORMAT=text` posts replies the way before (text alone,
+tables flattened) meanwhile — a deprecated setting that goes in a later
+release. A `ws` agent talks to your own programs over the engine's
 WebSocket hub, an `http` agent over a request/turn API for programs that cannot
 hold a socket — neither has a per-agent token; access is authorized by the
 callers' own tokens (see [ws-gateway.md](ws-gateway.md),

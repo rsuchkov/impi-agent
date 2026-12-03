@@ -242,8 +242,10 @@ channel; with several agents present, only an explicit mention) and the
 **Who renders what.** The port draws a line between words the *model* wrote
 and structure the *engine* produced, and each `ChatClient` verb sits on one
 side of it. Prose crosses the port as Markdown and the adapter converts it
-(Slack mrkdwn, plain text on ws); structure crosses as data and the adapter
-draws it in the platform's own idiom. Neutral code never renders a card to
+(Slack mrkdwn, plain text on ws) — a Markdown table and a chart block
+(`crucible.markdown`, `crucible.charts`) included, which Slack draws as its
+table and chart blocks and Mattermost as a table; structure crosses as data and
+the adapter draws it in the platform's own idiom. Neutral code never renders a card to
 text for a channel — that is the adapter's call.
 
 | Verb | Carries | Rendered by | Used for |

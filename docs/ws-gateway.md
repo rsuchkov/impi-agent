@@ -78,7 +78,8 @@ All frames are JSON text messages.
 
 Replies arrive whenever the agent's turn finishes (seconds to minutes) — the
 `message` frame is fire-and-forget, correlate by `conversation_id`. Text is
-Markdown as-is; rendering is the service's business.
+Markdown as-is — a table or a chart block (markvis 2, [creating-agents.md](creating-agents.md)
+"Tables and charts") included; rendering is the service's business.
 
 A `notice` is the engine speaking, not the agent — a turn that failed or
 produced nothing. Its `text` is a sentence for a person; its `code`, when

@@ -103,6 +103,19 @@ repeating the list — the whole list for one not named; a name the agent's list
 lacks (in a list or an `except`), or a gateway that is not one of those,
 fails the profile. A tool refused with `not available in this
 conversation` on one gateway and fine on another is this map.
+
+**Tables and charts** need nothing in the profile: an agent writes plain
+Markdown. A Markdown table is drawn as a table on Mattermost and on Slack (up
+to 20 columns and 100 rows there; larger ones become a list). A chart is a
+markvis 2 block — a fenced ```` ```chart ```` block with `type: bar|line|area|pie`,
+`title`, `x`, `y`, optional `series`/`unit`, a blank line, then CSV with a
+header row (several series in long form, one row per x and series value).
+Slack draws those four types (two a message, ≤12 series, ≤20 x values, labels
+≤20 characters, title ≤50); anything else, or a malformed block, is shown as
+its title and a table of the numbers. Mattermost shows a chart as its title
+and the table; ws/http/mcp pass the Markdown through for the program to draw.
+The Slack hint tells the agent the format (`docs/creating-agents.md`
+"Tables and charts").
 **Skills need `read` + `bash`** to function (the model reads `SKILL.md` and runs
 its scripts).
 
