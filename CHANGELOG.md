@@ -15,12 +15,15 @@ when a release is cut, and `impi update` shows the target version's section.
   `crucible.gateways.slack.rich_text`) and its column alignment, packed within
   Slack's limits (fifty blocks, three thousand characters a section, ten
   thousand characters of tables a message); a table past what a block holds (a
-  hundred rows, twenty columns) is flattened into a list as before. The prompt
+  hundred rows counting the header, twenty columns, ten thousand characters)
+  is flattened into a list as before. A post Slack refuses as blocks, or a
+  reply the blocks cannot be built for, goes the text way instead and the log
+  says so — delivering the reply beats formatting it, as before. The prompt
   hint tells a Slack agent tables are drawn now. **Deprecated:**
   `SLACK_REPLY_FORMAT=text` posts replies the way before blocks — text alone,
   tables flattened — for a deployment that meets a rendering fault in blocks
   and wants the old look back meanwhile; the default is `blocks`, and the
-  `text` way goes in a later release.
+  `text` way goes in v0.63.0.
 - **A chart written in Markdown.** An agent shows numbers as a chart by
   writing a markvis 2 block — a fenced ```` ```chart ```` (or `markvis`, `vis`)
   block: header lines (`type`, `title`, `x`, `y`, `series`, `unit`,
@@ -28,15 +31,17 @@ when a release is cut, and `impi update` shows the target version's section.
   long form. `crucible.charts` (neutral) reads it (`parse_chart`, `Chart`,
   `ChartError` with the spec's error word, `chart_table`, `chart_markdown`,
   `replace_charts`). The Slack gateway draws `bar`, `line`, `area` and `pie`
-  as Slack's `data_visualization` block within Slack's limits (two a message,
-  twelve series, twenty categories, labels cut to twenty characters, the title
-  to fifty; a stacked layout drawn grouped, a gap in a series as zero, a pie
-  segment at or below zero dropped) and shows any other chart, or a block that
-  is not one, as its title (or why it was not drawn) and a table of its
-  numbers; the prompt hint tells a Slack agent the format. Mattermost posts a
-  chart as its title in bold and the GFM table of its numbers; the http, ws
-  and MCP gateways pass the Markdown through as written for the client to
-  draw.
+  as Slack's `data_visualization` block within what Slack draws (twelve
+  series, a pie's twelve segments, twenty categories, labels cut to twenty
+  characters, the title to fifty; a stacked layout drawn grouped, a gap in a
+  series as zero, a pie segment at or below zero dropped), two charts a
+  message and a third in the next, and shows any other chart or one past those
+  limits as its title and a table of its numbers, a block that is not a chart
+  as the reason (`_chart not drawn: E_…_`) and the table; the prompt hint
+  tells a Slack agent the format. Mattermost posts a chart as its title in
+  bold and the GFM table of its numbers, in a reply and in a message the agent
+  sends elsewhere; the http, ws and MCP gateways pass the Markdown through as
+  written for the client to draw.
 
 ## v0.60.0 — 2026-12-02
 

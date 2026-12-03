@@ -31,7 +31,7 @@ from crucible.gateways.slack import (
     SlackHome,
 )
 from crucible.gateways.slack import PROMPT_HINT as SLACK_PROMPT_HINT
-from crucible.gateways.slack.reply import REPLY_TEXT
+from crucible.gateways.slack.reply import REPLY_BLOCKS, REPLY_TEXT
 from crucible.gateways.ws import WsChatClient, WsGateway, WsHub
 from crucible.loopguard import LoopGuard
 from crucible.ports.chat.admin import ChatAdmin
@@ -83,7 +83,7 @@ class GatewayConfig:
     slack_app_token: str = ""
     slack_command_prefix: str = DEFAULT_COMMAND_SHORTCUT_PREFIX  # command shortcuts
     slack_agent_sessions: bool = False  # the bot is an agent in Slack's panel: a turn marks its session processing
-    slack_reply_format: str = "blocks"  # how a reply is posted: blocks (tables, charts) | text (the old way, for a while)
+    slack_reply_format: str = REPLY_BLOCKS  # how a reply is posted: blocks (tables, charts) | text (the old way, for a while)
     dm_replies: str = DM_REPLIES_TOP  # where a top-level direct message is answered: top | thread
     # Reactions that run a command, on either chat platform; an empty map =
     # none. Needs a dispatcher, like a shortcut does.

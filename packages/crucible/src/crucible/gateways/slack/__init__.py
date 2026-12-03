@@ -26,14 +26,15 @@ from crucible.gateways.slack.interactions import (
 PROMPT_HINT = (
     "You are connected through Slack. Write plain standard Markdown — it is "
     "converted to Slack formatting automatically. Markdown tables are drawn "
-    "as tables: keep one to at most 20 columns and 100 rows. To show numbers "
-    "as a chart, write a markvis 2 block: a fenced ```chart block with header "
-    "lines `type: bar|line|area|pie`, `title: …` (under 50 characters), `x: "
-    "<column>`, `y: <column>`, optionally `series: <column>` and `unit: …`, "
-    "then a blank line, then the data as CSV with a header row — one row per "
-    "x value (and per series value, long form). Slack draws these four types "
-    "with at most 12 series, 20 x values and labels under 20 characters; "
-    "anything else is shown as a table."
+    "as tables: keep one to at most 20 columns and 99 rows under the header. "
+    "To show numbers as a chart, write a markvis 2 block: a fenced ```chart "
+    "block with header lines `type: bar|line|area|pie`, `title: …` (at most "
+    "50 characters), `x: <column>`, `y: <column>`, optionally `series: "
+    "<column>` and `unit: …`, then a blank line, then the data as CSV with a "
+    "header row — one row per x value (and per series value, long form). "
+    "Slack draws these four types with at most 12 series (a pie: 12 "
+    "segments), 20 x values and labels of at most 20 characters; anything "
+    "else is shown as a table."
 )
 
 __all__ = [

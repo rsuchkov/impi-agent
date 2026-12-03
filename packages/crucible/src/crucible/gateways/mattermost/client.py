@@ -424,7 +424,7 @@ class MattermostChatClient:
         # Returns the first chunk's id.
         props = {PROPS_KEY: {"depth": hop_depth}} if hop_depth else None
         post_id = ""
-        for chunk in chunk_text(message, self._max_post_chars):
+        for chunk in chunk_text(replace_charts(message), self._max_post_chars):
             post = await self._driver.posts.create_post(
                 channel_id=channel_id, message=chunk, props=props
             )

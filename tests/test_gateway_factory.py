@@ -125,3 +125,20 @@ def test_a_task_can_be_handed_on_wherever_a_card_can_be_answered() -> None:
     # Nothing on the ws transport answers a card, and the task is confirmed every time.
     ws_handle = factory.create("assistant", GatewayConfig(kind="ws"))
     assert ws_handle is not None and ws_handle.denied_caps == {CAP_DELEGATION}
+
+
+async def test_the_reply_format_reaches_the_slack_client_and_the_text_way_is_said_to_be_deprecated(caplog) -> None:
+    from crucible.gateways.slack.reply import REPLY_TEXT
+
+    factory = _factory()
+    with caplog.at_level("WARNING"):
+        handle = factory.create("assistant", GatewayConfig(
+            kind="slack", slack_bot_token="xoxb-fake", slack_app_token="xapp-fake", slack_reply_format=REPLY_TEXT,
+        ))
+    assert handle is not None and handle.chat._reply_format == REPLY_TEXT  # type: ignore[attr-defined]
+    assert any("SLACK_REPLY_FORMAT=text" in r.message and "deprecated" in r.message for r in caplog.records)
+    gateway = handle.create_gateway(FakeSink())
+    await gateway.stop()
+    default = factory.create("scribe", GatewayConfig(kind="slack", slack_bot_token="xoxb-s", slack_app_token="xapp-fake"))
+    assert default is not None and default.chat._reply_format == "blocks"  # type: ignore[attr-defined]
+    await default.create_gateway(FakeSink()).stop()

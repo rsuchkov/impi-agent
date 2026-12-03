@@ -22,7 +22,7 @@ from crucible.gateways.slack.reply import (
     REPLY_BLOCKS,
     REPLY_FORMATS,
     REPLY_TEXT,
-    reply_messages,
+    reply_posts,
 )
 from crucible.ports.chat.admin import ChannelMember
 from crucible.ports.chat.client import WHISPER_LINK_LABEL
@@ -116,11 +116,26 @@ class SlackChatClient:
             # link never straddles a chunk boundary mid-token.
             await self._post_chunks(ref, markdown_to_mrkdwn(text))
             return
-        for message in reply_messages(text):
-            await self._client.chat_postMessage(
-                channel=ref.channel_id, thread_ts=ref.thread_root_id or None,
-                text=message.text, blocks=list(message.blocks),
-            )
+        # Delivering the reply beats formatting it: a reply the blocks cannot
+        # be built for, or a post Slack refuses, goes the text way instead.
+        try:
+            posts = reply_posts(text)
+        except Exception:  # noqa: BLE001 - the text way is the fallback for any fault here
+            logger.warning("slack: the reply's blocks could not be built; posting as text", exc_info=True)
+            await self._post_chunks(ref, markdown_to_mrkdwn(text))
+            return
+        for post in posts:
+            try:
+                await self._client.chat_postMessage(
+                    channel=ref.channel_id, thread_ts=ref.thread_root_id or None,
+                    text=post.text, blocks=list(post.blocks),
+                )
+            except SlackApiError as exc:
+                logger.warning(
+                    "slack: refused the reply's blocks (%s); posting that part as text",
+                    exc.response.get("error", "?") if exc.response is not None else exc,
+                )
+                await self._post_chunks(ref, markdown_to_mrkdwn(post.source or post.text))
 
     async def post_notice(self, ref: ConversationRef, text: str, *, code: str = "") -> None:
         # Port contract: notices are fixed system strings, sent verbatim.

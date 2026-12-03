@@ -45,7 +45,7 @@ for the full resolution order.
 |---|---|---|
 | `MATTERMOST_URL` | `http://localhost:8065` | server URL |
 | `MATTERMOST_TOKEN` | `""` | bot token for the default agent (`AGENT_NAME`) |
-| `MM_MAX_POST_CHARS` | `16000` | reply chunking threshold |
+| `MM_MAX_POST_CHARS` | `16000` | reply chunking threshold; on Slack only with `SLACK_REPLY_FORMAT=text` (blocks are cut at Slack's own limits) |
 | `DM_REPLIES` | `top` | where a top-level direct message is answered, `top` or `thread` — the same setting as in the Slack table below; both chat gateways honour it (`AGENTS_DM_REPLIES__<AGENT>` per agent) |
 
 ## Slack gateway (Socket Mode)
@@ -79,7 +79,7 @@ thread they would be everyone's who reads it.
 | `SLACK_BOT_TOKEN` | `""` | `xoxb-…` bot token for the default agent |
 | `SLACK_APP_TOKEN` | `""` | `xapp-…` app-level token (scope `connections:write`) |
 | `SLACK_AGENT_SESSIONS` | `false` | the Slack bot is an agent in Slack's Agents panel (the app has `agent_view`): a turn marks its session `processing` — the working indicator and Slack's Stop button — `suspended` while a tool's confirmation card waits on the person, `processing` again when answered, and `active` after. A session is a thread: the one the turn answers in, or, with `DM_REPLIES=top`, the one Slack opens under the person's message for the status alone (an empty thread beside the answer). Per agent: `AGENTS_SLACK_AGENT_SESSIONS__<AGENT>`. See [creating-agents.md](creating-agents.md) |
-| `SLACK_REPLY_FORMAT` | `blocks` | how a Slack reply is posted: `blocks` (prose as sections, a Markdown table as a table block, a chart block as a chart — [creating-agents.md](creating-agents.md) "Tables and charts") or `text`, the way before blocks (text alone, tables flattened). **Deprecated:** `text` is kept for a deployment that meets a rendering fault in blocks and wants the old look back meanwhile; it goes in a later release |
+| `SLACK_REPLY_FORMAT` | `blocks` | how a Slack reply is posted: `blocks` (prose as sections, a Markdown table as a table block, a chart block as a chart — [creating-agents.md](creating-agents.md) "Tables and charts") or `text`, the way before blocks (text alone, tables flattened). **Deprecated:** `text` is kept for a deployment that meets a rendering fault in blocks and wants the old look back meanwhile; it goes in v0.63.0 |
 | `DM_REPLIES` | `top` | where a top-level direct message is answered, on Mattermost and Slack alike: `top` — at the top of the DM; `thread` — in a thread under the person's message (where a Slack agent session lives). The conversation is the DM either way, memory and all, a reply typed inside such a thread included. It places the answer to a person's message and everything the turn posts with it — a tool's confirmation card, a question with buttons, a form's button, a file; a screen, a card redrawn between turns and a scheduled turn in that DM still post at its top. Per agent: `AGENTS_DM_REPLIES__<AGENT>` |
 | `SLACK_COMMAND_PREFIX` | `crux_` | message shortcuts whose callback id starts with this are commands; the rest of the id is the command name (empty = every shortcut is one). See [commands.md](commands.md) |
 

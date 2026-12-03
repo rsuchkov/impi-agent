@@ -308,7 +308,9 @@ class Settings(BaseSettings):
     # How a Slack reply is posted: ``blocks`` — tables and charts drawn by
     # Slack — or ``text``, the way before blocks. ``text`` is deprecated: kept
     # for a deployment that meets a rendering fault in blocks and wants the old
-    # look back meanwhile; it goes in a later release.
+    # look back meanwhile; it goes in v0.63.0. The words are
+    # ``crucible.gateways.slack.reply.REPLY_*``, repeated here because the
+    # settings may not import a gateway.
     slack_reply_format: str = "blocks"
     # Where a top-level direct message is answered, on Mattermost and Slack
     # alike: `top` — at the top of the DM, as before; `thread` — in a thread

@@ -6,6 +6,7 @@ import pytest
 from crucible.charts import (
     Chart,
     ChartError,
+    chart_heading,
     chart_markdown,
     chart_table,
     parse_chart,
@@ -47,12 +48,20 @@ def test_what_is_not_a_chart_says_why_and_keeps_the_rows_it_read() -> None:
     with pytest.raises(ChartError) as missed:
         parse_chart("type: bar\nx: nope\n\na,b\nx,2")
     assert missed.value.table == Table(("a", "b"), (("x", "2"),))  # the rows read, kept
+    with pytest.raises(ChartError) as missed:
+        parse_chart("type: bar\n\n1,2\n3,4")  # numbers for a header: none
+    assert missed.value.code == "E_MISSING_HEADER"
+    with pytest.raises(ChartError) as missed:
+        parse_chart("type: bar\n\na,b\n\"" + "x" * 200_000 + ",1")  # a field past the csv module's limit
+    assert missed.value.code == "E_BAD_DATA"
 
 
 def test_the_table_that_stands_in_for_a_chart() -> None:
     fence = Fence("```chart\n" + BAR + "\n```", lang="chart")
     chart = parse_chart(BAR)
     assert chart_markdown(chart, fence).startswith("**North led both quarters**\n\n| quarter | region | revenue |")
+    assert chart_heading(chart) == "**North led both quarters**"
+    assert chart_heading(parse_chart("type: bar\n\nk,v\na,1")) == ""
     broken = Fence("```chart\nnot a chart at all\n```", lang="chart")
     try:
         parse_chart(broken.body)

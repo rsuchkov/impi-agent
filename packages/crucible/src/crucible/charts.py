@@ -8,7 +8,7 @@ with a header row; several series in long form, one row per x and series
 value. A gateway that can draw it does; one that cannot, or a block that is
 not a chart, shows the numbers as a table with the one word of why — the
 numbers are never lost. The reading here is the spec's subset a gateway
-needs; what a gateway draws is its own (Slack: bar, line, area, pie).
+needs; what a gateway draws is its own.
 """
 
 import csv
@@ -110,9 +110,9 @@ def parse_chart(body: str) -> Chart:
     data_lines = [line for line in lines[i:] if line.strip()]
     if "type" not in fields:
         raise ChartError("E_UNKNOWN_TYPE", "no type field")
-    kind = fields["type"].lower()
-    if kind not in CHART_TYPES:
-        raise ChartError("E_UNKNOWN_TYPE", kind)
+    type_ = fields["type"].lower()
+    if type_ not in CHART_TYPES:
+        raise ChartError("E_UNKNOWN_TYPE", type_)
     if fields.get("markvis", "2").strip() != "2":
         raise ChartError("E_BAD_VERSION", fields["markvis"])
     if not data_lines:
@@ -142,7 +142,7 @@ def parse_chart(body: str) -> Chart:
         if row[y_at].strip() and _number(row[y_at]) is None:
             raise ChartError("E_BAD_NUMBER", f"{row[y_at]!r} in {y}", table=table)
     return Chart(
-        type=kind, columns=columns, rows=rows, x=x, y=y, series=series,
+        type=type_, columns=columns, rows=rows, x=x, y=y, series=series,
         title=fields.get("title", ""), unit=fields.get("unit", ""), layout=layout, fields=fields,
     )
 
@@ -158,12 +158,19 @@ def chart_table(chart: Chart | ChartError, fence: Fence) -> Table:
     return Table(("chart",), tuple((line,) for line in fence.body.split("\n") if line.strip()))
 
 
-def chart_markdown(chart: Chart | ChartError, fence: Fence) -> str:
-    """The chart as Markdown a gateway renders itself: its title in bold (or
-    the error's word), then the table of its numbers."""
-    head = f"**{chart.title}**" if isinstance(chart, Chart) and chart.title else ""
+def chart_heading(chart: Chart | ChartError) -> str:
+    """What stands above the table that stands in for the chart: its title in
+    bold, or for a block that is not a chart the word of why; "" for a chart
+    with no title."""
     if isinstance(chart, ChartError):
-        head = f"_chart not drawn: {chart.code}_"
+        return f"_chart not drawn: {chart.code}_"
+    return f"**{chart.title}**" if chart.title else ""
+
+
+def chart_markdown(chart: Chart | ChartError, fence: Fence) -> str:
+    """The chart as Markdown a gateway renders itself: its heading, then the
+    table of its numbers."""
+    head = chart_heading(chart)
     table = table_markdown(chart_table(chart, fence))
     return f"{head}\n\n{table}" if head else table
 
@@ -193,7 +200,10 @@ def _read_data(lines: list[str]) -> tuple[tuple[str, ...], tuple[tuple[str, ...]
         if not tables:
             raise ChartError("E_MISSING_HEADER")
         return tables[0].header, tables[0].rows
-    reader = list(csv.reader(io.StringIO("\n".join(lines))))
+    try:
+        reader = list(csv.reader(io.StringIO("\n".join(lines))))
+    except csv.Error as exc:
+        raise ChartError("E_BAD_DATA", str(exc)) from exc
     if not reader:
         raise ChartError("E_MISSING_HEADER")
     header = tuple(cell.strip() for cell in reader[0])

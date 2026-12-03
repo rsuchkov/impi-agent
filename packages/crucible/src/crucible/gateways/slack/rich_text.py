@@ -20,6 +20,12 @@ _TOKEN_RE = re.compile(
 )
 
 
+# What a link element may point at: anything else stays text, as mrkdwn shows
+# it — Slack validates the element, and a refused message is an answer lost.
+_LINK_RE = re.compile(r"^(https?://|mailto:)\S+$", re.IGNORECASE)
+_USER_ID_RE = re.compile(r"^[UW][A-Z0-9]{8,}$")
+
+
 def rich_text_elements(text: str) -> list[dict[str, Any]]:
     """The elements of one ``rich_text_section`` for ``text``."""
     elements: list[dict[str, Any]] = []
@@ -28,6 +34,10 @@ def rich_text_elements(text: str) -> list[dict[str, Any]]:
         if match.start() > at:
             elements.append({"type": "text", "text": text[at:match.start()]})
         kind = match.lastgroup
+        if (kind == "url" and not _LINK_RE.match(match.group("url"))) or (kind == "user" and not _USER_ID_RE.match(match.group("user"))):
+            elements.append({"type": "text", "text": match.group(0)})
+            at = match.end()
+            continue
         if kind == "code":
             elements.append({"type": "text", "text": match.group("code"), "style": {"code": True}})
         elif kind == "bold":

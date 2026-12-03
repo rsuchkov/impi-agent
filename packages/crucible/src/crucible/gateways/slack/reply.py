@@ -11,6 +11,7 @@ the characters) goes the old way, flattened into a list, so nothing is lost
 for being large.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,6 +19,7 @@ from crucible.charts import (
     CHART_FENCES,
     Chart,
     ChartError,
+    chart_heading,
     chart_markdown,
     chart_table,
     parse_chart,
@@ -36,11 +38,11 @@ REPLY_FORMATS = (REPLY_BLOCKS, REPLY_TEXT)
 BLOCKS_MAX = 50  # blocks in one message
 CHARTS_MAX = 2  # data_visualization blocks in one message
 # What Slack draws, and its limits on a chart.
-CHART_KINDS = frozenset({"bar", "line", "area", "pie"})
+DRAWN_TYPES = frozenset({"bar", "line", "area", "pie"})
 CHART_TITLE_MAX = 50
 CHART_LABEL_MAX = 20
 CHART_SERIES_MAX = 12  # series, or a pie's segments
-CHART_POINTS_MAX = 20  # categories
+CHART_CATEGORIES_MAX = 20
 SECTION_MAX = 3000  # characters of mrkdwn in one section
 TABLE_ROWS_MAX = 100
 TABLE_COLUMNS_MAX = 20
@@ -50,38 +52,41 @@ TEXT_MAX = 4000  # the plain fallback a notification shows
 
 @dataclass(frozen=True)
 class Post:
-    """One ``chat.postMessage``: its blocks, and the text a notification or
-    an old client shows instead."""
+    """One ``chat.postMessage``: its blocks, the text a notification or an old
+    client shows instead, and the Markdown it was made from — what goes the
+    old way should Slack refuse the blocks."""
 
     blocks: tuple[dict[str, Any], ...]
     text: str
+    source: str
 
 
 @dataclass(frozen=True)
 class _Block:
     block: dict[str, Any]
     text: str  # what it says, plainly
+    source: str  # the Markdown it was made from
     table_chars: int = 0
     chart: bool = False
 
 
-def reply_messages(markdown: str) -> list[Post]:
-    """The reply as messages of blocks, in order."""
+def reply_posts(markdown: str) -> list[Post]:
+    """The reply as posts of blocks, in order."""
     blocks = [block for piece in _joined(split_markdown(markdown)) for block in _blocks_of(piece)]
-    messages: list[Post] = []
+    posts: list[Post] = []
     current: list[_Block] = []
     chars = charts = 0
     for block in blocks:
         full = len(current) >= BLOCKS_MAX or chars + block.table_chars > TABLE_CHARS_MAX
         if current and (full or (block.chart and charts >= CHARTS_MAX)):
-            messages.append(_message(current))
+            posts.append(_post(current))
             current, chars, charts = [], 0, 0
         current.append(block)
         chars += block.table_chars
         charts += block.chart
     if current:
-        messages.append(_message(current))
-    return messages
+        posts.append(_post(current))
+    return posts
 
 
 def table_block(table: Table) -> dict[str, Any] | None:
@@ -99,13 +104,15 @@ def chart_block(chart: Chart) -> dict[str, Any] | None:
     it is more than the block holds (then its table stands in). A stacked or
     percent layout is drawn grouped, Slack having no other; a gap in a series
     is a zero, Slack wanting a point for every category."""
-    if chart.type not in CHART_KINDS:
+    if chart.type not in DRAWN_TYPES:
         return None
     values = chart.values()
     categories = chart.categories
     names = chart.series_names
-    if not categories or len(categories) > CHART_POINTS_MAX or len(names) > CHART_SERIES_MAX:
+    if not categories or len(categories) > CHART_CATEGORIES_MAX or len(names) > CHART_SERIES_MAX:
         return None
+    if any(not category.strip() for category in categories) or any(not name.strip() for name in names):
+        return None  # an empty label Slack refuses; the table shows the row
     title = _cut(chart.title or (f"{chart.y} by {chart.x}" if chart.series else chart.y), CHART_TITLE_MAX)
     if chart.type == "pie":
         segments = [
@@ -173,46 +180,62 @@ def _blocks_of(piece: Piece) -> list[_Block]:
             chart = exc
         drawn = chart_block(chart) if isinstance(chart, Chart) else None
         if drawn is not None:
-            return [_Block(drawn, chart_markdown(chart, piece), chart=True)]
-        # Not drawn: the title (or why not) as a section, the numbers as a table.
-        head = markdown_to_mrkdwn(chart_markdown(chart, piece).split("\n\n")[0]) if "\n\n" in chart_markdown(chart, piece) else ""
-        blocks = _sections(head) if head else []
+            return [_Block(drawn, chart_markdown(chart, piece), piece.text, chart=True)]
+        # Not drawn: the heading (the title, or why not) as a section, the numbers as a table.
+        heading = chart_heading(chart)
+        blocks = _section_blocks(markdown_to_mrkdwn(heading), heading) if heading else []
         return blocks + _blocks_of(chart_table(chart, piece))
     if isinstance(piece, Table):
         block = table_block(piece)
+        source = table_markdown(piece)
         if block is not None:
-            return [_Block(block, table_markdown(piece), table_chars=_table_chars(piece))]
-        return _sections(markdown_to_mrkdwn(table_markdown(piece)))  # too big for a block: a list, as before
+            return [_Block(block, source, source, table_chars=_table_chars(piece))]
+        return _section_blocks(markdown_to_mrkdwn(source), source)  # too big for a block: a list, as before
     text = piece.text if isinstance(piece, Prose) else ""
     if not text.strip():
         return []
-    return _sections(markdown_to_mrkdwn(text))
+    return _section_blocks(markdown_to_mrkdwn(text), text)
 
 
-def _sections(mrkdwn: str) -> list[_Block]:
+def _section_blocks(mrkdwn: str, source: str) -> list[_Block]:
+    """The mrkdwn as sections of at most ``SECTION_MAX`` characters, cut
+    between lines and never inside a fence: a fence a cut falls in is closed
+    at the cut and opened again in the next section. The first section
+    carries the Markdown source of them all."""
     pieces: list[str] = []
     current = ""
+    fence = ""  # the opening fence line of the fence we are in, "" outside one
     for line in mrkdwn.split("\n"):
-        if current and len(current) + 1 + len(line) > SECTION_MAX:
-            pieces.append(current)
-            current = line
+        opened = _FENCE_RE.match(line)
+        closing = bool(fence) and bool(opened)
+        room = SECTION_MAX - (4 if fence and not closing else 0)  # a closing fence may have to fit
+        if current and len(current) + 1 + len(line) > room:
+            pieces.append(f"{current}\n```" if fence and not closing else current)
+            current = f"{fence}\n{line}" if fence and not closing else line
         else:
             current = f"{current}\n{line}" if current else line
         while len(current) > SECTION_MAX:
             pieces.append(current[:SECTION_MAX])
             current = current[SECTION_MAX:]
+        if opened:
+            fence = "" if fence else line
     pieces.append(current)
+    kept = [piece for piece in pieces if piece.strip()]
     return [
-        _Block({"type": "section", "text": {"type": "mrkdwn", "text": piece}}, piece)
-        for piece in pieces if piece.strip()
+        _Block({"type": "section", "text": {"type": "mrkdwn", "text": piece}}, piece, source if index == 0 else "")
+        for index, piece in enumerate(kept)
     ]
 
 
-def _message(blocks: list[_Block]) -> Post:
+_FENCE_RE = re.compile(r"^\s*```")
+
+
+def _post(blocks: list[_Block]) -> Post:
     text = "\n\n".join(block.text for block in blocks)
     if len(text) > TEXT_MAX:
         text = text[: TEXT_MAX - 1].rstrip() + "…"
-    return Post(tuple(block.block for block in blocks), text)
+    source = "\n\n".join(block.source.strip("\n") for block in blocks if block.source.strip("\n"))
+    return Post(tuple(block.block for block in blocks), text, source)
 
 
 def _table_chars(table: Table) -> int:

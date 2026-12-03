@@ -106,14 +106,19 @@ conversation` on one gateway and fine on another is this map.
 
 **Tables and charts** need nothing in the profile: an agent writes plain
 Markdown. A Markdown table is drawn as a table on Mattermost and on Slack (up
-to 20 columns and 100 rows there; larger ones become a list). A chart is a
-markvis 2 block — a fenced ```` ```chart ```` block with `type: bar|line|area|pie`,
-`title`, `x`, `y`, optional `series`/`unit`, a blank line, then CSV with a
-header row (several series in long form, one row per x and series value).
-Slack draws those four types (two a message, ≤12 series, ≤20 x values, labels
-≤20 characters, title ≤50); anything else, or a malformed block, is shown as
-its title and a table of the numbers. Mattermost shows a chart as its title
-and the table; ws/http/mcp pass the Markdown through for the program to draw.
+to 20 columns, 100 rows counting the header and 10 000 characters of cells
+there; a larger one becomes a list). A chart is a markvis 2 block — a fenced
+```` ```chart ```` block with `type: bar|line|area|pie`, `title`, `x`, `y`,
+optional `series`/`unit`, a blank line, then CSV (or a GFM table) with a header
+row (several series in long form, one row per x and series value). Slack draws
+those four types with at most 12 series (a pie: 12 segments), 20 x values,
+labels cut to 20 characters and the title to 50 — two charts a message, a
+third starts another; any other type, or a chart past those limits, is shown
+as its title and a table of the numbers, a malformed block as `_chart not
+drawn: E_…_` and the table. Mattermost shows a chart as its title and the
+table; ws/http/mcp pass the Markdown through for the program to draw. This is
+the agent's reply: a message it sends elsewhere with `send_message` gets the
+chart as a table on Mattermost and goes as text on Slack.
 The Slack hint tells the agent the format (`docs/creating-agents.md`
 "Tables and charts").
 **Skills need `read` + `bash`** to function (the model reads `SKILL.md` and runs

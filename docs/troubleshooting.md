@@ -219,6 +219,22 @@ widget-free bot (read-only Q&A, no `ask_user_*`/forms) can simply set
 `INTEGRATIONS_ENABLED=false` — then interactive runtime requests are declined
 locally instead of attempting a post.
 
+## A chart came as a table in Slack, or a reply was posted as text
+
+A Slack reply is posted as blocks: a Markdown table as a table, a
+```` ```chart ```` block as Slack's chart when it is `bar`, `line`, `area` or
+`pie` within what Slack draws (at most 12 series or pie segments, 20 x values).
+A chart shown as its title and a table is a type Slack does not draw or one past
+those limits; one shown under `_chart not drawn: E_…_` is a block that broke the
+markvis format, the word saying how (`E_UNKNOWN_TYPE`, `E_BAD_NUMBER`,
+`E_EXTRA_COLUMN`…). A table of more than 20 columns, 100 rows counting the
+header or 10 000 characters is flattened into a list. None of it loses the
+numbers. A post Slack refused as blocks (`invalid_blocks`) is posted again as
+text and the log says `slack: refused the reply's blocks (…); posting that part
+as text` — the refused block is the bug to report. To post every reply the old
+way meanwhile, `SLACK_REPLY_FORMAT=text` (deprecated, goes in v0.63.0).
+Details: [creating-agents.md](creating-agents.md) "Tables and charts".
+
 ## A tool isn't available to an agent
 
 - The agent must **name the tool** in `runtime.tools` — it's an allowlist.

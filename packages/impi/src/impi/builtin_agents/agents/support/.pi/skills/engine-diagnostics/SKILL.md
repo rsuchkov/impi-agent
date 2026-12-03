@@ -478,16 +478,25 @@ And from the session check:
 
 A Slack reply is posted as blocks: prose as sections, a Markdown table as a
 `table` block, a ```` ```chart ```` block (markvis 2) as Slack's chart when it is
-`bar`, `line`, `area` or `pie` within Slack's limits (two a message, ≤12
-series, ≤20 x values, labels ≤20 characters, title ≤50). A chart shown as a
-table instead is one Slack does not draw or one that broke the format — the
-line above the table says which (`_chart not drawn: E_…_`, the markvis error
-word: `E_UNKNOWN_TYPE`, `E_BAD_NUMBER`, `E_EXTRA_COLUMN`…); the numbers are
-never lost. A table of more than 20 columns or 100 rows is flattened into a
-list, as every table was before. Should blocks themselves render wrongly
-(Slack refusing the message, the log saying `invalid_blocks`), the operator
-sets `SLACK_REPLY_FORMAT=text` to post replies the old way meanwhile — a
-deprecated setting, gone in a later release — and reports what rendered wrong.
+`bar`, `line`, `area` or `pie` and within what Slack draws: at most 12 series
+(a pie: 12 segments, its first series only), 20 x values, labels cut to 20
+characters and the title to 50. Two charts go in one message; a third starts
+another message, still drawn. A chart shown as a table instead is one of
+three things: a block that broke the format — the line above the table says
+which (`_chart not drawn: E_…_`, the markvis error word: `E_UNKNOWN_TYPE`,
+`E_BAD_NUMBER`, `E_EXTRA_COLUMN`, `E_BAD_DATA`…); a type Slack does not draw
+(`scatter`, `radar`…); or a drawable chart past the limits above (21 x values,
+13 series, two x values that cut to the same label, an empty label) — the last
+two show the title and the table with no reason line, so compare the block
+against the limits. The numbers are never lost. A table of more than 20
+columns, more than 100 rows counting the header (99 data rows), or more than
+10 000 characters of cells is flattened into a list, as every table was
+before. A post Slack refuses as blocks (`invalid_blocks`) is posted again as
+text — the table flattened — and the log says `slack: refused the reply's
+blocks (invalid_blocks); posting that part as text`; nothing is lost, and the
+block that Slack refused is the bug to report. Should blocks render wrongly
+in general, the operator sets `SLACK_REPLY_FORMAT=text` to post every reply
+the old way meanwhile — a deprecated setting, gone in v0.63.0.
 
 ## 4. Widgets, forms or commands never arrive
 

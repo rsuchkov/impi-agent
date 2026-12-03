@@ -373,3 +373,44 @@ async def test_the_agent_session_status_is_set_in_a_direct_message_only() -> Non
     assert web.last("api_call")["json"]["thread_ts"] == "100.1"
     await client.set_busy(_ref(channel="C9", root="100.1"), True)  # a channel's thread: everyone would see it
     assert len(web.all("api_call")) == 1
+
+
+class _RefusesBlocks(FakeWeb):
+    """A Slack that refuses every post carrying blocks and takes text."""
+
+    def __getattr__(self, method_name: str):
+        inner = super().__getattr__(method_name)
+
+        async def method(**kwargs):
+            if method_name == "chat_postMessage" and "blocks" in kwargs:
+                self.calls.append((method_name, kwargs))
+                raise SlackApiError("invalid_blocks", {"ok": False, "error": "invalid_blocks"})
+            return await inner(**kwargs)
+
+        return method
+
+
+async def test_a_post_slack_refuses_as_blocks_goes_as_text_and_the_rest_as_blocks(caplog) -> None:
+    web = _RefusesBlocks()
+    with caplog.at_level("WARNING"):
+        await _sc(web).post_reply(_ref(), "Before\n\n| A | B |\n|---|---|\n| x | 2 |")
+    calls = web.all("chat_postMessage")
+    # The blocks post failed, then the same Markdown went the text way (the table flattened): the answer arrived.
+    assert "blocks" in calls[0] and calls[0]["text"].startswith("Before")
+    assert "blocks" not in calls[1] and calls[1]["text"] == "Before\n\n• *x*\n    B: 2"
+    assert any("refused the reply's blocks (invalid_blocks)" in r.message for r in caplog.records)
+
+
+async def test_blocks_that_cannot_be_built_go_as_text(monkeypatch, caplog) -> None:
+    import crucible.gateways.slack.client as client_module
+
+    def broken(markdown: str):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(client_module, "reply_posts", broken)
+    web = FakeWeb()
+    with caplog.at_level("WARNING"):
+        await _sc(web).post_reply(_ref(), "**hi**")
+    kw = web.last("chat_postMessage")
+    assert "blocks" not in kw and kw["text"] == "*hi*"
+    assert any("could not be built" in r.message for r in caplog.records)

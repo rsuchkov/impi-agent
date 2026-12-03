@@ -95,7 +95,7 @@ def split_markdown(text: str) -> list[Piece]:
             j = i + 2
             rows: list[tuple[str, ...]] = []
             while j < len(lines) and _is_row(lines[j]):
-                rows.append(_fit(_split_row(lines[j]), len(header)))
+                rows.append(_as_wide(_split_row(lines[j]), len(header)))
                 j += 1
             pieces.append(Table(tuple(header), tuple(rows), align))
             i = j
@@ -136,7 +136,9 @@ def _alignment(separator: str, width: int) -> tuple[str, ...]:
 
 
 def _split_row(line: str) -> list[str]:
-    cleaned = line.strip().removeprefix("|").removesuffix("|")
+    # The placeholders below are control bytes; a model's text has no business
+    # carrying them, and one that does would index past the stash.
+    cleaned = line.strip().removeprefix("|").removesuffix("|").replace("\x00", "").replace("\x01", "")
     tokens: list[str] = []
 
     def stash(match: re.Match[str]) -> str:
@@ -148,5 +150,6 @@ def _split_row(line: str) -> list[str]:
     return [cell.replace("\x01", "|") for cell in cells]
 
 
-def _fit(cells: list[str], width: int) -> tuple[str, ...]:
+def _as_wide(cells: list[str], width: int) -> tuple[str, ...]:
+    """The row at the header's width: padded with empty cells, or cut."""
     return tuple((cells + [""] * width)[:width])

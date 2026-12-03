@@ -1,7 +1,9 @@
 """Markdown -> Slack mrkdwn conversion for outgoing agent prose.
 
 Slack renders its own "mrkdwn" dialect, not Markdown: bold is single-starred,
-links are <url|text>, and there are no headings or tables. Agents are asked
+links are <url|text>, and there are no headings or tables in it — a table that
+fits a block is posted as Slack's table block by reply.py; here, on the text
+way and for one past a block, it is flattened into a list. Agents are asked
 (via a short prompt hint) to write plain Markdown; this module converts it at
 the adapter boundary, so the result doesn't depend on the model following
 formatting instructions.
