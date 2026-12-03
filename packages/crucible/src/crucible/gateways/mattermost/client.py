@@ -8,6 +8,7 @@ from typing import Any, BinaryIO, cast
 from mattermostautodriver import AsyncTypedDriver
 
 from crucible.approvals.card import card_markdown
+from crucible.charts import replace_charts
 from crucible.gateways.mattermost.dialogs import build_dialog
 from crucible.gateways.mattermost.events import PROPS_KEY, post_time
 from crucible.interactions.callbacks import WHISPERED_KEY
@@ -99,7 +100,9 @@ class MattermostChatClient:
         # Stamp our hop depth so other agents reading this post account for the
         # cascade; chunked replies all carry it (harmless on the extra chunks).
         props = {PROPS_KEY: {"depth": hop_depth}} if hop_depth else None
-        for chunk in chunk_text(text, self._max_post_chars):
+        # Mattermost draws no chart: a chart block goes as its title and the
+        # table of its numbers, which Mattermost does draw.
+        for chunk in chunk_text(replace_charts(text), self._max_post_chars):
             await self._driver.posts.create_post(
                 channel_id=ref.channel_id,
                 message=chunk,

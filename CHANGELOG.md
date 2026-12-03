@@ -21,6 +21,22 @@ when a release is cut, and `impi update` shows the target version's section.
   tables flattened — for a deployment that meets a rendering fault in blocks
   and wants the old look back meanwhile; the default is `blocks`, and the
   `text` way goes in a later release.
+- **A chart written in Markdown.** An agent shows numbers as a chart by
+  writing a markvis 2 block — a fenced ```` ```chart ```` (or `markvis`, `vis`)
+  block: header lines (`type`, `title`, `x`, `y`, `series`, `unit`,
+  `layout`…), a blank line, the data as CSV or a GFM table, several series in
+  long form. `crucible.charts` (neutral) reads it (`parse_chart`, `Chart`,
+  `ChartError` with the spec's error word, `chart_table`, `chart_markdown`,
+  `replace_charts`). The Slack gateway draws `bar`, `line`, `area` and `pie`
+  as Slack's `data_visualization` block within Slack's limits (two a message,
+  twelve series, twenty categories, labels cut to twenty characters, the title
+  to fifty; a stacked layout drawn grouped, a gap in a series as zero, a pie
+  segment at or below zero dropped) and shows any other chart, or a block that
+  is not one, as its title (or why it was not drawn) and a table of its
+  numbers; the prompt hint tells a Slack agent the format. Mattermost posts a
+  chart as its title in bold and the GFM table of its numbers; the http, ws
+  and MCP gateways pass the Markdown through as written for the client to
+  draw.
 
 ## v0.60.0 — 2026-12-02
 

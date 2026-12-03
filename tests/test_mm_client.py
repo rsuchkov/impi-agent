@@ -560,3 +560,11 @@ async def test_a_private_notice_is_an_ephemeral_post_with_the_link_in_the_text()
     top = ConversationRef(channel_id="chan1", conversation_id="chan1", message_id="p9")
     await _client(driver).whisper_notice(top, "u-42", "Not now.")
     assert driver.calls[-1][1]["post"] == {"channel_id": "chan1", "message": "Not now."}
+
+
+async def test_a_chart_block_is_posted_as_its_title_and_a_table() -> None:
+    driver = _Recorder()
+    chat = _client(driver)
+    await chat.post_reply(REF, "See:\n```chart\ntype: bar\ntitle: Totals\n\nname,n\nFoo,3\n```\ndone")
+    (post,) = [kwargs for name, kwargs in driver.calls if name == "create_post"]
+    assert post["message"] == "See:\n**Totals**\n\n| name | n |\n| --- | --- |\n| Foo | 3 |\ndone"

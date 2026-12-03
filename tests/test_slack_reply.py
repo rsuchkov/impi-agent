@@ -54,3 +54,44 @@ def test_long_prose_splits_into_sections_and_many_blocks_into_messages() -> None
     two = reply_messages(f"{big}\n\n{big}")  # two tables of ~9 900 characters: one a message
     assert len(two) == 2 and all(sum(1 for b in m.blocks if b["type"] == "table") == 1 for m in two)
     assert TABLE_CHARS_MAX == 10_000
+
+
+BAR = "type: bar\ntitle: Revenue by quarter\nunit: USD k\nx: quarter\ny: revenue\nseries: region\n\nquarter,region,revenue\nQ1,North,120\nQ1,South,95\nQ2,North,140"
+
+
+def test_a_chart_block_is_slacks_data_visualization_with_gaps_as_zero() -> None:
+    (message,) = reply_messages(f"Numbers:\n```chart\n{BAR}\n```\nThat is all.")
+    assert [b["type"] for b in message.blocks] == ["section", "data_visualization", "section"]
+    chart = message.blocks[1]
+    assert chart["title"] == "Revenue by quarter"
+    assert chart["chart"]["axis_config"] == {"categories": ["Q1", "Q2"], "x_label": "quarter", "y_label": "revenue (USD k)"}
+    assert chart["chart"]["series"] == [
+        {"name": "North", "data": [{"label": "Q1", "value": 120.0}, {"label": "Q2", "value": 140.0}]},
+        {"name": "South", "data": [{"label": "Q1", "value": 95.0}, {"label": "Q2", "value": 0.0}]},
+    ]
+    assert "| Q1 | North | 120 |" in message.text  # the notification's text carries the numbers
+    (pie,) = reply_messages("```chart\ntype: pie\ntitle: Share\n\nmode,count\nWalk,24\nBike,0\nDrive,22\n```")
+    assert pie.blocks[0]["chart"] == {"type": "pie", "segments": [{"label": "Walk", "value": 24.0}, {"label": "Drive", "value": 22.0}]}
+
+
+def test_a_chart_slack_does_not_draw_is_its_title_and_a_table() -> None:
+    (message,) = reply_messages("```chart\ntype: radar\ntitle: Skills\n\nskill,score\nA,1\nB,2\n```")
+    assert [b["type"] for b in message.blocks] == ["section", "table"]
+    assert message.blocks[0]["text"]["text"] == "*Skills*"
+    (broken,) = reply_messages("```chart\nnonsense\n```")
+    assert [b["type"] for b in broken.blocks] == ["section", "table"]
+    assert broken.blocks[0]["text"]["text"] == "_chart not drawn: E_UNKNOWN_TYPE_"
+    wide = "type: bar\n\nx,y\n" + "\n".join(f"c{i},{i}" for i in range(21))
+    (many,) = reply_messages(f"```chart\n{wide}\n```")
+    assert [b["type"] for b in many.blocks] == ["table"]  # 21 categories: more than Slack draws
+    long_labels = "type: bar\ntitle: " + "t" * 60 + "\n\nx,y\n" + "a" * 30 + ",1\nb,2"
+    (cut,) = reply_messages(f"```chart\n{long_labels}\n```")
+    chart = cut.blocks[0]
+    assert len(chart["title"]) == 50 and chart["title"].endswith("…")
+    assert chart["chart"]["axis_config"]["categories"][0] == "a" * 19 + "…"
+
+
+def test_at_most_two_charts_go_in_one_message() -> None:
+    one = "```chart\ntype: pie\n\nk,v\na,1\n```"
+    messages = reply_messages("\n\n".join([one, one, one]))
+    assert [sum(1 for b in m.blocks if b["type"] == "data_visualization") for m in messages] == [2, 1]
