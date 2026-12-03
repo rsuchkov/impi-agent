@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.61.0 — 2026-12-03
+
 - **A Slack reply is posted as blocks, and a Markdown table as a table.** The
   Slack gateway splits an agent's Markdown into prose, fences and tables
   (`crucible.markdown`, neutral: `split_markdown`, `Table`, `table_markdown`)
