@@ -6,7 +6,21 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **A Slack reply is posted as blocks, and a Markdown table as a table.** The
+  Slack gateway splits an agent's Markdown into prose, fences and tables
+  (`crucible.markdown`, neutral: `split_markdown`, `Table`, `table_markdown`)
+  and posts a reply as messages of blocks (`crucible.gateways.slack.reply`):
+  prose as mrkdwn sections, a table as Slack's `table` block with rich text
+  cells (bold, italic, code, strike, links, mentions —
+  `crucible.gateways.slack.rich_text`) and its column alignment, packed within
+  Slack's limits (fifty blocks, three thousand characters a section, ten
+  thousand characters of tables a message); a table past what a block holds (a
+  hundred rows, twenty columns) is flattened into a list as before. The prompt
+  hint tells a Slack agent tables are drawn now. **Deprecated:**
+  `SLACK_REPLY_FORMAT=text` posts replies the way before blocks — text alone,
+  tables flattened — for a deployment that meets a rendering fault in blocks
+  and wants the old look back meanwhile; the default is `blocks`, and the
+  `text` way goes in a later release.
 
 ## v0.60.0 — 2026-12-02
 

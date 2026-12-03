@@ -31,6 +31,7 @@ from crucible.gateways.slack import (
     SlackHome,
 )
 from crucible.gateways.slack import PROMPT_HINT as SLACK_PROMPT_HINT
+from crucible.gateways.slack.reply import REPLY_TEXT
 from crucible.gateways.ws import WsChatClient, WsGateway, WsHub
 from crucible.loopguard import LoopGuard
 from crucible.ports.chat.admin import ChatAdmin
@@ -82,6 +83,7 @@ class GatewayConfig:
     slack_app_token: str = ""
     slack_command_prefix: str = DEFAULT_COMMAND_SHORTCUT_PREFIX  # command shortcuts
     slack_agent_sessions: bool = False  # the bot is an agent in Slack's panel: a turn marks its session processing
+    slack_reply_format: str = "blocks"  # how a reply is posted: blocks (tables, charts) | text (the old way, for a while)
     dm_replies: str = DM_REPLIES_TOP  # where a top-level direct message is answered: top | thread
     # Reactions that run a command, on either chat platform; an empty map =
     # none. Needs a dispatcher, like a shortcut does.
@@ -193,7 +195,15 @@ class GatewayFactory:
 
     def _slack(self, agent: str, config: GatewayConfig) -> GatewayHandle:
         app = self._slack_apps.get(agent) or AsyncApp(token=config.slack_bot_token)
-        chat = SlackChatClient(app.client, max_post_chars=config.max_post_chars, agent_sessions=config.slack_agent_sessions)
+        if config.slack_reply_format == REPLY_TEXT:
+            logger.warning(
+                "agent %s: SLACK_REPLY_FORMAT=text posts replies the way before blocks; the setting is "
+                "deprecated and goes in a later release", agent,
+            )
+        chat = SlackChatClient(
+            app.client, max_post_chars=config.max_post_chars, agent_sessions=config.slack_agent_sessions,
+            reply_format=config.slack_reply_format,
+        )
 
         def create_gateway(sink: MessageSink) -> Gateway:
             return SlackGateway(

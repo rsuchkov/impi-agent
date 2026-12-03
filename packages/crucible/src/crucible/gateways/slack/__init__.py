@@ -21,12 +21,12 @@ from crucible.gateways.slack.interactions import (
 )
 
 # Appended to a Slack agent's system prompt. The gateway converts outgoing
-# Markdown to mrkdwn itself (formatter.py); the model only needs to write plain
-# Markdown and avoid the one construct that degrades lossily — tables.
+# Markdown to Slack's blocks itself (reply.py): prose to mrkdwn, a Markdown
+# table to a table block; the model only needs to write plain Markdown.
 PROMPT_HINT = (
     "You are connected through Slack. Write plain standard Markdown — it is "
-    "converted to Slack formatting automatically. Prefer bullet or numbered "
-    "lists over Markdown tables (tables get flattened into lists)."
+    "converted to Slack formatting automatically. Markdown tables are drawn "
+    "as tables: keep one to at most 20 columns and 100 rows."
 )
 
 __all__ = [

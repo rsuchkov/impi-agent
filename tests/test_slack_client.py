@@ -26,6 +26,7 @@ async def test_post_reply_into_thread() -> None:
     await _sc(web).post_reply(_ref(root="100.1"), "hello")
     kw = web.last("chat_postMessage")
     assert kw["channel"] == "C1" and kw["thread_ts"] == "100.1" and kw["text"] == "hello"
+    assert kw["blocks"] == [{"type": "section", "text": {"type": "mrkdwn", "text": "hello"}}]
 
 
 async def test_post_reply_top_level_has_no_thread_ts() -> None:
@@ -133,8 +134,29 @@ async def test_resolve_username_scans_the_workspace() -> None:
 async def test_post_reply_converts_markdown_to_mrkdwn() -> None:
     web = FakeWeb()
     await _sc(web).post_reply(_ref(), "# Report\n**done**, see [docs](https://x.com)")
-    text = web.last("chat_postMessage")["text"]
-    assert text == "*Report*\n*done*, see <https://x.com|docs>"
+    kw = web.last("chat_postMessage")
+    assert kw["text"] == "*Report*\n*done*, see <https://x.com|docs>"
+    assert kw["blocks"][0]["text"]["text"] == "*Report*\n*done*, see <https://x.com|docs>"
+
+
+async def test_a_table_in_a_reply_is_a_table_block() -> None:
+    web = FakeWeb()
+    await _sc(web).post_reply(_ref(), "| A | B |\n|---|---|\n| 1 | 2 |")
+    kw = web.last("chat_postMessage")
+    assert [b["type"] for b in kw["blocks"]] == ["table"]
+    assert kw["text"] == "| A | B |\n| --- | --- |\n| 1 | 2 |"
+
+
+async def test_the_text_way_posts_as_before_and_is_the_only_other_way() -> None:
+    import pytest
+
+    web = FakeWeb()
+    client = SlackChatClient(web, reply_format="text")  # type: ignore[arg-type]
+    await client.post_reply(_ref(), "| A | B |\n|---|---|\n| x | 2 |")
+    kw = web.last("chat_postMessage")
+    assert "blocks" not in kw and kw["text"] == "• *x*\n    B: 2"
+    with pytest.raises(ValueError, match="one of blocks, text"):
+        SlackChatClient(web, reply_format="cards")  # type: ignore[arg-type]
 
 
 async def test_post_notice_is_verbatim() -> None:
@@ -165,7 +187,7 @@ async def test_long_reply_formats_before_chunking_fence_not_split() -> None:
     # A fence longer than the chunk limit: conversion must happen before the
     # splitter, and chunk boundaries must not fall mid-token (paragraph cuts).
     web = FakeWeb()
-    client = SlackChatClient(web, max_post_chars=200)  # type: ignore[arg-type]
+    client = SlackChatClient(web, max_post_chars=200, reply_format="text")  # type: ignore[arg-type]
     code = "\n".join(f"line_{i} = '**not bold**'" for i in range(20))
     text = f"**intro**\n\n```python\n{code}\n```\n\ntail **bold**"
     await client.post_reply(_ref(), text)

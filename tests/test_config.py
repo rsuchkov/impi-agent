@@ -396,3 +396,14 @@ def test_the_model_proxys_upstreams_are_read_per_connections_provider(monkeypatc
         "anthropic": ModelUpstream("https://api.anthropic.com", auth="x-api-key"),
     }
     assert _settings(dotenv_path="/dev/null", model_proxy_enabled=False).tools.model_proxy_enabled is False
+
+
+def test_the_slack_reply_format_is_blocks_unless_the_old_text_way_is_asked(monkeypatch) -> None:
+    import pytest
+
+    assert _settings(dotenv_path="/dev/null").slack_reply_format == "blocks"
+    monkeypatch.setenv("SLACK_REPLY_FORMAT", "Text")
+    assert _settings(dotenv_path="/dev/null").slack_reply_format == "text"
+    monkeypatch.setenv("SLACK_REPLY_FORMAT", "cards")
+    with pytest.raises(ValueError, match="blocks or text"):
+        _settings(dotenv_path="/dev/null")

@@ -69,6 +69,7 @@ def resolve_gateway_kind(settings: ImpiSettings, agent: str, kind: str) -> Gatew
             slack_app_token=app_token,
             slack_command_prefix=settings.slack_command_prefix,
             slack_agent_sessions=settings.slack_agent_sessions_for(agent),
+            slack_reply_format=settings.slack_reply_format,
             dm_replies=settings.dm_replies_for(agent),
             max_post_chars=settings.mm_max_post_chars,
             reply_to_agents=settings.agents_reply_to_agents,

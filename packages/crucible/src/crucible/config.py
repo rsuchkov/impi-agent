@@ -305,6 +305,11 @@ class Settings(BaseSettings):
     # one Slack opens under the person's message for the status alone. Per
     # agent: AGENTS_SLACK_AGENT_SESSIONS__<AGENT>.
     slack_agent_sessions: bool = False
+    # How a Slack reply is posted: ``blocks`` — tables and charts drawn by
+    # Slack — or ``text``, the way before blocks. ``text`` is deprecated: kept
+    # for a deployment that meets a rendering fault in blocks and wants the old
+    # look back meanwhile; it goes in a later release.
+    slack_reply_format: str = "blocks"
     # Where a top-level direct message is answered, on Mattermost and Slack
     # alike: `top` — at the top of the DM, as before; `thread` — in a thread
     # under the person's message (where a Slack agent session lives). The
@@ -593,6 +598,14 @@ class Settings(BaseSettings):
     @classmethod
     def _dm_replies_is_a_place(cls, value: str) -> str:
         return _checked_dm_replies("DM_REPLIES", value)
+
+    @field_validator("slack_reply_format")
+    @classmethod
+    def _slack_reply_format_is_a_way(cls, value: str) -> str:
+        word = value.strip().lower()
+        if word not in ("blocks", "text"):
+            raise ValueError(f"SLACK_REPLY_FORMAT must be blocks or text, not {value!r}")
+        return word
 
     @field_validator("tool_trace_after")
     @classmethod
