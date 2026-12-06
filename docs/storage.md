@@ -13,7 +13,7 @@ pending forms and unclicked widgets, the agent registry, and people's
 connected accounts. This is the part with a backend setting.
 
 **Conversation memory** is what an agent remembers. That belongs to the runtime,
-which keeps it as session files on disk — under `{DATA_DIR}/pi-sessions/` in the
+which keeps it as session files on disk — under `{DATA_DIR}/sessions/` in the
 engine (a directory per agent, and in it one per conversation), or inside the agent's own volume when it has a container of its own.
 There is no remote backend for it. An agent whose files are gone starts the
 conversation again from nothing, whatever the inventory says.

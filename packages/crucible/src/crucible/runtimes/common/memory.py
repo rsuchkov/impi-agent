@@ -11,6 +11,7 @@ runtime's own memory checks all ask here.
 
 import contextlib
 import hashlib
+import logging
 import re
 from pathlib import Path
 
@@ -21,6 +22,8 @@ _DIGEST_CHARS = 12
 # underscores. Only a file whose name carries one is a conversation's memory.
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
+
+logger = logging.getLogger(__name__)
 
 def safe_session_id(raw: str) -> str:
     """Coerce a conversation key into a valid runtime session id
@@ -81,3 +84,25 @@ def migrate_session_layout(session_dir: Path) -> int:
             path.rename(target / path.name)
             moved.add((agent_dir.name, session_id))
     return len(moved)
+
+
+def move_memory_root(former: Path | None, current: Path) -> bool:
+    """Move every agent's memory from the directory it was kept in before to
+    the one it is kept in now, once: when the former exists and the current
+    does not. A rename, so atomic; a second replica finds the move made (or
+    nothing to move) and does nothing. Both present means somebody put memory
+    in the new place already — the former is left alone and said in the log."""
+    if former is None or not former.is_dir():
+        return False
+    if current.exists():
+        logger.warning(
+            "conversation memory is read from %s; %s is not read any more — move or remove it",
+            current, former,
+        )
+        return False
+    try:
+        former.rename(current)
+    except FileNotFoundError:  # another replica moved it between the look and the move
+        return False
+    logger.info("moved conversation memory from %s to %s", former, current)
+    return True

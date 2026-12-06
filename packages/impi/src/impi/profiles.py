@@ -52,7 +52,7 @@ def open_profile_stores(
     """
     user_store = FsProfileStore(
         agents_path or settings.agents_path,
-        default_timeout=settings.pi_timeout,
+        default_timeout=settings.runtime_timeout,
         default_provider=settings.default_provider,
         default_model=settings.default_model,
         skills_override=settings.skills_for,
@@ -65,7 +65,7 @@ def open_profile_stores(
     )
     engine_store = FsProfileStore(
         str(BUILTIN_AGENTS_PATH),
-        default_timeout=settings.pi_timeout,
+        default_timeout=settings.runtime_timeout,
         default_provider=settings.support_provider or settings.default_provider,
         default_model=settings.support_model or settings.default_model,
         skills_override=settings.skills_for,

@@ -19,11 +19,10 @@ import random
 import secrets
 import signal
 import socket
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from importlib import metadata
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from crucible.approvals import PendingApprovals
@@ -112,21 +111,9 @@ from crucible.profiles.errors import ProfileError
 from crucible.reloader import ProfileReloader
 from crucible.replica_heartbeat import ReplicaHeartbeat
 from crucible.runtime_storage import prepare_runtime_storage
-from crucible.runtimes.pi import (
-    EXTENSION_PATH,
-    HostRouter,
-    LocalHost,
-    RemoteHost,
-    build_pi_profile,
-    narrow_pi_profile,
-    with_tool_env,
-)
-from crucible.runtimes.pi.auth_file import configured_providers, runtime_agent_dir
-from crucible.runtimes.pi.auth_refresh import AuthRefresher
-from crucible.runtimes.pi.captions import PiBuiltinCaptions
-from crucible.runtimes.pi.runtime import PiRuntime
+from crucible.runtimes.pi import build_pi_profile, narrow_pi_profile, with_tool_env
+from crucible.runtimes.pi.auth_file import configured_providers
 from crucible.runtimes.pi.settings import request_idle_timeout_s
-from crucible.runtimes.pi.storage import prepare_runtime_agent_dir
 from crucible.scheduler.admin import TaskAdmin
 from crucible.scheduler.service import Scheduler
 from crucible.skills import SkillLibrary
@@ -139,7 +126,6 @@ from impi.config import ImpiSettings
 from impi.connections import ConnectedAccounts, RedrawOnConnect, build_connections
 from impi.connections_screen import ConnectionsScreen
 from impi.deployment_report import (
-    agents_dir_extensions,
     confinement_report,
     connections_report,
     fallback_report,
@@ -150,19 +136,23 @@ from impi.deployment_report import (
 )
 from impi.engine_tools import engine_tool_registry
 from impi.gateways import resolve_gateways
-from impi.profiles import (
-    IMPI_ROOT,
-    build_pi_env,
-    open_profile_stores,
-)
+from impi.profiles import IMPI_ROOT, open_profile_stores
 from impi.provisioning import ensure_receiver_secret
 from impi.registry import RegistryService
+from impi.runtimes import (
+    auth_refresher,
+    build_agent_hosts,
+    build_runtime,
+    prepare_runtime_files,
+    runtime_captions,
+)
 from impi.scheduling import PresenceNotifier, RuntimePromptRunner, SinkTurnDispatcher
 from impi.skill_screen import SkillScreen
 from impi.task_screen import TaskScreen
 from impi.telemetry import LogTelemetry
 
 if TYPE_CHECKING:
+    from crucible.runtimes.pi.auth_refresh import AuthRefresher
     from crucible.telemetry_otel import OtelTelemetry
 
 logger = logging.getLogger(__name__)
@@ -191,79 +181,6 @@ def _trace_exporter(settings: ImpiSettings) -> "OtelTelemetry | None":
     return OtelTelemetry.to_endpoint(
         settings.telemetry_otlp_endpoint, headers=settings.otlp_headers(), service_name=settings.telemetry_service_name,
     )
-
-
-def build_pi_extensions(settings: ImpiSettings) -> list[str]:
-    """pi extensions loaded via -e on every spawn.
-
-    The engine's own tool bridge ships with the pi driver and is always loaded
-    first; any extra extensions in the agents directory
-    (``_extensions/*/index.ts``) are appended, so the agents directory can add its
-    own without touching the engine.
-    """
-    paths = [str(EXTENSION_PATH.resolve())]
-    if not settings.agents_path:
-        return paths
-    ext_root = Path(settings.agents_path) / "_extensions"
-    present, enabled = agents_dir_extensions(ext_root, settings.runtime_extension_names())
-    for name in present:
-        if name not in enabled:
-            logger.warning(
-                "extension %s is present in %s but not enabled — name it in "
-                "RUNTIME_EXTENSIONS to load it into every agent", name, ext_root,
-            )
-    for name in settings.runtime_extension_names():
-        if name not in present:
-            logger.warning(
-                "RUNTIME_EXTENSIONS names %s, but %s/%s/index.ts does not exist", name, ext_root, name,
-            )
-    paths += [str((ext_root / name / "index.ts").resolve()) for name in enabled]
-    return paths
-
-
-def build_agent_hosts(
-    settings: ImpiSettings,
-    specs: Sequence[AgentSpec],
-    files_dir_for: Callable[[str], Path] | None = None,
-) -> HostRouter:
-    """Where each agent's runtime runs.
-
-    The default is a child process of this one — what a deployment that has not
-    turned the axis on keeps doing, and what the engine falls back to for any
-    agent whose own host is not configured yet. An agent gets a host of its own
-    the moment there is a token for it, which is what `agent sync` writes when
-    it creates the container.
-    """
-    router = HostRouter(LocalHost(program=settings.pi_bin))
-    if not settings.agent_hosts_enabled:
-        return router
-    library = settings.resolved_skills_path
-    for spec in specs:
-        url, token = settings.agent_host_for(spec.name)
-        if not url:
-            logger.warning(
-                "agent %s has no container of its own yet — it runs in the engine "
-                "(run `impi agent sync` to give it one)",
-                spec.name,
-            )
-            continue
-        router.add(
-            spec.name,
-            RemoteHost(
-                url=url,
-                token=token,
-                library_root=library if library.is_dir() else None,
-                files_root=files_dir_for(spec.name) if files_dir_for else None,
-                shared_root=settings.resolved_shared_dirs_root if spec.shared_dirs else None,
-                connect_timeout=settings.agent_host_timeout,
-            ),
-        )
-    if router.remote_agents:
-        logger.info(
-            "Agents running in containers of their own: %s",
-            ", ".join(router.remote_agents),
-        )
-    return router
 
 
 # The variable naming the directory an agent's process writes files to send:
@@ -609,6 +526,8 @@ def _build_units(
 
 
 def build_app(settings: ImpiSettings) -> App:
+    for old, new in settings.renamed_settings_in_environment():
+        logger.warning("%s is not read any more — the setting is %s", old, new)
     # The shared skill library: profiles resolve `registry:<name>` through it.
     library = SkillLibrary(settings.resolved_skills_path)
     user_store, engine_store = open_profile_stores(settings, library)
@@ -745,9 +664,6 @@ def build_app(settings: ImpiSettings) -> App:
     )
     redraw_on_connect.dispatcher = interactions.dispatcher
 
-    # TODO(runtime-backend): build_app hardcodes the pi backend. When a second
-    # AgentRuntime appears, extract a runtime-builder (selected by a settings key)
-    # so this function depends only on the AgentRuntime port. Deferred until needed.
     # One secret per conversation's process, issued here and checked by the
     # tool server: a call's session id is then a fact, not a claim the shared
     # agent token lets any process of that agent make.
@@ -806,21 +722,9 @@ def build_app(settings: ImpiSettings) -> App:
         logger.info(fallback_line)
     for fallback_warning in fallback_warnings:
         logger.warning(fallback_warning)
-    runtime = PiRuntime(
-        pi_bin=settings.pi_bin,
-        session_dir=str(settings.resolved_pi_session_dir),
-        max_concurrent_sessions=settings.pi_max_concurrent_sessions,
-        max_sessions_per_agent=settings.pi_max_sessions_per_agent,
-        idle_ttl=settings.pi_session_idle_ttl,
-        acquire_timeout=settings.pi_acquire_timeout_s,
-        evict_idle_on_pressure=settings.pi_evict_idle_on_pressure,
-        session_proofs=session_proofs,
-        extra_env=build_pi_env(settings),
-        inherit=settings.runtime_env_names(),
-        extra_extensions=build_pi_extensions(settings),
-        ui_bridge=interactions.ui_bridge,
-        hosts=hosts,
-        scopes=process_scopes,
+    runtime = build_runtime(
+        settings, session_proofs=session_proofs, ui_bridge=interactions.ui_bridge,
+        hosts=hosts, scopes=process_scopes,
     )
     registry = RegistryService(sessions)
     # One shared guard makes the rate limit a GLOBAL per-conversation bound (a
@@ -945,7 +849,7 @@ def build_app(settings: ImpiSettings) -> App:
         leases=sessions, instance=f"{socket.gethostname()}:{os.getpid()}",
         # Who captions a call for the person watching: the deployment's tools
         # themselves, then the runtime's own built-ins.
-        captions=ChainedCaptions(*([tools.registry] if tools.registry else []), PiBuiltinCaptions()),
+        captions=ChainedCaptions(*([tools.registry] if tools.registry else []), runtime_captions()),
         profiles=profile_builder, interactions=interactions, sinks_by_agent=sinks_by_agent,
         tracer=tracer, http_turns=http_hub.turns if http_hub else None, turns=turns,
         replica=replica, replicas=sessions, forwarder=forwarder,
@@ -1140,7 +1044,7 @@ def build_app(settings: ImpiSettings) -> App:
         http_hub=http_hub,
         scheduler=scheduler,
         tracer=tracer,
-        auth_refresher=AuthRefresher(program=settings.pi_bin),
+        auth_refresher=auth_refresher(settings),
         connections=connections,
         agent_user_ids=agent_user_ids,
         tools=tools,
@@ -1225,7 +1129,7 @@ async def run(settings: ImpiSettings) -> None:
         if forgotten:
             logger.info("forgot %d answered message(s) older than %d days", forgotten,
                         settings.processed_posts_retention_days)
-    prepare_runtime_agent_dir(runtime_agent_dir())
+    prepare_runtime_files()
     await prepare_runtime_storage(settings, app.sessions, attachments=app.attachments)
     app.runtime.start()
     if app.mcp_servers is not None and app.tools is not None:

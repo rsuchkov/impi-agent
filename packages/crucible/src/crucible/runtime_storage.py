@@ -1,8 +1,9 @@
 """Getting conversation memory in order before the runtime's first process starts.
 
 What every application that runs a runtime does at startup, in one call:
-conversation memory kept before each conversation had a directory of its own
-moves into one; conversations idle past ``SESSION_RETENTION_DAYS`` are
+memory kept where it was kept before the directory was every runtime's moves
+to where it is kept now; conversation memory kept before each conversation had
+a directory of its own moves into one; conversations idle past ``SESSION_RETENTION_DAYS`` are
 forgotten — record, memory and, given the attachment store, the files they
 received, together (``session_retention.py``). What a particular runtime needs
 of its own files is its driver's (a ``storage`` module beside it), called beside this.
@@ -15,7 +16,7 @@ import logging
 
 from crucible.attachments import AttachmentStore
 from crucible.config import Settings
-from crucible.runtimes.common.memory import migrate_session_layout
+from crucible.runtimes.common.memory import migrate_session_layout, move_memory_root
 from crucible.session_retention import purge_idle
 from crucible.store.base import SessionStore
 from crucible.tool_manifests import manifests_dir
@@ -30,7 +31,8 @@ async def prepare_runtime_storage(
     step is housekeeping: a failure is said in the log and the application
     carries on serving. ``attachments``: the files a forgotten conversation
     received go with it."""
-    session_dir = settings.resolved_pi_session_dir
+    session_dir = settings.resolved_session_dir
+    move_memory_root(settings.former_session_dir, session_dir)
     moved = migrate_session_layout(session_dir)
     if moved:
         logger.info("moved %d conversation memories into a directory each", moved)

@@ -452,18 +452,20 @@ class Settings(BaseSettings):
     # reject large inline images, and an oversized one is still readable by path.
     inline_image_max_mb: float = 4.0
 
-    # pi CLI (@earendil-works/pi-coding-agent), assumed on PATH.
+    # pi CLI (@earendil-works/pi-coding-agent), assumed on PATH. The one setting
+    # that names the runtime: it is the path to its binary.
     pi_bin: str = "pi"
-    # default: {data_dir}/pi-sessions — a directory per agent, one per conversation in it
-    pi_session_dir: str = ""
-    pi_timeout: float = 180.0  # fallback when agent.yaml omits runtime.timeout
-    pi_max_concurrent_sessions: int = 4
+    # Where conversation memory lives: default {data_dir}/sessions — a directory
+    # per agent, one per conversation in it.
+    runtime_session_dir: str = ""
+    runtime_timeout: float = 180.0  # fallback when agent.yaml omits runtime.timeout
+    runtime_max_concurrent_sessions: int = 4
     # A second bound, per agent. 0 = only the global one. Worth setting once the
     # agents have hosts of their own: the global number then bounds a resource
     # this process no longer owns, and one busy agent should not be able to take
     # every slot from the rest.
-    pi_max_sessions_per_agent: int = 0
-    pi_session_idle_ttl: float = 1800.0
+    runtime_max_sessions_per_agent: int = 0
+    runtime_session_idle_ttl: float = 1800.0
     # Forget a conversation nobody has touched for this many days: its record,
     # the runtime's files for it and the files it received, at startup. 0 =
     # never — memory is kept until somebody deletes it, which is what it always was.
@@ -486,8 +488,8 @@ class Settings(BaseSettings):
     # How long a turn waits for a free slot before giving up with "the engine is
     # full". Rarely reached: with eviction on, a full pool gives up its idlest
     # session instead of making the new turn wait for the idle TTL.
-    pi_acquire_timeout_s: float = 120.0
-    pi_evict_idle_on_pressure: bool = True
+    runtime_acquire_timeout_s: float = 120.0
+    runtime_evict_idle_on_pressure: bool = True
 
     # Default LLM provider/model when an agent's agent.yaml omits them (empty =
     # pass no flag, letting pi use its own ~/.pi/agent/settings.json default).
@@ -1028,10 +1030,27 @@ class Settings(BaseSettings):
         return self.STORE_NAME
 
     @property
-    def resolved_pi_session_dir(self) -> Path:
-        if self.pi_session_dir:
-            return Path(self.pi_session_dir)
+    def resolved_session_dir(self) -> Path:
+        if self.runtime_session_dir:
+            return Path(self.runtime_session_dir)
+        return Path(self.data_dir) / "sessions"
+
+    @property
+    def former_session_dir(self) -> Path | None:
+        """Where conversation memory lived before v0.62.0, when the directory
+        carried the runtime's name — for ``prepare_runtime_storage`` to move it
+        once. None when the operator names the directory: that move is theirs."""
+        if self.runtime_session_dir:
+            return None
         return Path(self.data_dir) / "pi-sessions"
+
+    def renamed_settings_in_environment(self) -> list[tuple[str, str]]:
+        """The settings renamed in v0.62.0 that the deployment still sets by
+        their old name, in the process environment or the ``.env`` beside it —
+        ``(old, new)`` pairs for a warning. The old name is not read: this is a
+        signpost, not an alias."""
+        present = {**self._dotenv, **os.environ}
+        return [(old, new) for old, new in RENAMED_SETTINGS.items() if old in present]
 
     @property
     def scheduler(self) -> SchedulerSettings:
@@ -1086,6 +1105,20 @@ class Settings(BaseSettings):
         """The MCP servers the deployment declares (``docs/mcp.md``): ``_mcp``
         beside the agents, one YAML and one snapshot per server."""
         return Path(self.agents_path or ".") / "_mcp"  # crucible.mcp.library.MCP_DIR
+
+
+# The runtime's knobs stopped carrying its name in v0.62.0, when the pool and
+# the limits they set became every runtime's. Not aliases: a deployment that
+# still sets the old name is told so at startup, and the value is not read.
+RENAMED_SETTINGS: dict[str, str] = {
+    "PI_SESSION_DIR": "RUNTIME_SESSION_DIR",
+    "PI_TIMEOUT": "RUNTIME_TIMEOUT",
+    "PI_MAX_CONCURRENT_SESSIONS": "RUNTIME_MAX_CONCURRENT_SESSIONS",
+    "PI_MAX_SESSIONS_PER_AGENT": "RUNTIME_MAX_SESSIONS_PER_AGENT",
+    "PI_SESSION_IDLE_TTL": "RUNTIME_SESSION_IDLE_TTL",
+    "PI_ACQUIRE_TIMEOUT_S": "RUNTIME_ACQUIRE_TIMEOUT_S",
+    "PI_EVICT_IDLE_ON_PRESSURE": "RUNTIME_EVICT_IDLE_ON_PRESSURE",
+}
 
 
 def load_settings() -> Settings:

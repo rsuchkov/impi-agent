@@ -342,11 +342,16 @@ cmd_agent_migrate() {
     # answer here, and compose reports a non-zero exit as an error of its own —
     # which reads as a failed migration in the middle of a successful one.
     _failed=0
-    if compose run --rm -T impi test -d "/app/data/pi-sessions/$_agent" 2>/dev/null; then
-        migrate_volume "$_agent" "${_project}_agent-$_agent-sessions" \
-            "/app/data/pi-sessions/$_agent" "session files" || _failed=1
-        _moved=1
-    fi
+    # Memory lives under sessions/ since v0.62.0; an engine that has not started
+    # since the update still has it under the old name.
+    for _memory in "/app/data/sessions/$_agent" "/app/data/pi-sessions/$_agent"; do
+        if compose run --rm -T impi test -d "$_memory" 2>/dev/null; then
+            migrate_volume "$_agent" "${_project}_agent-$_agent-sessions" \
+                "$_memory" "session files" || _failed=1
+            _moved=1
+            break
+        fi
+    done
     if compose run --rm -T impi test -d "/app/data/attachments/$_agent" 2>/dev/null; then
         migrate_volume "$_agent" "${_project}_agent-$_agent-files" \
             "/app/data/attachments/$_agent" "attachments" || _failed=1

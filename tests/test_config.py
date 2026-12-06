@@ -1,6 +1,7 @@
 """Settings.integrations public-url resolution (auto / default / explicit)."""
 
 import os
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -407,3 +408,32 @@ def test_the_slack_reply_format_is_blocks_unless_the_old_text_way_is_asked(monke
     monkeypatch.setenv("SLACK_REPLY_FORMAT", "cards")
     with pytest.raises(ValueError, match="blocks or text"):
         _settings(dotenv_path="/dev/null")
+
+
+def test_the_runtimes_knobs_are_read_by_their_new_names_and_the_old_are_signposted(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("RUNTIME_SESSION_IDLE_TTL", "5")
+    monkeypatch.setenv("PI_SESSION_IDLE_TTL", "7")  # the old name: not read, said
+    monkeypatch.setenv("PI_TIMEOUT", "1")
+    env = tmp_path / ".env"
+    env.write_text("PI_ACQUIRE_TIMEOUT_S=9\n", encoding="utf-8")
+    settings = _settings(dotenv_path=str(env))
+    assert settings.runtime_session_idle_ttl == 5.0
+    assert settings.runtime_timeout == 180.0 and settings.runtime_acquire_timeout_s == 120.0
+    assert settings.renamed_settings_in_environment() == [
+        ("PI_TIMEOUT", "RUNTIME_TIMEOUT"),
+        ("PI_SESSION_IDLE_TTL", "RUNTIME_SESSION_IDLE_TTL"),
+        ("PI_ACQUIRE_TIMEOUT_S", "RUNTIME_ACQUIRE_TIMEOUT_S"),
+    ]
+    assert _settings(dotenv_path="/dev/null").renamed_settings_in_environment() == [
+        ("PI_TIMEOUT", "RUNTIME_TIMEOUT"),
+        ("PI_SESSION_IDLE_TTL", "RUNTIME_SESSION_IDLE_TTL"),
+    ]
+
+
+def test_memory_lives_under_sessions_and_the_former_directory_is_named_only_by_default() -> None:
+    by_default = _settings(dotenv_path="/dev/null", data_dir="/srv/data")
+    assert by_default.resolved_session_dir == Path("/srv/data/sessions")
+    assert by_default.former_session_dir == Path("/srv/data/pi-sessions")
+    named = _settings(dotenv_path="/dev/null", data_dir="/srv/data", runtime_session_dir="/mnt/memory")
+    assert named.resolved_session_dir == Path("/mnt/memory")
+    assert named.former_session_dir is None

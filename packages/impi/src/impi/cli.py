@@ -927,6 +927,8 @@ def _cmd_connections_key(args: argparse.Namespace) -> int:
 def _cmd_health(args: argparse.Namespace) -> int:
     settings = _settings()
     failures = 0
+    for old, new in settings.renamed_settings_in_environment():
+        _warn(f"{old} is not read any more — the setting is {new}")
     url = settings.mattermost_url.rstrip("/") + "/api/v4/system/ping"
     try:
         resp = httpx.get(url, timeout=10.0)

@@ -12,7 +12,7 @@ For each turn the driver spawns `pi` roughly like this (see
 ```
 pi --mode rpc --approve
    --session-id <agent>--<conversation>     # or --no-session for a stateless run
-   --session-dir <DATA_DIR>/pi-sessions/<agent>/<session-id>  # absent for a stateless run
+   --session-dir <DATA_DIR>/sessions/<agent>/<session-id>  # absent for a stateless run
    -e <engine tool-bridge> [-e <extension> ...] [-e <fallback extension>]
    --tools <csv>                            # the single allowlist
    --no-mcp                                 # no MCP server joins in through the runtime (the engine is the client: docs/mcp.md)

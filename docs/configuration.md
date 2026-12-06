@@ -272,7 +272,7 @@ See [tasks.md](tasks.md) for what a task is and how a missed run is handled.
 | `SCHEDULER_ENABLED` | `true` | master switch: off = no ticker, and no agent is offered the scheduling tools |
 | `SCHEDULER_TICK_S` | `20` | the longest the ticker waits between passes; it wakes sooner for work falling due sooner (see [tasks.md](tasks.md)) |
 | `SCHEDULER_TIMEZONE` | `UTC` | the zone a task's schedule is read in when it names none (the container runs in UTC) |
-| `SCHEDULER_MAX_CONCURRENT` | `2` | scheduled runs at once; the runtime allows `PI_MAX_CONCURRENT_SESSIONS` in total |
+| `SCHEDULER_MAX_CONCURRENT` | `2` | scheduled runs at once; the runtime allows `RUNTIME_MAX_CONCURRENT_SESSIONS` in total |
 | `SCHEDULER_RUN_DEADLINE_S` | `900` | stop waiting on a run (the turn is not cancelled) |
 | `SCHEDULER_STARTUP_GRACE_S` | `60` | wait this long after a start before catching anything up |
 | `SCHEDULER_MAX_FAILURES` | `5` | failures in a row before a task is paused |
@@ -292,15 +292,15 @@ See [tasks.md](tasks.md) for what a task is and how a missed run is handled.
 | `RUNTIME_NETWORK_PORTS` | `443,80` | the TCP ports a confined process may connect to, at any address (CSV): the model's API and the web. The engine adds the ports of the services the process is pointed at by a URL in its environment — the tool server, the browser (`BROWSER_CDP_URL`), the secret broker (`SECRET_BROKER_URL`), a proxy (`HTTPS_PROXY`) — and a profile adds its own with `runtime.network_ports`. Every other TCP port is refused, and binding one always is — a process has nothing to listen for. UDP, and so DNS, is not touched. Empty = the network is not restricted. Needs Landlock ABI 4 (Linux 6.7); an older Landlock confines the files and leaves the network, and the startup log says so. |
 | `RUNTIME_EXTENSIONS` | `""` | which `AGENTS_PATH/_extensions/<name>/index.ts` load into every agent's runtime (CSV of directory names). Nothing loads for merely being present: the directory is writable by any agent with `write`, and an extension is code in every agent's process. The engine logs what is present but not named; `impi doctor` lists both; with agent containers, `impi agent sync` passes the names to each host |
 | `RUNTIME_ENV`, `RUNTIME_ENV__<AXIS>` | `""` | names (CSV) of the engine's own environment variables every agent's process inherits beside the base set (`PATH`, `HOME`, locale, proxies, certificate bundles, `PI_*`). Each compose overlay that puts a variable into the engine's environment for the agents declares it under its own `RUNTIME_ENV__` key (`RUNTIME_ENV__BROWSER=BROWSER_CDP_URL`, `RUNTIME_ENV__SECRETS=SECRET_BROKER_*`); nothing else the engine holds reaches a process. A family is `PREFIX_*` with a literal prefix of three characters or more, and may not cover the engine's own (`AGENTS_`, `MATTERMOST_`, `SLACK_`, `TOOL_`, `INTEGRATIONS_`, `HTTP_CALLER_`, `WS_SERVICE_`, `COMMAND_TOKENS`, `DB_`, `LLM_`, `REPLICA_`, `MCP_`) — the engine refuses to start on one that does. The value must be in the engine's process environment (compose `environment:`, a `compose.d/` drop-in) — a line in `conf/.env` does not reach an agent. The bundled `support` agent inherits everything. Every process also gets `PI_OFFLINE=1`: no version check, no download of `rg`/`fd`, no install of a package `settings.json` names |
-| `PI_SESSION_DIR` | `""` | `pi` session storage; default `{DATA_DIR}/pi-sessions` (a directory per agent, one per conversation in it) |
-| `PI_TIMEOUT` | `180` | per-turn timeout (s) when `agent.yaml` omits `runtime.timeout` |
-| `PI_MAX_CONCURRENT_SESSIONS` | `4` | max concurrent `pi` subprocesses |
-| `PI_MAX_SESSIONS_PER_AGENT` | `0` | a second bound, per agent; `0` = only the global one |
-| `PI_SESSION_IDLE_TTL` | `1800` | reap a `pi` subprocess after this many idle seconds |
+| `RUNTIME_SESSION_DIR` | `""` | where conversation memory lives; default `{DATA_DIR}/sessions` (a directory per agent, one per conversation in it). A deployment from before v0.62.0 has its `pi-sessions` moved there at startup |
+| `RUNTIME_TIMEOUT` | `180` | per-turn timeout (s) when `agent.yaml` omits `runtime.timeout` |
+| `RUNTIME_MAX_CONCURRENT_SESSIONS` | `4` | max concurrent runtime processes |
+| `RUNTIME_MAX_SESSIONS_PER_AGENT` | `0` | a second bound, per agent; `0` = only the global one |
+| `RUNTIME_SESSION_IDLE_TTL` | `1800` | reap a runtime process after this many idle seconds |
 | `SESSION_RETENTION_DAYS` | `0` | forget, at startup, every conversation idle for this many days or more — its record, the runtime's files and the files it received (what `impi sessions purge-idle --days N` does by hand); `0` = never, memory is kept until deleted |
 | `PROCESSED_POSTS_RETENTION_DAYS` | `7` | how long the engine remembers having answered a message (so a reconnect replaying it is not answered twice); pruned at startup; `0` = keep forever |
-| `PI_EVICT_IDLE_ON_PRESSURE` | `true` | when every slot is held, drop the longest-unused idle subprocess to make room for a new turn instead of making it wait; memory is on disk, so the evicted conversation resumes on its next turn |
-| `PI_ACQUIRE_TIMEOUT_S` | `120` | how long a turn waits for a free slot before giving up with "the engine is full" — reached only when every slot is busy, or eviction is off |
+| `RUNTIME_EVICT_IDLE_ON_PRESSURE` | `true` | when every slot is held, drop the longest-unused idle subprocess to make room for a new turn instead of making it wait; memory is on disk, so the evicted conversation resumes on its next turn |
+| `RUNTIME_ACQUIRE_TIMEOUT_S` | `120` | how long a turn waits for a free slot before giving up with "the engine is full" — reached only when every slot is busy, or eviction is off |
 
 ## Agent containers
 
@@ -494,7 +494,7 @@ A tool that declares `requires_confirmation` is asked about before it runs — b
 the engine, inside the tool server, so a call that skips the runtime and reaches
 the server directly is gated all the same. The question is asked once, as a card
 in the conversation, and the time a person takes to answer it does not count
-against the turn's timeout (`PI_TIMEOUT` / `runtime.timeout`) — that timeout is
+against the turn's timeout (`RUNTIME_TIMEOUT` / `runtime.timeout`) — that timeout is
 for a stuck runtime, not a slow human. It needs interactivity
 (`INTEGRATIONS_ENABLED=true`): with
 it off there is nobody to ask, and such a tool is left out of the agent's tool

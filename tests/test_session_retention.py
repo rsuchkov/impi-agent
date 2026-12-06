@@ -12,6 +12,7 @@ from crucible.attachments import AttachmentStore, IncomingFile
 from crucible.config import Settings
 from crucible.ports.chat.types import KIND_DM
 from crucible.runtime_storage import prepare_runtime_storage
+from crucible.runtimes.common.memory import move_memory_root
 from crucible.runtimes.pi.storage import (
     RUNTIME_AGENT_DIR_FILES,
     prepare_runtime_agent_dir,
@@ -39,7 +40,7 @@ async def test_idle_conversations_are_forgotten_record_and_files(tmp_path: Path)
             store._conn.execute,
             "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "old"),
         )
-        sessions = settings.resolved_pi_session_dir / "assistant"
+        sessions = settings.resolved_session_dir / "assistant"
         old_file = sessions / old.runtime_session_id / f"2026-01-01T00-00-00-000Z_{old.runtime_session_id}.jsonl"
         fresh_file = sessions / fresh.runtime_session_id / f"2026-01-01T00-00-00-000Z_{fresh.runtime_session_id}.jsonl"
         for path in (old_file, fresh_file):
@@ -51,12 +52,12 @@ async def test_idle_conversations_are_forgotten_record_and_files(tmp_path: Path)
         (old_attachment,) = await files.save_many("assistant", "old", [IncomingFile("a.pdf", b"a", "application/pdf", key="f1")])
         (fresh_attachment,) = await files.save_many("assistant", "fresh", [IncomingFile("b.pdf", b"b", "application/pdf", key="f2")])
 
-        forgotten = await purge_idle(settings.resolved_pi_session_dir, store, days=30, attachments=files)
+        forgotten = await purge_idle(settings.resolved_session_dir, store, days=30, attachments=files)
         assert [r.conversation_id for r in forgotten] == ["old"]
         assert not old_file.parent.exists() and fresh_file.exists()
         assert not Path(old_attachment.path).parent.exists() and Path(fresh_attachment.path).is_file()  # the files went too
         assert [r.conversation_id for r in await store.list("assistant")] == ["fresh"]
-        assert await purge_idle(settings.resolved_pi_session_dir, store, days=30) == []
+        assert await purge_idle(settings.resolved_session_dir, store, days=30) == []
     finally:
         await store.close()
 
@@ -89,7 +90,7 @@ async def test_the_engine_moves_old_memory_then_forgets_idle_conversations_at_st
             store._conn.execute,
             "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "old"),
         )
-        agent_dir = settings.resolved_pi_session_dir / "assistant"
+        agent_dir = settings.resolved_session_dir / "assistant"
         agent_dir.mkdir(parents=True)
         flat = agent_dir / f"2026-01-01T00-00-00-000Z_{old.runtime_session_id}.jsonl"
         flat.write_text("{}")  # the layout before a directory per conversation
@@ -241,3 +242,39 @@ async def test_deleting_a_conversation_by_hand_takes_its_manifest_too(tmp_path: 
         assert "purged 1 session(s)" in capsys.readouterr().out
     finally:
         await store.close()
+
+
+def test_memory_kept_under_the_former_name_moves_once_and_is_left_alone_beside_a_new_directory(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    former, current = tmp_path / "pi-sessions", tmp_path / "sessions"
+    (former / "assistant" / "assistant--T1").mkdir(parents=True)
+    (former / "assistant" / "assistant--T1" / "memory.jsonl").write_text("{}", encoding="utf-8")
+
+    assert move_memory_root(former, current) is True
+    assert (current / "assistant" / "assistant--T1" / "memory.jsonl").is_file() and not former.exists()
+    assert move_memory_root(former, current) is False  # a second replica: nothing left to move
+    assert move_memory_root(None, current) is False  # the operator names the directory
+
+    (former / "assistant").mkdir(parents=True)  # both present: somebody put memory in the new place already
+    with caplog.at_level(logging.WARNING):
+        assert move_memory_root(former, current) is False
+    assert former.is_dir() and "not read any more" in caplog.text
+
+
+async def test_startup_moves_the_former_directory_before_arranging_what_is_in_it(tmp_path: Path) -> None:
+    settings = ImpiSettings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        dotenv_path="/dev/null", data_dir=str(tmp_path), store_backend="sqlite",
+    )
+    former = tmp_path / "pi-sessions" / "assistant"
+    former.mkdir(parents=True)
+    flat = "2026-01-01T00-00-00-000Z_assistant--T1.jsonl"  # the side-by-side layout of old
+    (former / flat).write_text("{}", encoding="utf-8")
+    store = SqliteSessionStore(str(tmp_path / "s.db"))
+    try:
+        await prepare_runtime_storage(settings, store)
+    finally:
+        store.close_sync()
+    assert (tmp_path / "sessions" / "assistant" / "assistant--T1" / flat).is_file()
+    assert not (tmp_path / "pi-sessions").exists()

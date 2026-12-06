@@ -13,10 +13,11 @@ from crucible.process_scopes import AgentProcessScopes
 from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.runtime import PiRuntime
 from crucible.store.sqlite import SqliteSessionStore
-from impi.app import App, build_app, build_pi_extensions
+from impi.app import App, build_app
 from impi.config import ImpiSettings as Settings
 from impi.engine_tools import engine_tool_registry
 from impi.profiles import build_pi_env
+from impi.runtimes import build_pi_extensions
 
 AGENT_YAML = """\
 name: assistant

@@ -168,13 +168,13 @@ agent-containers skill's "forgot everything" diagnosis does not apply.
   never shows a result,
   by design (`$IMPI_ROOT/docs/tool-trace.md`), so "what did the tool return"
   still has to come from the log.
-- "I am at capacity right now" — every runtime slot (`PI_MAX_CONCURRENT_SESSIONS`,
+- "I am at capacity right now" — every runtime slot (`RUNTIME_MAX_CONCURRENT_SESSIONS`,
   default 4) holds a turn in flight. Idle sessions do not cause this any more:
   a full pool drops the longest-unused idle one for a new turn
-  (`PI_EVICT_IDLE_ON_PRESSURE`, log line `runtime full: dropping idle session …`),
+  (`RUNTIME_EVICT_IDLE_ON_PRESSURE`, log line `runtime full: dropping idle session …`),
   and the evicted conversation resumes from disk on its next message — its
   memory is not lost. Only when every slot is **busy** does a turn wait
-  `PI_ACQUIRE_TIMEOUT_S` (120) and then say so.
+  `RUNTIME_ACQUIRE_TIMEOUT_S` (120) and then say so.
 - A confirmation card left waiting no longer ends the turn: the turn's timeout
   stops while the gate waits. A turn that times out while a card is up has some
   other cause.

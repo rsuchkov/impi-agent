@@ -752,7 +752,7 @@ sys.stderr.write("no card appeared" + chr(10)); sys.exit(1)
         memory_is_the_agents() {
             compose exec -T agent-assistant sh -c 'ls -A /app/sessions | grep -q .' \
                 && ! compose run --rm -T impi \
-                    sh -c 'ls -A /app/data/pi-sessions/assistant 2>/dev/null | grep -q .'
+                    sh -c 'ls -A /app/data/sessions/assistant 2>/dev/null | grep -q .'
         }
         check "its memory is in its own volume, not the engine's" memory_is_the_agents
     fi

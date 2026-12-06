@@ -33,6 +33,24 @@ when a release is cut, and `impi update` shows the target version's section.
   prepares the runtime's agent directory and takes no `models_from` — an
   application calls `prepare_runtime_agent_dir` and `provide_model_definitions`
   from `crucible.runtimes.pi.storage` beside it (impi does).
+- **The runtime's knobs no longer carry its name.** The pool and the limits
+  they set are every runtime's now, so the settings are `RUNTIME_SESSION_DIR`,
+  `RUNTIME_TIMEOUT`, `RUNTIME_MAX_CONCURRENT_SESSIONS`,
+  `RUNTIME_MAX_SESSIONS_PER_AGENT`, `RUNTIME_SESSION_IDLE_TTL`,
+  `RUNTIME_ACQUIRE_TIMEOUT_S` and `RUNTIME_EVICT_IDLE_ON_PRESSURE`; `PI_BIN`
+  stays, being the path to `pi` itself. Conversation memory lives under
+  `{DATA_DIR}/sessions` (a directory per agent, one per conversation in it);
+  the engine moves a deployment's `pi-sessions` there at its first start
+  (`impi agent migrate` finds either). In impi, the runtime is built in one
+  module, `impi/runtimes.py` — the driver, its process, the agents' hosts, the
+  captions of its built-in tools, its login refresher — and `app.py` composes
+  the engine over the `AgentRuntime` port; the choice by `runtime.kind` goes
+  there when a second runtime arrives. **Breaks:** the seven `PI_*` settings
+  above are not read; one still set is named in a startup warning and by
+  `impi health` for this release (the value is ignored, not aliased).
+  `Settings.resolved_pi_session_dir` is `resolved_session_dir`;
+  `Settings.pi_timeout` and the other six fields are `runtime_*`;
+  `build_pi_extensions` and `build_agent_hosts` import from `impi.runtimes`.
 
 ## v0.61.0 — 2026-12-03
 
