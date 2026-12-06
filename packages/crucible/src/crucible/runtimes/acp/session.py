@@ -393,6 +393,13 @@ class AcpSession:
             raise
         except RequestError as exc:
             if exc.code == AUTH_REQUIRED_CODE:
+                # The adapter's own words say which: a sign-out, or an account
+                # it will not bill (``data.reason``); the log keeps them.
+                reason = exc.data.get("reason") if isinstance(exc.data, Mapping) else None
+                logger.warning(
+                    "agent %s: the adapter requires authentication: %s%s",
+                    self._profile.name, exc, f" (reason: {reason})" if reason else "",
+                )
                 failure: Exception = AcpUnavailable(
                     f"agent {self._profile.name} is not logged in on its runtime: log its account in, or hand it a key"
                 )

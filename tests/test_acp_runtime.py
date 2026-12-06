@@ -177,6 +177,81 @@ async def test_a_link_planted_where_the_session_is_noted_is_not_written_through(
         await runtime.close()
 
 
+async def test_a_confined_process_runs_in_the_scopes_scratch_not_the_engines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A scope's variables name the process's own scratch — its TMPDIR and
+    HOME — and the process is started with them: confined to the scope, the
+    adapter's program could not so much as read the engine's (the stand found
+    Claude Code refusing its temp directory under /tmp)."""
+    from crucible.confinement import ProcessScope
+    from crucible.runtimes.acp import runtime as driver
+
+    seen: dict[str, Any] = {}
+    real_spawn = driver.RuntimeProcess.spawn
+
+    async def spawn(command: Sequence[str], *, env: Mapping[str, str], cwd: Path | None, scope: Any) -> Any:
+        seen["env"], seen["scope"] = dict(env), scope
+        return await real_spawn(command, env=env, cwd=cwd, scope=None)  # the fake runs unconfined
+
+    monkeypatch.setattr(driver.RuntimeProcess, "spawn", spawn)
+    scratch = tmp_path / "scratch"
+
+    class Scopes:
+        async def scope_for(self, agent: str, session_id: str | None, *, cwd: str | None = None) -> ProcessScope:
+            return ProcessScope(writable=(scratch,), env={"TMPDIR": str(scratch / "tmp"), "HOME": str(scratch / "home")})
+
+        def release(self, agent: str, scope: ProcessScope) -> None:
+            seen.setdefault("released", []).append(scope)
+
+    runtime, _log = _runtime(tmp_path, scopes=Scopes())
+    profile = _profile(tmp_path)
+    try:
+        assert (await runtime.run_stateful(profile, "assistant--c1", "hello")).text == "echo: hello"
+    finally:
+        await runtime.close()
+    assert seen["env"]["TMPDIR"] == str(scratch / "tmp") and seen["env"]["HOME"] == str(scratch / "home")
+    # The adapter's own variables stay: the home is still where its files are.
+    assert seen["env"]["CLAUDE_CONFIG_DIR"] == str(tmp_path / "homes" / "assistant" / "claude")
+    assert scratch in seen["scope"].writable and tmp_path / "homes" / "assistant" / "claude" in seen["scope"].writable
+    assert seen["released"]
+
+
+async def test_paths_handed_to_the_adapter_are_absolute_whatever_the_engines_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A relative DATA_DIR and agents directory name paths from the engine's
+    cwd; the adapter's process runs in the agent's directory, so every path
+    it is handed — its home, the skills kit, the session's cwd — is absolute
+    (the stand's claude agent read a home of its own making there, without
+    the login, and every turn was refused as signed out)."""
+    from crucible.runtimes.acp import runtime as driver
+
+    seen: dict[str, Any] = {}
+    real_spawn = driver.RuntimeProcess.spawn
+
+    async def spawn(command: Sequence[str], *, env: Mapping[str, str], cwd: Path | None, scope: Any) -> Any:
+        seen["env"], seen["cwd"] = dict(env), cwd
+        return await real_spawn(command, env=env, cwd=cwd, scope=scope)
+
+    monkeypatch.setattr(driver.RuntimeProcess, "spawn", spawn)
+    _profile(tmp_path)  # lays the agent's directory out under tmp_path
+    monkeypatch.chdir(tmp_path)
+    log = tmp_path / "fake.log"
+    runtime = AcpRuntime(
+        ClaudeAdapter(program=str(_wrapper(tmp_path))), session_dir="sessions", homes_dir="homes",
+        extra_env={"FAKE_ACP_LOG": str(log)}, acquire_timeout=5.0, cancel_grace=2.0, version="test",
+    )
+    profile = _profile(tmp_path, config_dir=Path("agents") / "assistant")
+    try:
+        assert (await runtime.run_stateful(profile, "assistant--c1", "hello")).text == "echo: hello"
+    finally:
+        await runtime.close()
+    root = tmp_path.resolve()
+    assert seen["env"]["CLAUDE_CONFIG_DIR"] == str(root / "homes" / "assistant" / "claude")
+    assert seen["cwd"] == root / "agents" / "assistant"
+    [opened] = _noted(log, "new_session")
+    assert opened["cwd"] == str(root / "agents" / "assistant")
+    [plugin] = opened["meta"]["claudeCode"]["options"]["plugins"]
+    assert plugin["path"] == str(root / "homes" / "assistant" / "claude-skills")
+
+
 async def test_a_fresh_process_resumes_the_remembered_session(tmp_path: Path) -> None:
     runtime, log = _runtime(tmp_path)
     profile = _profile(tmp_path)

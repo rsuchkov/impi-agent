@@ -141,7 +141,7 @@ process with a note.
   in `{DATA_DIR}/homes/<agent>/claude/` and reaches no other agent), or sets
   `LLM_API_KEY` / `AGENTS_LLM_API_KEY__<AGENT>`, which the adapter reads as
   `ANTHROPIC_API_KEY`. The start-up report and `impi health` say which it has:
-  `<agent>: a Claude subscription (<plan>)`, `<agent>: an API key`, or
+  `<agent>: a Claude subscription (<tier>)`, `<agent>: an API key`, or
   `<agent> is not signed in — run: impi runtime login <agent>`. `impi runtime
   login` on a pi agent answers `runs on pi; pi signs in once for every agent`.
   `<agent>: whether it is signed in could not be read: …` means the probe

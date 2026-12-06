@@ -75,8 +75,12 @@ class AcpRuntime:
         if not session_dir or not homes_dir:
             raise ValueError("AcpRuntime needs session_dir (where it notes each conversation's session) and homes_dir (the adapters' homes)")
         self._adapter = adapter
-        self._session_dir = Path(session_dir)
-        self._homes_dir = Path(homes_dir)
+        # Resolved here, as pi's host resolves its own: the adapter's process
+        # runs in the agent's directory, not the engine's, and a relative
+        # DATA_DIR would hand it a home of its own making there — without
+        # the login, and in the agent's tree.
+        self._session_dir = Path(session_dir).resolve()
+        self._homes_dir = Path(homes_dir).resolve()
         # The engine's tools, served to every session on its own connection;
         # None = the agents have no typed tools.
         self._tools = tools
@@ -259,7 +263,8 @@ class AcpRuntime:
             inherit=(*self._inherit, *profile.inherit), inherit_all=profile.inherit_all,
         )
         memory_dir = conversation_memory_dir(self._session_dir, profile.name, safe_id) if safe_id else None
-        working_dir = Path(cwd) if cwd else profile.config_dir
+        # Absolute, as the protocol asks of a session's cwd.
+        working_dir = (Path(cwd) if cwd else profile.config_dir).resolve()
         application = await self._scopes.scope_for(profile.name, safe_id, cwd=cwd) if self._scopes else None
         scope = (
             runtime_scope(
@@ -270,6 +275,12 @@ class AcpRuntime:
             )
             if application is not None else None
         )
+        if scope is not None:
+            # The scope's variables name paths on this filesystem — its scratch
+            # TMPDIR and HOME, its files directory, its shared directories —
+            # and the process runs with them in place of the engine's, which,
+            # confined, it could not so much as read.
+            env = {**env, **scope.env}
         try:
             process = await RuntimeProcess.spawn(self._adapter.command(), env=env, cwd=working_dir, scope=scope)
         except FileNotFoundError as exc:

@@ -101,7 +101,8 @@ tools, the limits — and the engine runs agents of both kinds side by side, in
 one process. What differs:
 
 - **The model.** A `claude` agent calls Anthropic alone: `runtime.model` is one
-  of Claude's names (`claude-opus-4-5`, …; omit it for the adapter's default),
+  of Claude's names — an alias (`opus`, `sonnet`) or a full model id; omit it
+  for the adapter's default — and
   `runtime.provider` is left out or says `anthropic`. The deployment's
   `DEFAULT_PROVIDER`/`DEFAULT_MODEL` describe its default runtime and are not
   applied to an agent on another one — a `claude` agent in a pi deployment runs

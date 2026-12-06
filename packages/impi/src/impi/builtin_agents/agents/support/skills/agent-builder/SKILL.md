@@ -90,8 +90,8 @@ the agent should think in.
 instead of pi; everything else in the profile is the same, and the engine runs
 both kinds side by side. Say what changes before writing one:
 
-- the model is Claude's (`runtime.model: claude-opus-4-5`, or omit it for the
-  adapter's default); `provider` is left out or `anthropic`. The deployment's
+- the model is Claude's (`runtime.model: opus` — an alias or a full model id;
+  omit it for the adapter's default); `provider` is left out or `anthropic`. The deployment's
   `DEFAULT_PROVIDER`/`DEFAULT_MODEL` describe its default runtime and are NOT
   applied to this agent;
 - it has to be signed in on its own: the operator runs `impi runtime login
