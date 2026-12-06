@@ -126,6 +126,8 @@ async def test_a_turn_runs_in_the_agents_home_with_the_profile_baked_into_the_se
     home = tmp_path / "homes" / "assistant" / "claude"
     assert init["env"]["CLAUDE_CONFIG_DIR"] == str(home) and init["cwd"] == str(profile.config_dir)
     assert init["env"]["DISABLE_TELEMETRY"] == "1" and init["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+    # No claude.ai connectors: a signed-in account's mail and documents are not the agent's tools.
+    assert init["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
     assert (init["env"]["ANTHROPIC_API_KEY"], init["env"]["ANTHROPIC_BASE_URL"]) == ("k-123", "http://llm.local/v1")
     assert init["clientInfo"] == {"name": "crucible", "version": "test"} and init["clientCapabilities"]["terminal"] is False
     assert stat.S_IMODE(home.stat().st_mode) == HOME_MODE
@@ -142,7 +144,7 @@ async def test_a_turn_runs_in_the_agents_home_with_the_profile_baked_into_the_se
     assert opened["systemPrompt"]["mode"] == "override"
     assert opened["systemPrompt"]["content"][0]["text"] == f"You are the assistant.\n\n{ENVELOPE_NOTE}\n\nAnswer briefly."
     assert opened["meta"] == {"claudeCode": {"options": {
-        "tools": ["Bash", "Read", "Skill"], "settingSources": [], "plugins": [{"type": "local", "path": str(kit)}],
+        "tools": ["Bash", "Read", "Skill"], "settingSources": [], "strictMcpConfig": True, "plugins": [{"type": "local", "path": str(kit)}],
     }}}
     assert {o["configId"]: o["value"] for o in opened["configOptions"]} == {"mode": "default", "model": "sonnet", "effort": "high"}
     assert [s["name"] for s in opened["mcpServers"]] == ["engine"] and opened["mcpServers"][0]["type"] == "acp"
@@ -266,6 +268,8 @@ async def test_a_fresh_process_resumes_the_remembered_session(tmp_path: Path) ->
     [opened] = _noted(log, "new_session")
     [resumed] = _noted(log, "resume_session")
     assert resumed["sessionId"] == opened["sessionId"] and resumed["systemPrompt"]["mode"] == "override"
+    # The adapter's options travel with the resume too, or it runs on its defaults.
+    assert resumed["meta"] == opened["meta"] and resumed["meta"]["claudeCode"]["options"]["tools"]
     assert not runtime.has_memory("assistant", "assistant--other")
 
 

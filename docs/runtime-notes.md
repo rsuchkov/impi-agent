@@ -321,6 +321,13 @@ cannot write it, so what Claude Code loads from it is the engine's alone. The
 skills appear to the model under the plugin's name (`<agent>:<skill>`), and
 the `Skill` tool is allowed when the agent has any.
 
+**No MCP server but the engine's.** A signed-in claude.ai account brings its
+connectors — the person's mail, documents, calendar — which Claude Code
+would otherwise offer the model as tools. The session keeps to the MCP
+servers it names (`strictMcpConfig`), and the process runs with
+`ENABLE_CLAUDEAI_MCP_SERVERS=false` besides: the agent's tools are what
+`runtime.tools` lists, whichever account it signed in with.
+
 **Tools.** `runtime.tools` is the one allowlist here too. The built-ins are
 translated to Claude Code's names (`read` → `Read`, `find`/`ls` → `Glob`, …;
 the table in [creating-agents.md](creating-agents.md#which-runtime)) and

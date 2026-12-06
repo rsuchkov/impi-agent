@@ -126,7 +126,7 @@ def test_the_adapters_environment_points_at_the_home_and_carries_the_engines_key
     assert adapter.command() == ["/opt/acp/bin/claude-agent-acp"] and adapter.kind == "claude"
     env = adapter.environment(tmp_path / "home", {"LLM_API_KEY": "k", "LLM_BASE_URL": "http://p/v1", "OTHER": "x"})
     assert env == {
-        "CLAUDE_CONFIG_DIR": str(tmp_path / "home"), "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CONFIG_DIR": str(tmp_path / "home"), "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
         "ANTHROPIC_API_KEY": "k", "ANTHROPIC_BASE_URL": "http://p/v1",
     }
     assert "ANTHROPIC_API_KEY" not in adapter.environment(tmp_path / "home", {})
@@ -140,9 +140,9 @@ def test_the_session_is_opened_asking_about_every_tool_with_the_model_and_effort
     # Claude Code reads no settings of its own — the home's or the profile's
     # settings.json (hooks, env, a key helper) and CLAUDE.md are not loaded —
     # and the agent's skills reach it as the plugin the engine built.
-    assert adapter.session_meta(("Bash", "Read"), None) == {"claudeCode": {"options": {"tools": ["Bash", "Read"], "settingSources": []}}}
+    assert adapter.session_meta(("Bash", "Read"), None) == {"claudeCode": {"options": {"tools": ["Bash", "Read"], "settingSources": [], "strictMcpConfig": True}}}
     assert adapter.session_meta(("Bash",), Path("/data/homes/a/claude-skills")) == {"claudeCode": {"options": {
-        "tools": ["Bash"], "settingSources": [], "plugins": [{"type": "local", "path": "/data/homes/a/claude-skills"}],
+        "tools": ["Bash"], "settingSources": [], "strictMcpConfig": True, "plugins": [{"type": "local", "path": "/data/homes/a/claude-skills"}],
     }}}
 
 

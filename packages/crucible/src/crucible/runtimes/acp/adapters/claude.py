@@ -67,6 +67,14 @@ QUIET_ENV = {"DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
 # engine keeps beside the home, with the manifest Claude Code expects.
 SETTING_SOURCES_OPTION = "settingSources"
 PLUGINS_OPTION = "plugins"
+# The MCP servers an agent's process has: the engine's, handed over the
+# connection, and no other. A signed-in claude.ai account brings its
+# connectors — the person's mail, documents, calendar — which Claude Code
+# would offer the model as tools: strictMcpConfig keeps to the servers the
+# session names, and the variable turns the connectors off where the
+# options do not reach.
+STRICT_MCP_OPTION = "strictMcpConfig"
+NO_ACCOUNT_CONNECTORS_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
 PLUGIN_MANIFEST = Path(".claude-plugin") / "plugin.json"
 PLUGIN_SKILLS_DIR = "skills"
 # Where the adapter's own ``_meta`` names the tool of a call, and the model of
@@ -178,7 +186,7 @@ class ClaudeAdapter:
         return [self.program]
 
     def environment(self, home: Path, granted: Mapping[str, str]) -> dict[str, str]:
-        env = {CONFIG_DIR_ENV: str(home), **QUIET_ENV}
+        env = {CONFIG_DIR_ENV: str(home), **QUIET_ENV, **NO_ACCOUNT_CONNECTORS_ENV}
         if granted.get(GRANTED_API_KEY):
             env[API_KEY_ENV] = granted[GRANTED_API_KEY]
         if granted.get(GRANTED_BASE_URL):
@@ -214,7 +222,7 @@ class ClaudeAdapter:
         link_skills(kit / PLUGIN_SKILLS_DIR, skills)
 
     def session_meta(self, builtins: Sequence[str], skills_kit: Path | None) -> dict[str, Any]:
-        options: dict[str, Any] = {"tools": list(builtins), SETTING_SOURCES_OPTION: []}
+        options: dict[str, Any] = {"tools": list(builtins), SETTING_SOURCES_OPTION: [], STRICT_MCP_OPTION: True}
         if skills_kit is not None:
             options[PLUGINS_OPTION] = [{"type": "local", "path": str(skills_kit)}]
         return {"claudeCode": {"options": options}}

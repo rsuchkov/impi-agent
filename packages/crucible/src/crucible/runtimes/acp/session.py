@@ -267,6 +267,10 @@ class AcpSession:
             mode=self._profile.system_prompt_mode, content=[TextContentBlock(text=system_prompt_text(self._profile))],
         )
         options = self._adapter.session_options(model=self._profile.model, thinking=self._profile.thinking)
+        # The SDK's request methods take the request's _meta as their extra
+        # keywords: spread, its keys are _meta's own; passed as field_meta=,
+        # the whole of it lands under a key of that name, and the adapter,
+        # finding no options it knows, runs with every default.
         meta = self._adapter.session_meta(sorted(self._allowed), self._skills_kit)
         remembered = self._remembered()
         if remembered:
@@ -274,14 +278,14 @@ class AcpSession:
                 if session_caps.get("resume") is not None:
                     await conn.resume_session(
                         session_id=remembered, cwd=str(self._cwd), mcp_servers=servers,
-                        system_prompt=prompt, config_options=options, field_meta=meta,
+                        system_prompt=prompt, config_options=options, **meta,
                     )
                 elif caps.get("loadSession"):
                     # The history comes back as updates; no turn is in flight,
                     # so they are read as what they are — a replay.
                     await conn.load_session(
                         cwd=str(self._cwd), session_id=remembered, mcp_servers=servers,
-                        system_prompt=prompt, config_options=options, field_meta=meta,
+                        system_prompt=prompt, config_options=options, **meta,
                     )
                 else:
                     raise RequestError.method_not_found("session/resume")
@@ -294,7 +298,7 @@ class AcpSession:
         if not self._acp_session_id:
             try:
                 made = await conn.new_session(
-                    cwd=str(self._cwd), mcp_servers=servers, system_prompt=prompt, config_options=options, field_meta=meta,
+                    cwd=str(self._cwd), mcp_servers=servers, system_prompt=prompt, config_options=options, **meta,
                 )
             except RequestError as exc:
                 raise AcpUnavailable(f"agent {self._profile.name}: the adapter refused a session: {exc}") from exc

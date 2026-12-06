@@ -61,7 +61,7 @@ RESUME_FAILS = os.environ.get("FAKE_ACP_RESUME_FAILS") == "1"
 MCP_VERSION = "2026-07-28"
 VERSION_META = "io.modelcontextprotocol/protocolVersion"
 NOTED_ENV = (
-    "CLAUDE_CONFIG_DIR", "DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CONFIG_DIR", "DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ENABLE_CLAUDEAI_MCP_SERVERS",
     "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "FAKE_GRANT", "NOT_GRANTED",
 )
 
@@ -117,11 +117,13 @@ class FakeAgent:
             "cancelled": asyncio.Event(), "steered": [], "steer_event": asyncio.Event(),
         }
 
+    # The SDK spreads a request's _meta into a handler's keywords, so the
+    # extra keywords here are the _meta the client sent, key for key.
     async def new_session(self, cwd: str, mcp_servers: Any = None, additional_directories: Any = None, system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> NewSessionResponse:
         session_id = f"fake-{secrets.token_hex(3)}"
         note(
             "new_session", sessionId=session_id, cwd=cwd, mcpServers=dump(mcp_servers), systemPrompt=dump(system_prompt),
-            configOptions=dump(config_options), meta=kwargs.get("field_meta"),
+            configOptions=dump(config_options), meta=kwargs or None,
         )
         self._open(session_id, mcp_servers)
         return NewSessionResponse(session_id=session_id)
@@ -129,7 +131,7 @@ class FakeAgent:
     async def resume_session(self, session_id: str, cwd: str, mcp_servers: Any = None, additional_directories: Any = None, system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> ResumeSessionResponse:
         if RESUME_FAILS:
             raise RequestError.invalid_params({"sessionId": session_id, "reason": "scripted"})
-        note("resume_session", sessionId=session_id, cwd=cwd, systemPrompt=dump(system_prompt), configOptions=dump(config_options), meta=kwargs.get("field_meta"))
+        note("resume_session", sessionId=session_id, cwd=cwd, systemPrompt=dump(system_prompt), configOptions=dump(config_options), meta=kwargs or None)
         self._open(session_id, mcp_servers)
         return ResumeSessionResponse()
 
