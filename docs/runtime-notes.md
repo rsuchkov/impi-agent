@@ -1,8 +1,13 @@
-# Runtime notes (pi)
+# Runtime notes
 
-The engine drives the [`pi`](https://github.com/earendil-works/pi) coding agent as
-its runtime backend. This file records the `pi` flags the engine passes and the
-`pi` behaviors it relies on. Verified against `pi` 1.1.0 (the version `deploy/pi/package.json` pins).
+The engine drives a runtime per agent (`runtime.kind` in `agent.yaml`,
+[creating-agents.md](creating-agents.md#which-runtime)): the
+[`pi`](https://github.com/earendil-works/pi) coding agent, the default, and
+Claude Code through its ACP adapter. This file records what the engine passes
+to each and the behaviours it relies on. The `pi` sections are verified
+against `pi` 1.1.0 (the version `deploy/pi/package.json` pins); the
+[Claude Code section](#claude-code-acp) against `@agentclientprotocol/claude-agent-acp`
+0.115.0 (`deploy/acp/package.json`).
 
 ## The argv the engine builds
 
@@ -265,3 +270,88 @@ the next turn starts from nothing. `has_memory(agent, session_id)` reads the
 same place. The layout lives in `runtimes/pi/spawn` (`conversation_memory_dir`
 and the functions beside it), which the cleanup CLI and the session retention
 (`purge_idle`) use too.
+
+## Claude Code (ACP)
+
+An agent with `runtime.kind: claude` runs on Claude Code, through the
+[Agent Client Protocol](https://agentclientprotocol.com) adapter
+`claude-agent-acp` (npm `@agentclientprotocol/claude-agent-acp`; the engine
+image installs it under `/opt/acp` from the lock `deploy/acp/package-lock.json`
+and puts it on `PATH`; `CLAUDE_ACP_BIN` names another). The adapter is the
+program the engine starts; Claude Code itself is the native binary the
+adapter's SDK ships for the image's platform, so neither a `claude`
+installation nor an npm login is needed. To bump it: edit the version in
+`deploy/acp/package.json`, run `make acp-lock`, rebuild the engine image. Where
+the pi driver speaks pi's RPC,
+this one speaks ACP over the process's stdio (`crucible/runtimes/acp`), and
+most of what the engine does around a turn is the same: one process per live
+conversation in the shared pool, the limits (`timeout`, `idle_timeout`,
+`wrap_up_after`, the daily budgets), the envelope the flow wraps a prompt in,
+a message joined to a running turn when the adapter takes steering.
+
+**The session.** Each conversation is an ACP session; the engine keeps its id
+beside the conversation's memory (`{DATA_DIR}/sessions/<agent>/<conversation>/acp-session.json`)
+and resumes it on the next turn (`session/load`), so the transcript — which
+the adapter writes in the agent's home — carries on. The profile's `SYSTEM.md`
+is the session's system prompt: the whole of it with `runtime.system_prompt:
+override` (the default), after Claude Code's own with `append`. The process's
+working directory is the profile directory, as on pi; a `CLAUDE.md` there is
+read by Claude Code, and the engine says so at start.
+
+**The agent's home.** The adapter runs with `CLAUDE_CONFIG_DIR` at
+`{DATA_DIR}/homes/<agent>/claude/` (0700; `runtimes/common/homes`): the
+sign-in, the settings, the transcripts, and `skills/` — links to the agent's
+`runtime.skills`, refreshed when the profile changes, so Claude Code's own
+skill mechanism (`Skill`) runs them. Nothing of the engine's is in there, and
+nothing of one agent's reaches another's.
+
+**Tools.** `runtime.tools` is the one allowlist here too. The built-ins are
+translated to Claude Code's names (`read` → `Read`, `find`/`ls` → `Glob`, …;
+the table in [creating-agents.md](creating-agents.md#which-runtime)) and
+handed as the session's allowed tools; the engine's typed tools reach the
+model as an **MCP server on the ACP connection itself** — the adapter asks the
+engine over the same stdio, the call takes the same path as one from pi's
+bridge (`ToolRunner`: allowlists, gateway capabilities, confirmation,
+telemetry) — so a `claude` agent's process has **no HTTP tool door**: no tool
+token, no session proof in its environment. Permission: the adapter runs in
+its `default` mode, which asks the client about every tool use that is not
+read-only, and the engine answers from the allowlist — allowed once for the
+session, or refused — so the model is never asked a permission question and
+never answers one itself.
+
+**Model and effort.** `runtime.model` is handed as the session's model option
+(omit it for the adapter's default); `runtime.thinking` becomes Claude Code's
+effort (`low`, `medium`, `high`, `xhigh`, `max`; `off` and `minimal` are
+refused, there is no effort below low). One provider: a profile with another
+`runtime.provider`, with `fallback_models` or `models`, is refused at build —
+Claude Code calls Anthropic, retries on its own, and the engine's model proxy
+does not reach it yet.
+
+**Forgetting.** `reset` deletes the session on the adapter's side
+(`session/delete`) and then the engine's note of it; the retention sweep and
+`impi sessions delete`/`purge-idle` go the same way. An agent that has not run
+since the engine started has no session to open — the note goes, the
+transcript stays in the home, and the log says so.
+
+### Signing in
+
+A `claude` agent gets to the model one of two ways, and the engine's start-up
+report (`runtime claude: claude-agent-acp <version>; …`) and `impi health` say
+which each agent has:
+
+- **A sign-in in its home** — `impi runtime login <agent>` runs Claude Code's
+  own `claude auth login` with `CLAUDE_CONFIG_DIR` at that agent's home, in the
+  container, with you at the terminal: a Claude subscription (claude.ai) or a
+  Console account. The login lands in `{DATA_DIR}/homes/<agent>/claude/` and
+  reaches no other agent — each signs in on its own. A subscription is a
+  consumer agreement: the report warns once that an agent on one runs on it
+  rather than on an API agreement, which is yours to weigh.
+- **A key** — `LLM_API_KEY` (or `AGENTS_LLM_API_KEY__<AGENT>`), which the
+  adapter reads as `ANTHROPIC_API_KEY`; `LLM_BASE_URL` as `ANTHROPIC_BASE_URL`.
+  With a key in the environment, Claude Code uses it over a sign-in.
+
+With neither, the agent is up and every turn fails with the adapter's
+"Authentication required"; the report says `<agent> is not signed in — run:
+impi runtime login <agent>`. A `claude` agent's process sends nothing home:
+`DISABLE_TELEMETRY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` are set in
+its environment and in the image.

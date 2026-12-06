@@ -7,7 +7,8 @@ and its bounds (:mod:`pool`), the limits a turn is held to (:mod:`limits`),
 where a conversation's memory lives on disk (:mod:`memory`), what a process is
 started with (:mod:`environment`), what it may touch (:mod:`scope`), the child
 process itself with its stderr kept for the error that reports its death
-(:mod:`process`) and a per-agent home for a runtime's own files (:mod:`homes`).
+(:mod:`process`), a per-agent home for a runtime's own files (:mod:`homes`)
+and the installed package a program comes from (:mod:`packages`).
 It lives here so a second driver takes it as it is, and so the neutral layers
 above (the cleanup of memory, the settings) depend on nothing of any one
 runtime. Nothing in this package names a runtime.

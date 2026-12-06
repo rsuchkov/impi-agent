@@ -73,8 +73,10 @@ people. Keep them accurate to the code.
   variables, their defaults, and what reads them.
 - **[installation.md](installation.md)** — deploying the engine in containers:
   the one-line installer, what it puts where, and the `impi` wrapper.
-- **[runtime-notes.md](runtime-notes.md)** — the `pi` flags the engine passes and
-  the `pi` behaviors it relies on (provider/model resolution, tools, skills).
+- **[runtime-notes.md](runtime-notes.md)** — what the engine passes to each
+  runtime and the behaviours it relies on: `pi` (provider/model resolution,
+  tools, skills) and Claude Code through its ACP adapter (the session, the
+  agent's home, signing in).
 - **[troubleshooting.md](troubleshooting.md)** — common issues and how to diagnose
   them (logs, reload, session cleanup, callback networking).
 - **[building-an-app.md](building-an-app.md)** — for developers: the composition

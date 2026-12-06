@@ -8,9 +8,13 @@ commit secrets.
 
 ## LLM endpoint (optional)
 
-Only needed when `pi` talks to a custom OpenAI-compatible endpoint. Empty when
-`pi` uses a subscription login (it authenticates itself). These are forwarded into
-`pi`'s subprocess env, not consumed by Python.
+Only needed when the runtime is to use a key rather than a sign-in: `pi`
+talking to a custom OpenAI-compatible endpoint, or a `claude` agent running on
+an Anthropic key (the adapter reads `LLM_API_KEY` as `ANTHROPIC_API_KEY` and
+`LLM_BASE_URL` as `ANTHROPIC_BASE_URL`). Empty when the runtime uses a
+subscription login (`impi login` for pi, `impi runtime login <agent>` for a
+`claude` agent). These are forwarded into the runtime's subprocess env, not
+consumed by Python.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -32,8 +36,8 @@ for the full resolution order.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DEFAULT_PROVIDER` | `""` | `pi` backend for agents that don't set one (e.g. `openai-codex`) |
-| `DEFAULT_MODEL` | `""` | model within that backend; required when `DEFAULT_PROVIDER` is set |
+| `DEFAULT_PROVIDER` | `""` | `pi` backend for agents that don't set one (e.g. `openai-codex`). Applies to agents on the deployment's default runtime (`DEFAULT_RUNTIME`); an agent on another runtime is left to that runtime's own default |
+| `DEFAULT_MODEL` | `""` | model within that backend; required when `DEFAULT_PROVIDER` is set. The same rule: the default runtime's agents alone |
 | `DEFAULT_FALLBACK_MODELS` | `""` | CSV of `provider/model` every agent moves on to, in order, when its own model fails the way a service fails (overloaded, rate-limited/429, 5xx, unreachable) or answers with a text `runtime.fallback_on` names (by default LiteLLM's `There are no healthy deployments`; [creating-agents.md](creating-agents.md)) — not on a spent quota or a refused key. An agent's `runtime.fallback_models` replaces it; the agent's own model in the list is skipped |
 | `AGENTS_FALLBACK_MODELS__<AGENT>` | — | that agent's fallback models, overriding its profile and the default; set and empty = none |
 | `SUPPORT_PROVIDER` | `""` | override for the bundled `support` agent (falls back to `DEFAULT_PROVIDER`) |
@@ -282,11 +286,17 @@ See [tasks.md](tasks.md) for what a task is and how a missed run is handled.
 | `SCHEDULER_TASK_RETENTION_DAYS` | `30` | how long a finished task stays listed before it goes with its runs |
 | `TASKS_COMMAND` | `tasks` | the slash command the task browser binds to |
 
-## pi runtime
+## Runtimes
+
+An agent runs on the runtime its `agent.yaml` names (`runtime.kind`), or on
+the deployment's default. Two are here: `pi`, and `claude` — Claude Code
+through its ACP adapter ([runtime-notes.md](runtime-notes.md#claude-code-acp)).
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `DEFAULT_RUNTIME` | `pi` | the runtime for an agent whose `agent.yaml` names none: `pi` or `claude`. `DEFAULT_PROVIDER`/`DEFAULT_MODEL` apply to agents on this runtime alone |
 | `PI_BIN` | `pi` | path to the `pi` CLI (assumed on `PATH`) |
+| `CLAUDE_ACP_BIN` | `claude-agent-acp` | path to the Claude Code ACP adapter, the program a `claude` agent runs on (assumed on `PATH`; the engine image ships it). A `claude` agent signs in with `impi runtime login <agent>` or runs on `LLM_API_KEY` |
 | `RUNTIME_CONFINEMENT` | `conversation` | how far an agent's runtime process is confined with Landlock: `conversation`, `agent` or `off`. A confined process reads its profile and the skill library and writes only its own files, memory, the directories it shares (`runtime.shared_dirs`) and scratch space (`TMPDIR`, `HOME`); everything else — the engine's configuration, other agents, other processes' environments — is out of its reach. At `conversation` "its own" is one conversation's: a process sees neither another conversation's memory and attachments nor its process. At `agent` an agent's conversations share them. At `conversation` a conversation's scratch space is cleared a day after its last process ended, and a scheduled run's when its process ends. Per agent: `runtime.confinement` in `agent.yaml` or `AGENTS_CONFINEMENT__<AGENT>`. The bundled `support` agent is `off` by default. A kernel without Landlock runs every process unconfined, with a warning at startup. |
 | `AGENTS_CONFINEMENT__<AGENT>` | — | that agent's confinement level, overriding its profile |
 | `RUNTIME_NETWORK_PORTS` | `443,80` | the TCP ports a confined process may connect to, at any address (CSV): the model's API and the web. The engine adds the ports of the services the process is pointed at by a URL in its environment — the tool server, the browser (`BROWSER_CDP_URL`), the secret broker (`SECRET_BROKER_URL`), a proxy (`HTTPS_PROXY`) — and a profile adds its own with `runtime.network_ports`. Every other TCP port is refused, and binding one always is — a process has nothing to listen for. UDP, and so DNS, is not touched. Empty = the network is not restricted. Needs Landlock ABI 4 (Linux 6.7); an older Landlock confines the files and leaves the network, and the startup log says so. |

@@ -160,3 +160,14 @@ def test_agent_env_key_matches_engine_lookup_convention() -> None:
     assert agent_env_key("greek-teacher") == "AGENTS_MM_TOKEN__GREEK_TEACHER"
     assert agent_env_key("x", "GATEWAY") == "AGENTS_GATEWAY__X"
     assert agent_env_key("a-b", "SLACK_BOT_TOKEN") == "AGENTS_SLACK_BOT_TOKEN__A_B"
+
+
+def test_write_agent_profile_names_the_runtime_when_asked(tmp_path: Path) -> None:
+    on_default = write_agent_profile(tmp_path, name="plain", role="r")
+    plain = yaml.safe_load((on_default / "agent.yaml").read_text())
+    assert "kind" not in plain["runtime"] and "DEFAULT_PROVIDER" in (on_default / "agent.yaml").read_text()
+    named = write_agent_profile(tmp_path, name="coder", role="r", runtime="claude")
+    text = (named / "agent.yaml").read_text()
+    data = yaml.safe_load(text)
+    assert data["runtime"]["kind"] == "claude" and data["runtime"]["tools"] == ["read", "write", "bash"]
+    assert "this runtime's own default" in text and "DEFAULT_PROVIDER/DEFAULT_MODEL, then" not in text

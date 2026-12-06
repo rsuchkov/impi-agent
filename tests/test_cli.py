@@ -582,3 +582,39 @@ def test_health_names_each_agents_fallback_models_and_the_ones_with_no_login(
     )
     assert cli.main(["health"]) == 0
     assert "alpha → nowhere/model" in capsys.readouterr().out
+
+
+def test_agent_add_names_the_runtime_in_the_profile(tmp_path, _isolated_env):
+    import yaml
+
+    rc = cli.main([
+        "agent", "add", "--name", "coder", "--role", "r", "--bot-token", "tok", "--runtime", "claude", "--yes",
+    ])
+    assert rc == 0
+    data = yaml.safe_load((tmp_path / "profiles" / "agents" / "coder" / "agent.yaml").read_text())
+    assert data["runtime"]["kind"] == "claude"
+
+
+def test_runtime_login_runs_the_clis_login_for_a_claude_agent_and_refuses_for_pi(tmp_path, monkeypatch, _isolated_env, capsys):
+    from tests.test_acp_driver import FAKE_CLI, _staged_adapter
+
+    root = _staged_adapter(tmp_path / "stage", monkeypatch, cli=FAKE_CLI)
+    monkeypatch.setenv("CLAUDE_ACP_BIN", str(root / ".bin" / "claude-agent-acp"))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    assert cli.main(["agent", "add", "--name", "coder", "--role", "r", "--bot-token", "t", "--runtime", "claude", "--yes"]) == 0
+    assert cli.main(["agent", "add", "--name", "plain", "--role", "r", "--bot-token", "t", "--yes"]) == 0
+    ran: dict = {}
+
+    def fake_exec(program, argv, env):
+        ran.update(program=program, argv=argv, env=env)
+
+    monkeypatch.setattr(cli.os, "execvpe", fake_exec)
+    assert cli.main(["runtime", "login", "coder"]) is None or ran  # exec returns nothing; the fake did
+    home = tmp_path / "data" / "homes" / "coder" / "claude"
+    assert ran["argv"] == [str(root / "@anthropic-ai" / "claude-agent-sdk-linux-x64" / "claude"), "auth", "login"]
+    assert ran["env"]["CLAUDE_CONFIG_DIR"] == str(home) and home.is_dir()
+    assert f"the login is kept in {home}" in capsys.readouterr().out
+    ran.clear()
+    assert cli.main(["runtime", "login", "plain"]) == 2
+    assert not ran and "plain runs on pi; pi signs in once for every agent, with /login" in capsys.readouterr().err
+    assert cli.main(["runtime", "login", "nobody"]) == 2

@@ -18,6 +18,7 @@ with the reason, and the agent is not started.
 
 import dataclasses
 import logging
+import os
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
@@ -48,8 +49,15 @@ from crucible.runtimes.acp import (
     build_acp_profile,
     narrow_acp_profile,
 )
+from crucible.runtimes.acp.adapters.claude import (
+    AUTH_SUBSCRIPTION,
+    auth_status,
+    cli_path,
+)
 from crucible.runtimes.acp.adapters.claude import KIND as CLAUDE_ADAPTER
+from crucible.runtimes.common.homes import runtime_home
 from crucible.runtimes.common.memory import forget_conversation_memory
+from crucible.runtimes.common.packages import installed_package_version
 from crucible.runtimes.common.pool import SessionPool
 from crucible.runtimes.pi import (
     EXTENSION_PATH,
@@ -73,6 +81,7 @@ from impi import __version__
 from impi.config import ImpiSettings
 from impi.deployment_report import agents_dir_extensions, fallback_report
 from impi.profiles import build_model_env
+from impi.provisioning import agent_env_key
 
 logger = logging.getLogger(__name__)
 
@@ -474,6 +483,75 @@ def fallback_lines(
     )
 
 
+def claude_report(
+    settings: ImpiSettings, specs: Sequence[AgentSpec], *, join_running_turns: bool,
+) -> tuple[list[str], list[str]]:
+    """The startup report's and ``impi health``'s lines on the agents that run
+    on claude: the adapter's version and each agent's way in — a Claude
+    subscription, an API key, or none yet — with what follows from each. The
+    first list is said, the second warned. Nothing when no agent runs there."""
+    agents = [spec for spec in specs if (spec.runtime or settings.default_runtime) == RUNTIME_CLAUDE]
+    if not agents:
+        return [], []
+    names = ", ".join(spec.name for spec in agents)
+    version = installed_package_version(settings.claude_acp_bin)
+    if not version:
+        return [], [
+            f"runtime claude: {settings.claude_acp_bin} is not installed, or not on PATH (CLAUDE_ACP_BIN) — "
+            f"{names} will not answer",
+        ]
+    adapter = ClaudeAdapter(program=settings.claude_acp_bin)
+    cli = cli_path(settings.claude_acp_bin)
+    said: list[str] = []
+    warnings: list[str] = []
+    on_subscription: list[str] = []
+    for spec in agents:
+        home = runtime_home(settings.resolved_homes_dir, spec.name, CLAUDE_ADAPTER)
+        env = {**_probe_base_env(), **adapter.environment(home, build_model_env(settings, spec.name))}
+        status = auth_status(cli, env)
+        if status.error:
+            warnings.append(f"{spec.name}: whether it is signed in could not be read: {status.error}")
+        elif not status.logged_in:
+            warnings.append(
+                f"{spec.name} is not signed in — run: impi runtime login {spec.name} "
+                f"(or hand it a key: LLM_API_KEY, or {agent_env_key(spec.name, 'LLM_API_KEY')})"
+            )
+        elif status.method == AUTH_SUBSCRIPTION:
+            said.append(f"{spec.name}: a Claude subscription" + (f" ({status.tier})" if status.tier else ""))
+            on_subscription.append(spec.name)
+        else:
+            said.append(f"{spec.name}: an API key")
+    lines = [f"runtime claude: {settings.claude_acp_bin} {version}" + (f"; {'; '.join(said)}" if said else "")]
+    if on_subscription:
+        warnings.append(
+            "signed in with a personal Claude subscription, so answering as the person who signed in and "
+            "under that subscription's terms rather than an API agreement: " + ", ".join(on_subscription)
+        )
+    if join_running_turns:
+        lines.append(
+            "JOIN_RUNNING_TURNS: a message during a claude agent's turn joins it only where the adapter "
+            "takes steering; otherwise it waits for the next turn"
+        )
+    return lines, warnings
+
+
+def _probe_base_env() -> dict[str, str]:
+    """What a short-lived CLI run needs of this process's environment: where
+    programs are, and a home and a temp directory to touch nothing else."""
+    return {name: os.environ[name] for name in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL") if name in os.environ}
+
+
+def login_command(settings: ImpiSettings, agent: str) -> tuple[list[str], dict[str, str], Path]:
+    """How ``agent`` is signed in by hand: Claude Code's own ``auth login``,
+    pointed at the agent's home so the login is this agent's and no other's.
+    The argv, the environment to run it in (this process's, plus the home),
+    and the home itself, for the operator to be told where the login went."""
+    adapter = ClaudeAdapter(program=settings.claude_acp_bin)
+    home = runtime_home(settings.resolved_homes_dir, agent, CLAUDE_ADAPTER)
+    env = {**os.environ, **adapter.environment(home, {})}
+    return [cli_path(settings.claude_acp_bin), "auth", "login"], env, home
+
+
 def runtime_captions() -> PiBuiltinCaptions:
     """Who captions a call of pi's own built-in tools for the person watching —
     after the deployment's tools have had their say. The ACP adapter captions
@@ -504,8 +582,10 @@ __all__ = [
     "build_pi_extensions",
     "build_runtime",
     "build_session_pool",
+    "claude_report",
     "fallback_lines",
     "kind_lookup",
+    "login_command",
     "memory_forgetter",
     "prepare_runtime_files",
     "runtime_captions",

@@ -314,11 +314,16 @@ class FsProfileStore:
         timeout = runtime.get("timeout", self._default_timeout)
         if not isinstance(timeout, (int, float)) or timeout <= 0:
             raise ProfileError(f"{manifest}: runtime.timeout must be a positive number")
+        kind = self._runtime_kind(runtime, manifest)
         provider = str(runtime["provider"]).strip() if runtime.get("provider") else None
         model = str(runtime["model"]).strip() if runtime.get("model") else None
-        # Blank is unset, here as in the settings.
-        provider = provider or self._default_provider.strip() or None
-        model = model or self._default_model.strip() or None
+        # Blank is unset, here as in the settings. The deployment's defaults
+        # describe its default runtime's backend; an agent on another runtime
+        # is left to that runtime's own default rather than handed a provider
+        # it cannot call.
+        if not kind or kind == self._default_runtime:
+            provider = provider or self._default_provider.strip() or None
+            model = model or self._default_model.strip() or None
         try:
             check_provider_has_model(provider or "", model or "", "runtime.provider", "runtime.model")
         except ValueError as exc:
@@ -342,7 +347,6 @@ class FsProfileStore:
                 thinking = check_thinking_level(str(runtime["thinking"]))
             except ValueError as exc:
                 raise ProfileError(f"{manifest}: runtime.thinking: {exc}") from exc
-        kind = self._runtime_kind(runtime, manifest)
         system_prompt_mode = SYSTEM_PROMPT_OVERRIDE
         if runtime.get("system_prompt") is not None:
             try:

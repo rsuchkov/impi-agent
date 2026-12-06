@@ -51,7 +51,7 @@ everything can be built in the constructor — there is no `finalize`.
    `needs_receiver`. Create the presence registry (`{agent: AgentSink}` +
    `MappingPresence`) and the interaction wiring (its `ui_bridge` feeds the runtime;
    its `dispatcher` feeds the gateway factory).
-3. Build the runtime (`PiRuntime`, or another `AgentRuntime`), the registry
+3. Build the runtime (`PiRuntime`, `AcpRuntime`, or a router over several — see below), the registry
    (`AgentDirectory`), the tool wiring, and the gateway factory.
 4. Loop the agents: build each `GatewayHandle` from its config, `enroll` its tools,
    build its `AgentFlow` + `MessageCoalescer`, and record its presence
@@ -138,11 +138,17 @@ def build_app(settings, registry, loop_guard):  # registry implements AgentDirec
         )
         units.append((spec, handle.create_gateway(coalescer)))
 
-    tool_server = tools.build_server(
+    # Every tool call's path — the allowlists, the gateway's capabilities, the
+    # confirmation, the tool, the notes beside its result — then the HTTP door
+    # over it. A runtime driver that serves the tools on its own connection
+    # (crucible.runtimes.acp) takes the runner through the ToolService port.
+    tool_runner = tools.build_runner(
         directory=registry, interaction_svc=interactions.interaction_svc,
         dotenv_path=settings.dotenv_path,
-        conversation_resolver=conversation_lookup(attachments, sessions),
         received_files_for=attachments.received_files_for,  # what a conversation received, for a tool that hands a file on
+    )
+    tool_server = tools.build_server(
+        tool_runner, conversation_resolver=conversation_lookup(attachments, sessions),
     )
     return units, tool_server, interactions.receiver, runtime, sessions
 ```
@@ -160,8 +166,8 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   setup, and a failure is logged and declined. Off = declined locally, quietly.
 - **A confirmed tool needs a gate to confirm it.** If any of your tools declares
   `requires_confirmation`, build the wiring with `confirmations_on=True` and pass
-  `tool_gate=` to `build_server` — your own `ToolApproving`, or the one
-  `InteractionWiring` builds. The two go together, and `build_server` refuses one
+  `tool_gate=` to `build_runner` — your own `ToolApproving`, or the one
+  `InteractionWiring` builds. The two go together, and `build_runner` refuses one
   without the other. With neither, such a tool is not advertised to the agent at
   all: a confirmation nobody can answer is not a confirmation, and a tool that
   is offered and then refused on every call only teaches the model to retry.
@@ -802,11 +808,14 @@ tools = ToolWiring(settings.tools, registry=build_registry(builtin_tools, my_too
 tools.enroll(spec, None)                       # no admin client: no chat
 profile = replace(build_pi_profile(spec), env=tools.profile_env(spec) or {})
 runtime = PiRuntime(..., extra_extensions=[str(EXTENSION_PATH.resolve())])
-tool_server = tools.build_server(
+runner = tools.build_runner(
     directory=directory, interaction_svc=None, dotenv_path=settings.dotenv_path,
-    conversation_resolver=my_resolver,         # (agent, session id) -> SessionConversation
     tool_gate=my_gate,                         # your ToolApproving: however you ask a person
     clock=runtime,                             # the turn waits while they decide
+)
+tool_server = tools.build_server(
+    runner,
+    conversation_resolver=my_resolver,         # (agent, session id) -> SessionConversation
     session_proofs=proofs,                     # the same SessionProofBook the runtime got
 )
 ```

@@ -141,6 +141,7 @@ from impi.runtimes import (
     auth_refresher,
     build_agent_hosts,
     build_runtime,
+    claude_report,
     fallback_lines,
     kind_lookup,
     prepare_runtime_files,
@@ -687,6 +688,11 @@ def build_app(settings: ImpiSettings) -> App:
         logger.info(fallback_line)
     for fallback_warning in fallback_warnings:
         logger.warning(fallback_warning)
+    claude_lines, claude_warnings = claude_report(settings, specs, join_running_turns=settings.join_running_turns)
+    for claude_line in claude_lines:
+        logger.info(claude_line)
+    for claude_warning in claude_warnings:
+        logger.warning(claude_warning)
     registry = RegistryService(sessions)
     # One shared guard makes the rate limit a GLOBAL per-conversation bound (a
     # cascade spans agents, i.e. gateways).

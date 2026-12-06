@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, ClassVar
 
+from crucible.config import RUNTIME_KINDS
 from crucible.ports.chat.types import CallPreview, PreviewRow
 from crucible.tools.base import Tool, ToolContext, ToolError
 from crucible.tools.registry import tool
@@ -60,6 +61,12 @@ class CreateAgent(Tool):
                 "description": "Initial SYSTEM.md content (any language); omit "
                 "for a neutral default you can edit later",
             },
+            "runtime": {
+                "type": "string",
+                "enum": list(RUNTIME_KINDS),
+                "description": "The runtime the agent runs on (runtime.kind); omit "
+                "for the deployment's default (DEFAULT_RUNTIME)",
+            },
         },
         "required": ["name", "role"],
     }
@@ -81,6 +88,7 @@ class CreateAgent(Tool):
             ("Description", str(args.get("description") or "")),
             ("Gateway", cfg.gateway),
             ("Profile", str(Path(cfg.agents_path) / "agents" / name) if name else ""),
+            ("Runtime", str(args.get("runtime") or "")),
             ("System prompt", str(args.get("system_prompt") or "")),
         )
         return CallPreview(
@@ -120,6 +128,9 @@ class CreateAgent(Tool):
         display_name = str(args.get("display_name") or "").strip() or name
         description = str(args.get("description") or "").strip()
         system_prompt = str(args.get("system_prompt") or "")
+        runtime = str(args.get("runtime") or "").strip()
+        if runtime and runtime not in RUNTIME_KINDS:
+            raise ToolError(f"runtime {runtime!r} is not one of {', '.join(RUNTIME_KINDS)}")
 
         try:
             profile_dir = write_agent_profile(
@@ -129,6 +140,7 @@ class CreateAgent(Tool):
                 display_name=display_name,
                 description=description,
                 system_prompt=system_prompt,
+                runtime=runtime,
             )
         except ProvisioningError as exc:
             raise ToolError(str(exc)) from exc

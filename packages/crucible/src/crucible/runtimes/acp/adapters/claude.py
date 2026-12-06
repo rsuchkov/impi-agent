@@ -11,11 +11,17 @@ list is kept to those names (``claudeCode.options.tools``), and every tool use
 is asked about (mode ``default``), so the engine's allowlist is the one gate.
 """
 
+import json
+import os
+import subprocess
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from acp.schema import InitialSessionConfigOption2
+
+from crucible.runtimes.common.packages import installed_package_dir
 
 KIND = "claude"
 DEFAULT_PROGRAM = "claude-agent-acp"
@@ -61,6 +67,73 @@ ASKING_MODE = "default"
 EFFORT_BY_THINKING: Mapping[str, str] = {
     "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max",
 }
+
+
+# Claude Code itself, as the adapter's SDK brings it: a native binary in the
+# SDK's platform package, installed beside the adapter in the same
+# node_modules. Signing an agent in is its job (``claude auth login``), and so
+# is saying whether there is a sign-in to use.
+CLI_NAME = "claude"
+_SDK_PLATFORM_PACKAGES = "@anthropic-ai/claude-agent-sdk-*"
+# What ``claude auth status`` calls the ways in.
+AUTH_SUBSCRIPTION = "claude.ai"
+AUTH_API_KEY = "api_key"
+AUTH_NONE = "none"
+_STATUS_TIMEOUT_S = 30.0
+
+
+@dataclass(frozen=True)
+class AuthStatus:
+    """Whether an agent's home holds something the runtime can call the model
+    with, and what: a Claude subscription (``AUTH_SUBSCRIPTION``, with its
+    plan), an API key, or nothing. ``error`` says why the question could not
+    be answered — the CLI missing, or saying something other than JSON."""
+
+    logged_in: bool = False
+    method: str = AUTH_NONE
+    tier: str = ""  # the subscription's tier (max, pro, …); "" for a key or nobody
+    error: str = ""
+
+
+def cli_path(program: str = DEFAULT_PROGRAM) -> str:
+    """The Claude Code CLI beside the adapter ``program``: the SDK's platform
+    package in the same node_modules holds the native binary. ``claude`` on
+    PATH when the adapter is not installed as a package or brings none."""
+    package = installed_package_dir(program)
+    if package is not None:
+        root = package.parent.parent if package.parent.name.startswith("@") else package.parent
+        nested = root / "@anthropic-ai" / "claude-agent-sdk" / "node_modules"
+        for base in (root, nested):
+            for candidate in sorted(base.glob(f"{_SDK_PLATFORM_PACKAGES}/{CLI_NAME}")):
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    return str(candidate)
+    return CLI_NAME
+
+
+def auth_status(cli: str, env: Mapping[str, str], *, timeout_s: float = _STATUS_TIMEOUT_S) -> AuthStatus:
+    """What ``claude auth status`` says of the home ``env`` points at
+    (``CONFIG_DIR_ENV``; a key in the env counts as a way in). Never raises:
+    a CLI that is missing, hangs or answers something else is a status with
+    ``error`` set."""
+    try:
+        done = subprocess.run(
+            [cli, "auth", "status", "--json"], env=dict(env), capture_output=True, text=True, timeout=timeout_s,
+            stdin=subprocess.DEVNULL, check=False,
+        )
+    except FileNotFoundError:
+        return AuthStatus(error=f"{cli} is not installed")
+    except subprocess.TimeoutExpired:
+        return AuthStatus(error=f"{cli} auth status did not answer in {timeout_s:.0f}s")
+    try:
+        data = json.loads(done.stdout)
+    except ValueError:
+        tail = (done.stderr or done.stdout).strip().splitlines()
+        return AuthStatus(error=f"{cli} auth status said: {tail[-1] if tail else f'exit {done.returncode}'}")
+    if not isinstance(data, dict):
+        return AuthStatus(error=f"{cli} auth status answered something other than a status")
+    method = str(data.get("authMethod") or AUTH_NONE)
+    tier = str(data.get("subscriptionType") or data.get("planTier") or "") if method == AUTH_SUBSCRIPTION else ""
+    return AuthStatus(logged_in=bool(data.get("loggedIn")), method=method, tier=tier)
 
 
 class ClaudeAdapter:

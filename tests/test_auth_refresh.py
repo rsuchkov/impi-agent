@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from crucible.runtimes.common.packages import installed_package_dir
 from crucible.runtimes.pi import auth_refresh
 from crucible.runtimes.pi.auth_refresh import (
     AuthRefresher,
     oauth_providers,
-    runtime_package_dir,
 )
 
 OAUTH = {"openai-codex": {"type": "oauth", "access": "ey", "refresh": "rt", "expires": 1}}
@@ -53,8 +53,8 @@ def _refresher(stage: Path) -> AuthRefresher:
 
 
 def test_the_runtime_package_is_found_from_its_program(stage: Path) -> None:
-    assert runtime_package_dir("pi") == (stage / "lib" / "node_modules" / "runtime").resolve()
-    assert runtime_package_dir("no-such-program-here") is None
+    assert installed_package_dir("pi") == (stage / "lib" / "node_modules" / "runtime").resolve()
+    assert installed_package_dir("no-such-program-here") is None
 
 
 async def test_an_expiring_login_is_handed_to_the_runtimes_own_code(stage: Path) -> None:
@@ -62,7 +62,7 @@ async def test_an_expiring_login_is_handed_to_the_runtimes_own_code(stage: Path)
     auth.write_text(json.dumps(OAUTH))
     assert await _refresher(stage).refresh_once() is True
     argv = (stage / "node" / "argv").read_text().splitlines()
-    assert argv == [str(auth_refresh.REFRESH_SCRIPT), str(runtime_package_dir("pi")), str(auth), "3600000"]
+    assert argv == [str(auth_refresh.REFRESH_SCRIPT), str(installed_package_dir("pi")), str(auth), "3600000"]
 
 
 async def test_nothing_runs_without_a_login_that_expires(stage: Path) -> None:

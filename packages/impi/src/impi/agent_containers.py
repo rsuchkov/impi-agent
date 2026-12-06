@@ -558,7 +558,11 @@ def sync(
     Returns one line per agent, for the operator to read. Idempotent: the same
     agents produce the same files, and an existing token is kept.
     """
-    builds = [read_build(spec) for spec in specs]
+    # An agent on another runtime has no container of its own yet: it keeps
+    # running in the engine's process, gets no host token, and the note says
+    # so — one such agent must not stop the others from getting theirs.
+    staying = [spec for spec in specs if spec.runtime and spec.runtime != RUNTIME_PI]
+    builds = [read_build(spec) for spec in specs if spec not in staying]
     identities = _issued(builds, certs_dir if with_vault else None)
     deployment = Deployment(
         with_vault=with_vault,
@@ -587,6 +591,8 @@ def sync(
         if with_vault and build.name not in identities:
             note += f"; no broker certificate yet (impi ward cert {build.name})"
         notes.append(note)
+    for spec in staying:
+        notes.append(f"{spec.name}: runs on {spec.runtime}, in the engine's process — no container of its own yet")
     compose_path = conf_dir / "agents.compose.yaml"
     compose_path.write_text(render_compose(deployment), encoding="utf-8")
     logger.info("Wrote %s for %d agent(s)", compose_path, len(builds))

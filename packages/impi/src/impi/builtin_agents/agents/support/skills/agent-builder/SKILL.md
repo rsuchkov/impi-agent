@@ -38,6 +38,10 @@ role: <short-role>
 description: <one line>
 # headless: false              # optional; true = no gateway, no token: reached only when another agent hands it a task
 runtime:
+  # kind: pi                 # optional; the runtime: pi (the default, DEFAULT_RUNTIME) or claude
+  #                          #   (Claude Code through its ACP adapter) — see "Which runtime" below
+  # system_prompt: override  # optional; SYSTEM.md in place of the runtime's own prompt (default), or
+  #                          #   `append`: after it — drifts with the runtime's version; keep override for an agent you measure
   provider: openai-codex     # optional; omit to inherit the engine default
   model: gpt-6.1-sol         # optional; omit to inherit the engine default — but a
                              # provider needs a model, here or in DEFAULT_MODEL
@@ -79,6 +83,30 @@ runtime:
 Keep `SYSTEM.md` short and concrete: who the agent is, its scope, and its
 house rules. It is the agent's true personality — write it in whatever language
 the agent should think in.
+
+### Which runtime
+
+`runtime.kind: claude` runs the agent on Claude Code through its ACP adapter
+instead of pi; everything else in the profile is the same, and the engine runs
+both kinds side by side. Say what changes before writing one:
+
+- the model is Claude's (`runtime.model: claude-opus-4-5`, or omit it for the
+  adapter's default); `provider` is left out or `anthropic`. The deployment's
+  `DEFAULT_PROVIDER`/`DEFAULT_MODEL` describe its default runtime and are NOT
+  applied to this agent;
+- it has to be signed in on its own: the operator runs `impi runtime login
+  <name>` (a Claude subscription or Console account, kept in that agent's
+  home) or sets `AGENTS_LLM_API_KEY__<NAME>` (read as `ANTHROPIC_API_KEY`).
+  Until then the agent is up and every turn fails with "Authentication
+  required" — the start-up report and `impi health` say so and name the command;
+- it refuses, at start, `loop_guard`, `fallback_models`, `models`,
+  `budget.tokens_per_turn`, `thinking: off`/`minimal` and another `provider`
+  — leave them out of a `claude` profile;
+- the built-ins in `tools` keep the engine's names (`read`, `bash`, `find`,
+  …); the adapter translates them to Claude Code's (`Read`, `Bash`, `Glob`,
+  …). `web_search` and `web_fetch` exist here and not on pi;
+- no container of its own and no `impi escape` yet: it runs in the engine's
+  process.
 
 ## 2. Tool gating
 
@@ -161,13 +189,15 @@ about it. On the operator's host (`impi escape`) the hint names the command
 **you** run — say so, then run it.
 
 **With the `create_agent` tool (Mattermost, preferred):** call it with `name`,
-`role`, and optionally `display_name`, `description`, `system_prompt`. It creates
+`role`, and optionally `display_name`, `description`, `system_prompt`, `runtime`
+(`pi` or `claude`; omitted = the deployment's default). It creates
 the bot account, writes the profile skeleton, and stores the token — the operator
 confirms via a card before it runs, once. If the tool is not in your tool list,
 the deployment has interactivity off and there is nobody to confirm it: say so
 and use the manual flow. Afterwards edit the generated files as
 needed and ask the operator to run **what the tool's `hint` says** — a restart in
-most deployments, `impi agent sync` where each agent has a container. If the tool
+most deployments, `impi agent sync` where each agent has a container — and, for
+a `claude` agent, `impi runtime login <name>` (or a key) before it answers. If the tool
 reports a missing admin
 token, ask the operator to set `TOOL_CREATE_AGENT_ADMIN_TOKEN` in the engine
 `.env` — or use the manual flow.

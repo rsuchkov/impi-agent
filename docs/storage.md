@@ -23,6 +23,20 @@ recomputable bookkeeping — a session id is *derived* from `(agent,
 conversation)`, never invented — while the memory is the actual content of a
 relationship with a person.
 
+**A runtime's own files** are a third thing, beside both: what a runtime keeps
+for itself for one agent — its sign-in, its settings, the transcripts it
+writes by its own rules. They live in the agent's *home*,
+`{DATA_DIR}/homes/<agent>/<runtime>/` (0700, made when first needed), which
+the runtime's process may write and nothing of the engine's goes into. Today
+that is a `claude` agent's `CLAUDE_CONFIG_DIR`: `impi runtime login <agent>`
+writes the login there, and the adapter keeps its sessions there — the
+engine's `{DATA_DIR}/sessions/<agent>/<conversation>/` holds only the note of
+which adapter session a conversation is (`acp-session.json`). Forgetting the
+conversation asks the adapter to delete its session, then drops the note; the
+home itself is kept until an operator removes it. A pi agent has no home: pi's
+own files are the deployment's one `~/.pi/agent` (the login) and the
+conversation memory above.
+
 **On disk, both are the owner's alone.** The SQLite file (with its write-ahead
 log) is created 0600, the runtime's session directories 0700, the tool
 manifests 0600 (an agent's, and a conversation's own when it is entitled to
@@ -34,8 +48,9 @@ at rest; that is the volume's or the disk's to do.
 
 **Conversation memory is kept until somebody deletes it**, unless you say
 otherwise: `SESSION_RETENTION_DAYS=N` makes the engine forget, at startup,
-every conversation idle for N days or more — its record, the runtime's files
-for it and the files it received, what `impi sessions purge-idle --days N`
+every conversation idle for N days or more — its record, the runtime's memory
+of it (pi's files; a `claude` agent's session, deleted on the adapter's side)
+and the files it received, what `impi sessions purge-idle --days N`
 does by hand (`impi sessions delete` takes the conversation's scheduled tasks
 along too; the purge leaves them). An agent in a container of its own keeps its memory in that
 container's volume; only its record and its attachments are forgotten there.

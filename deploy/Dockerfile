@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
-# impi engine image: Python 3.13 (engine) + Node 22 (the pi runtime) + the pi
+# impi engine image: Python 3.13 (engine) + Node 22 (the runtimes: pi, and the
+# Claude Code ACP adapter) + the pi
 # CLI, installed from the workspace sources. Built locally by the installer
 # (`compose build impi`); context = repo root.
 #
@@ -65,6 +66,22 @@ RUN cd /opt/pi \
  && npm cache clean --force \
  && ln -s /opt/pi/node_modules/.bin/pi /usr/local/bin/pi \
  && ln -s /opt/pi/node_modules/.bin/playwright-cli /usr/local/bin/playwright-cli
+
+# The Claude Code ACP adapter — the engine runs an agent whose runtime.kind is
+# claude on it (CLAUDE_ACP_BIN) — from its own lockfile, the same way. Its SDK
+# brings Claude Code itself as a native binary in a platform package, an
+# OPTIONAL dependency (so no --omit=optional here: the adapter would start and
+# find nothing to run); that binary is also what `impi runtime login` runs.
+# Installed unconditionally: one image, and `impi agent add --runtime claude`
+# works out of the box. Telemetry is answered once more, for its processes.
+# Bump: edit the version in deploy/acp/package.json, then `make acp-lock`,
+# then rebuild.
+ENV DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+COPY deploy/acp/package.json deploy/acp/package-lock.json /opt/acp/
+RUN cd /opt/acp \
+ && npm ci --ignore-scripts --omit=dev --no-audit --no-fund \
+ && npm cache clean --force \
+ && ln -s /opt/acp/node_modules/.bin/claude-agent-acp /usr/local/bin/claude-agent-acp
 
 # Match the host user so bind-mounted conf/ and agents/ writes stay owned by
 # the operator (rootful docker; rootless podman adds userns keep-id on top).

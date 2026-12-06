@@ -17,6 +17,11 @@ Turning this axis on gives each agent a container of its own. The engine stops
 forking runtimes and starts asking, over a private network, for one to be
 started over there.
 
+It is pi's for now: an agent on the other runtime (`runtime.kind: claude`,
+[creating-agents.md](creating-agents.md#which-runtime)) stays in the engine's
+process — `impi agent sync` leaves it there and says so, and a `claude` profile
+asking for a container of its own is refused at start.
+
 It is off by default and independent of every other axis — the chat platform,
 the secret store, the browser. A deployment that never turns it on behaves
 exactly as it always did.

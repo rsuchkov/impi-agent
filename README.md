@@ -57,10 +57,13 @@ conversations between people and agents — and between agents.
 ## How it works
 
 The engine does **not** call an LLM directly. Every agent turn is delegated to
-the external [`pi`](https://github.com/earendil-works/pi) coding agent, driven
-over line-delimited JSON. `pi` owns the model connection, the built-in tools and
-the agent's on-disk memory; the engine owns identity, routing, persistence,
-interactivity, and the domain tools.
+a runtime the agent's profile names: the external
+[`pi`](https://github.com/earendil-works/pi) coding agent, driven over
+line-delimited JSON, or Claude Code through its
+[ACP](https://agentclientprotocol.com) adapter. The runtime owns the model
+connection, the built-in tools and the agent's on-disk memory; the engine owns
+identity, routing, persistence, interactivity, and the domain tools — and runs
+agents of both kinds side by side.
 
 ```mermaid
 flowchart TB
@@ -110,7 +113,8 @@ a checkout.
 This is a [uv](https://docs.astral.sh/uv/) workspace of six packages:
 
 - **`packages/crucible`** — a reusable agent-runtime library: platform gateways,
-  the `pi` runtime driver, typed tools, interactivity, session storage, and the
+  the runtime drivers (`pi`, and Claude Code over ACP), typed tools,
+  interactivity, session storage, and the
   neutral ports everything is built against. Knows nothing about any specific
   application. See [`packages/crucible/README.md`](packages/crucible/README.md).
 - **`packages/impi`** — the application: multi-agent wiring, the Mattermost/Slack
@@ -135,6 +139,10 @@ This is a [uv](https://docs.astral.sh/uv/) workspace of six packages:
 - **The `pi` CLI on `PATH`** — `npm i -g @earendil-works/pi-coding-agent`
   (requires Node.js). Authenticate it once (`pi` supports a subscription login or
   an OpenAI-compatible endpoint — see [docs/runtime-notes.md](docs/runtime-notes.md)).
+- **Optional: the Claude Code ACP adapter on `PATH`** — `npm i -g
+  @agentclientprotocol/claude-agent-acp`, for an agent with `runtime.kind:
+  claude`; each such agent signs in on its own (`impi runtime login <agent>`)
+  or runs on `LLM_API_KEY`. The engine image ships it.
 - **`rg` and `fd` 10 or later on `PATH`** — `pi`'s `grep` and `find` tools use
   them and, offline, will not download them (Debian bookworm's `fd` 8.6 is too
   old). The images ship both.
@@ -207,7 +215,7 @@ To add your own agent (its profile, tools, and personality), see
 - [docs/http-gateway.md](docs/http-gateway.md) — the request/turn HTTP API for programs that cannot hold a socket.
 - [docs/storage.md](docs/storage.md) — where the engine's state lives, and what a backend does not move.
 - [docs/configuration.md](docs/configuration.md) — every `.env` / config knob.
-- [docs/runtime-notes.md](docs/runtime-notes.md) — the `pi` flags and facts the engine relies on.
+- [docs/runtime-notes.md](docs/runtime-notes.md) — what the engine passes to each runtime (`pi`, Claude Code) and the facts it relies on.
 - [docs/troubleshooting.md](docs/troubleshooting.md) — common issues and how to diagnose them.
 
 The `docs/` tree is deliberately also a runtime knowledge base: the bundled

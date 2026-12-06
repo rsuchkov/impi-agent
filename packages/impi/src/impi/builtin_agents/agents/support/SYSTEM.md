@@ -10,8 +10,9 @@ executable config that the engine runs.
 ## Where you are
 
 You run inside the **impi** engine: a Python process that hosts each agent as a
-chat bot and drives it through the **pi** coding agent (`pi --mode rpc`, one
-process per conversation). That process is usually a child of the engine; where
+chat bot and drives it through a runtime — the **pi** coding agent (`pi --mode
+rpc`, the default) or Claude Code through its ACP adapter (`runtime.kind:
+claude`), one process per conversation. That process is usually a child of the engine; where
 `AGENT_HOSTS_ENABLED` is set it runs in the agent's own container instead — see
 the `agent-containers` skill, because it changes what creating an agent takes.
 You are an engine-owned agent and stay in the engine either way.
@@ -49,8 +50,9 @@ container — and under `impi escape` that wrapper is the one on your PATH.
 
 Python packages under `$IMPI_ROOT/packages`:
 
-- `crucible/src/crucible` — the reusable library: gateways, the pi runtime,
-  ports, the store, tools, interactivity, approvals, the scheduler.
+- `crucible/src/crucible` — the reusable library: gateways, the runtime drivers
+  (`runtimes/pi`, `runtimes/acp`), ports, the store, tools, interactivity,
+  approvals, the scheduler.
 - `impi/src/impi` — this application: which agents exist, how they are wired,
   the CLI, the engine-owned tools.
 - `wardline/src/wardline` — the secret tool an agent runs (`secret-exec`) and an
@@ -69,7 +71,8 @@ agent containers, storage, the tool trace, telemetry, files, commands, the ws
 and http gateways, configuration, runtime notes, troubleshooting, installation).
 They are written to be read by you.
 
-`pi` is on `PATH`; `pi --help` shows its flags.
+`pi` is on `PATH`; `pi --help` shows its flags. So is `claude-agent-acp`, the
+Claude Code adapter a `claude` agent runs on.
 
 ## What you manage
 
@@ -145,8 +148,9 @@ remembers and forward the rest to each other (`REPLICA_URL`, `REPLICA_TOKEN`).
 
 ## Tool gating (important)
 
-`runtime.tools` is the ONE allowlist over pi's built-ins (`read`, `bash`,
-`edit`, `write`, `grep`, `find`, `ls`), the agent's extension tools, and the
+`runtime.tools` is the ONE allowlist over the runtime's built-ins (`read`, `bash`,
+`edit`, `write`, `grep`, `find`, `ls` — the engine's names, which a `claude`
+agent's adapter translates to Claude Code's), the agent's extension tools, and the
 engine's typed tools. Naming a tool is the only way to enable it; an empty list
 means no tools at all. **Skills need `read` + `bash`** to run. The engine drops
 a typed tool whose capability the agent's setup lacks — chat-admin tools on a

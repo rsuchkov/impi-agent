@@ -158,9 +158,25 @@ async def test_the_deployments_default_runtime_is_every_unnamed_agents(tmp_path:
         _close(app)
 
 
-async def test_a_deployments_provider_for_another_runtime_refuses_the_agent_with_the_fix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+async def test_the_deployments_default_provider_and_model_are_its_default_runtimes_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """DEFAULT_PROVIDER/DEFAULT_MODEL describe the default runtime's backend: a
+    pi deployment on openai does not hand its provider to a claude agent, which
+    runs on its runtime's own default instead of being refused for a provider
+    it never asked for. A provider the profile itself names is still checked."""
     monkeypatch.setenv("AGENTS_MM_TOKEN__CODER", "coder-token")
-    app = build_app(_settings(tmp_path, default_provider="openai-codex", default_model="gpt-5.5"))
+    agents = {"assistant": ASSISTANT_YAML.replace("  provider: openai-codex\n  model: gpt-5.5\n", ""),
+              "coder": CODER_YAML.replace("  model: sonnet\n", "")}
+    app = build_app(_settings(tmp_path, agents, default_provider="openai-codex", default_model="gpt-5.5"))
+    try:
+        units = {unit.spec.name: unit for unit in app.units}
+        assert set(units) == {"assistant", "coder"}
+        assistant, coder = units["assistant"].flow.profile, units["coder"].flow.profile
+        assert isinstance(assistant, PiProfile) and (assistant.provider, assistant.model) == ("openai-codex", "gpt-5.5")
+        assert isinstance(coder, AcpProfile) and coder.model is None
+    finally:
+        _close(app)
+    named = {"assistant": ASSISTANT_YAML, "coder": CODER_YAML + "  provider: openai-codex\n"}
+    app = build_app(_settings(tmp_path / "named", named))
     try:
         assert [unit.spec.name for unit in app.units] == ["assistant"]
         assert "runtime.provider 'openai-codex': this runtime calls anthropic alone (leave it out, or name it)" in caplog.text
@@ -208,3 +224,65 @@ def _blank_spec():
     from crucible.ports.agent import AgentSpec
 
     return AgentSpec(name="a", display_name="A", role="r", description="", profile_dir=Path("agents/a"))
+
+
+# --- the startup report on claude agents, and signing one in -------------------------
+
+
+def _staged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from tests.test_acp_driver import FAKE_CLI, _staged_adapter
+
+    root = _staged_adapter(tmp_path / "stage", monkeypatch, cli=FAKE_CLI)
+    return root / ".bin" / "claude-agent-acp"
+
+
+def test_the_report_says_how_each_claude_agent_gets_in_and_warns_about_the_rest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from impi.runtimes import claude_report
+
+    adapter = _staged(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGENTS_LLM_API_KEY__SCRIBE", "sk-scribe")
+    agents = {"assistant": ASSISTANT_YAML, "coder": CODER_YAML, "scribe": CODER_YAML.replace("coder", "scribe")}
+    settings = _settings(tmp_path, agents, claude_acp_bin=str(adapter))
+    specs = {spec.name: spec for spec in _specs(settings)}
+    # Nobody signed in, one key: the key is said, the other agent is warned about with the fix.
+    lines, warnings = claude_report(settings, list(specs.values()), join_running_turns=False)
+    assert lines == [f"runtime claude: {adapter} 0.115.0; scribe: an API key"]
+    assert warnings == [
+        "coder is not signed in — run: impi runtime login coder (or hand it a key: LLM_API_KEY, or AGENTS_LLM_API_KEY__CODER)",
+    ]
+    # A subscription login in the agent's home: said with its tier, and warned about once for what it means.
+    home = settings.resolved_homes_dir / "coder" / "claude"
+    (home / ".credentials.json").write_text("{}")
+    lines, warnings = claude_report(settings, list(specs.values()), join_running_turns=True)
+    assert lines[0] == f"runtime claude: {adapter} 0.115.0; coder: a Claude subscription (max); scribe: an API key"
+    assert lines[1].startswith("JOIN_RUNNING_TURNS: a message during a claude agent's turn joins it only where")
+    assert len(warnings) == 1 and warnings[0].endswith("rather than an API agreement: coder")
+    assert "nobody@example.invalid" not in " ".join(lines + warnings)  # whose account it is stays in the home
+    # No claude agents: nothing said. No adapter: one warning naming the setting.
+    assert claude_report(settings, [specs["assistant"]], join_running_turns=True) == ([], [])
+    gone = settings.model_copy(update={"claude_acp_bin": "no-such-adapter"})
+    assert claude_report(gone, list(specs.values()), join_running_turns=False) == (
+        [], ["runtime claude: no-such-adapter is not installed, or not on PATH (CLAUDE_ACP_BIN) — coder, scribe will not answer"],
+    )
+
+
+def _specs(settings: Settings):
+    from crucible.skills import SkillLibrary
+    from impi.profiles import open_profile_stores
+
+    user_store, engine_store = open_profile_stores(settings, SkillLibrary(settings.resolved_skills_path))
+    return user_store.list()
+
+
+def test_signing_in_runs_the_clis_login_in_the_agents_home_and_nowhere_else(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from impi.runtimes import login_command
+
+    adapter = _staged(tmp_path, monkeypatch)
+    monkeypatch.setenv("LLM_API_KEY", "sk-deployment")
+    settings = _settings(tmp_path, claude_acp_bin=str(adapter))
+    argv, env, home = login_command(settings, "coder")
+    assert argv == [str(adapter.parent.parent / "@anthropic-ai" / "claude-agent-sdk-linux-x64" / "claude"), "auth", "login"]
+    assert home == settings.resolved_homes_dir / "coder" / "claude" and home.is_dir() and (home.stat().st_mode & 0o777) == 0o700
+    assert env["CLAUDE_CONFIG_DIR"] == str(home) and env["DISABLE_TELEMETRY"] == "1"
+    # The deployment's key is not what a sign-in is for: the login is the person's own.
+    assert "ANTHROPIC_API_KEY" not in env and env["PATH"]

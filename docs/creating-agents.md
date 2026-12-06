@@ -28,6 +28,10 @@ display_name: <Display Name>
 role: <short-role>
 description: <one line>
 runtime:
+  kind: pi                # OPTIONAL — the runtime the agent runs on: pi (the default, DEFAULT_RUNTIME)
+                          # or claude (Claude Code through its ACP adapter); see "Which runtime"
+  system_prompt: override # OPTIONAL — SYSTEM.md in place of the runtime's own system prompt (the
+                          # default), or `append`: after it (see "Which runtime")
   provider: openai-codex  # OPTIONAL — omit to inherit the engine default (DEFAULT_PROVIDER)
   model: gpt-6.1-sol      # OPTIONAL — omit for the default; agents may run different models.
                           # A provider needs a model, here or in DEFAULT_MODEL
@@ -85,6 +89,77 @@ Only `name` and `role` are required. Leave `provider`/`model` out unless the age
 needs a different backend or model than the engine default — different agents can
 run different models. See [runtime-notes.md](runtime-notes.md) for how
 provider/model are resolved.
+
+### Which runtime
+
+`runtime.kind` names the program the agent runs on. Two are here: **`pi`**,
+the default (`DEFAULT_RUNTIME` names another), and **`claude`** — Claude Code,
+through its ACP adapter (`claude-agent-acp`, which the engine image ships;
+[runtime-notes.md](runtime-notes.md#claude-code-acp)). The profile is the same
+either way — `SYSTEM.md`, `skills/`, the one `tools` allowlist, the engine's
+tools, the limits — and the engine runs agents of both kinds side by side, in
+one process. What differs:
+
+- **The model.** A `claude` agent calls Anthropic alone: `runtime.model` is one
+  of Claude's names (`claude-opus-4-5`, …; omit it for the adapter's default),
+  `runtime.provider` is left out or says `anthropic`. The deployment's
+  `DEFAULT_PROVIDER`/`DEFAULT_MODEL` describe its default runtime and are not
+  applied to an agent on another one — a `claude` agent in a pi deployment runs
+  on its own default, not on `openai-codex/...`.
+- **How it gets in.** pi signs in once for the deployment (`impi login`). A
+  `claude` agent signs in on its own, in its own home: `impi runtime login
+  <agent>` (a Claude subscription, or a Console account) — or runs on the
+  deployment's key (`LLM_API_KEY`, or `AGENTS_LLM_API_KEY__<AGENT>` for that
+  one), which the adapter reads as `ANTHROPIC_API_KEY`. The engine's start-up
+  report and `impi health` say which of the two each `claude` agent has, and
+  name the command when it has neither.
+- **What it has not.** A `claude` profile asking for what this runtime cannot
+  do is refused at start, the reason in the log, rather than run without:
+  `provider` other than `anthropic`, `loop_guard`, `fallback_models`, `models`,
+  `budget.tokens_per_turn`, `thinking: off` or `minimal` (its effort starts at
+  `low`). The daily budgets, `idle_timeout`, `wrap_up_after`, `tools_by_*`,
+  skills, confinement and everything the engine does around a turn apply as
+  on pi.
+- **Where its files are.** Beside the conversation memory the engine keeps,
+  the adapter has a home of its own, `{DATA_DIR}/homes/<agent>/claude/`
+  (its `CLAUDE_CONFIG_DIR`): the login, its settings, its transcripts
+  ([storage.md](storage.md)). A `CLAUDE.md` or a `.claude/` in the profile
+  directory is read by Claude Code as its own, beside `SYSTEM.md` — the engine
+  warns about the first at start; keep a profile to what the engine reads
+  unless you mean it.
+- **No container, no terminal.** A `claude` agent runs in the engine's process:
+  one with a container of its own ([agent-containers.md](agent-containers.md))
+  or asked for with `impi escape` is refused, and `impi agent sync` leaves it
+  where it is and says so.
+
+**Built-in tools.** `runtime.tools` names the built-ins in the engine's words;
+each runtime has its own names for them, and the adapter translates:
+
+| in `tools` | pi | Claude Code |
+|---|---|---|
+| `read` | `read` | `Read` |
+| `write` | `write` | `Write` |
+| `edit` | `edit` | `Edit` |
+| `bash` | `bash` | `Bash` |
+| `grep` | `grep` | `Grep` |
+| `find`, `ls` | `find`, `ls` | `Glob` (the one tool lists and finds) |
+| `web_search`, `web_fetch` | — (a browser is a skill, [browsing](skills.md)) | `WebSearch`, `WebFetch` |
+
+A skill needs `read` and `bash` on both; on `claude` the adapter adds its
+`Skill` tool when the agent has any, and the agent's `skills/` are linked
+into its home where Claude Code looks for them.
+
+**`runtime.system_prompt`** says how `SYSTEM.md` reaches the runtime:
+`override` (the default, on both runtimes) hands it as the *whole* system
+prompt — what v0.62.0 did, byte for byte — and `append` hands it *after* the
+runtime's own: pi's or Claude Code's built-in prompt first, the personality
+after. `append` buys the runtime's own conventions (how it uses its tools,
+its way of working in a directory) at a price the profile's author carries:
+that prompt changes with the runtime's version, so an agent whose behaviour
+you measure — an evaluation suite, a regression you compare release to
+release — drifts with every bump of pi or of the adapter, through no change
+of yours. Stay with `override` for an agent you measure; choose `append` for
+one you want to behave like the runtime does out of the box.
 
 `fallback_models` lists models, as `provider/model`, that a turn moves on to
 when the agent's own model fails the way a service fails: overloaded,
@@ -727,9 +802,11 @@ deterministically, handle it beside the agent instead.) Full guide:
 **Shortcut:** `impi agent add` (the CLI; in a deployment: the `impi agent add`
 wrapper command) does all of the below in one go — with a Mattermost
 system-admin token (`TOOL_CREATE_AGENT_ADMIN_TOKEN`) it creates the bot account
-itself; without one it asks for a manually created bot token. In chat, the
-bundled `support` agent can do the same via its `create_agent` tool. The manual
-steps:
+itself; without one it asks for a manually created bot token. `--runtime
+claude` writes a profile for the other runtime (`runtime.kind`), which then
+needs a sign-in of its own, `impi runtime login <agent>`, or a key. In chat,
+the bundled `support` agent can do the same via its `create_agent` tool
+(`runtime` is a parameter of it). The manual steps:
 
 1. **Create the bot account** on the platform and copy its token:
    - Mattermost: System Console → Integrations → Bot Accounts.
@@ -763,7 +840,9 @@ steps:
      and `AGENTS_GATEWAY__<NAME>=slack`.
 3. **Apply:**
    - A **new** agent appears only after an engine **restart** (agents are
-     enumerated at startup).
+     enumerated at startup). A `claude` agent answers once it is signed in
+     (`impi runtime login <agent>`) or given a key; until then it is up, and
+     the start-up report and `impi health` say what is missing.
    - **Editing** an existing agent (`agent.yaml`, `SYSTEM.md`, skills) applies with
      a **reload** — `make reload` (re-reads profiles, drops idle sessions;
      conversation memory survives).

@@ -44,6 +44,32 @@ applies until the line in `.env` is renamed. `impi health` says the same.
 point `PI_BIN` at it. Verify with `pi --help`. If turns start but the model errors,
 it's usually authentication — see below.
 
+## A `claude` agent does not start, is not signed in, or fails every turn
+
+An agent with `runtime.kind: claude` runs on Claude Code through its ACP adapter
+([runtime-notes.md](runtime-notes.md#claude-code-acp)). In order of appearance:
+
+- `runtime claude: claude-agent-acp is not installed, or not on PATH
+  (CLAUDE_ACP_BIN) — <agents> will not answer` — the engine image ships the
+  adapter; a source checkout needs it (`npm i -g
+  @agentclientprotocol/claude-agent-acp`), or `CLAUDE_ACP_BIN` pointed at it.
+- `agent <name>: runtime.loop_guard is not available on this runtime` (or
+  `fallback_models`, `models`, `budget.tokens_per_turn`, `thinking 'off'`,
+  `runtime.provider 'openai-codex': this runtime calls anthropic alone`) at
+  start — the profile asks for what this runtime has not; the agent is not
+  started, the others are. Take the setting out (a reload keeps the running
+  config, a restart picks the agent up).
+- `<name> is not signed in — run: impi runtime login <name>` in the start-up
+  report and `impi health` — the agent is up and every turn fails with the
+  adapter's `Authentication required`. Sign it in ([runtime-notes.md](runtime-notes.md#signing-in)),
+  or give it a key (`LLM_API_KEY`, or `AGENTS_LLM_API_KEY__<NAME>`); the
+  report then says `<name>: a Claude subscription (<plan>)` or `<name>: an API
+  key`.
+- `<name> runs on pi; pi signs in once for every agent` from `impi runtime
+  login` — the command is for `claude` agents; pi's login is `impi login`.
+- `a claude agent has no container of its own yet` / `impi escape` refused —
+  both are pi's for now; the agent runs in the engine's process.
+
 ## Model / provider errors
 
 `pi` owns the model connection. Either:
@@ -416,9 +442,11 @@ sweeps any orphaned `pi` processes left by a previous hard kill.
 
 ## Inspecting or clearing session state
 
-The inventory maps conversations to `pi` session ids (it is inventory, not the
-source of truth — `pi`'s on-disk memory is, under `{DATA_DIR}/sessions/<agent>/`;
-a deployment from before v0.62.0 finds its `pi-sessions/` moved there at the
+The inventory maps conversations to runtime session ids (it is inventory, not
+the source of truth — the runtime's own memory is: `pi`'s files under
+`{DATA_DIR}/sessions/<agent>/`, a `claude` agent's session in the adapter's
+home with the engine's note of it under the same `sessions/` path; a
+deployment from before v0.62.0 finds its `pi-sessions/` moved there at the
 first start). The commands below read whichever
 backend the deployment configured, so they answer the same either way; see
 [storage.md](storage.md). To list or clean up sessions:

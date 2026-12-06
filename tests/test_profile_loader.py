@@ -686,3 +686,24 @@ def test_a_system_prompt_mode_that_is_not_one_is_refused(tmp_path: Path) -> None
     _write_agent(tmp_path, "assistant", GOOD_YAML + "  system_prompt: replace\n")
     with pytest.raises(ProfileError, match="runtime.system_prompt: system prompt mode 'replace' is not one of override, append"):
         FsProfileStore(tmp_path, library=None)
+
+
+def test_the_deployments_default_provider_and_model_are_the_default_runtimes(tmp_path: Path) -> None:
+    """DEFAULT_PROVIDER/DEFAULT_MODEL describe the default runtime's backend. An
+    agent on another runtime is left to that runtime's own default rather than
+    handed a provider it cannot call; one on the default runtime, or on none
+    named, gets them as before."""
+    _write_agent(tmp_path, "assistant", "name: assistant\nrole: r\n")
+    _write_agent(tmp_path, "coder", "name: coder\nrole: r\nruntime:\n  kind: other\n")
+    _write_agent(tmp_path, "scribe", "name: scribe\nrole: r\nruntime:\n  kind: one\n")
+    store = FsProfileStore(
+        tmp_path, library=None, runtimes=("one", "other"), default_runtime="one",
+        default_provider="openai-codex", default_model="gpt-5.5",
+    )
+    assert (store.get("assistant").provider, store.get("assistant").model) == ("openai-codex", "gpt-5.5")
+    assert (store.get("scribe").provider, store.get("scribe").model) == ("openai-codex", "gpt-5.5")
+    assert (store.get("coder").provider, store.get("coder").model) == (None, None)
+    # Its own words are its own, wherever it runs.
+    _write_agent(tmp_path, "poet", "name: poet\nrole: r\nruntime:\n  kind: other\n  provider: anthropic\n  model: opus\n")
+    store.reload()
+    assert (store.get("poet").provider, store.get("poet").model) == ("anthropic", "opus")

@@ -15,9 +15,9 @@ login it can use as it is.
 import asyncio
 import json
 import logging
-import shutil
 from pathlib import Path
 
+from crucible.runtimes.common.packages import installed_package_dir
 from crucible.runtimes.pi.auth_file import auth_file_path, executable_entries
 
 logger = logging.getLogger(__name__)
@@ -28,15 +28,6 @@ REFRESH_SCRIPT = Path(__file__).with_name("refresh_auth.mjs")
 DEFAULT_INTERVAL_S = 900.0
 DEFAULT_MARGIN_S = 3600.0
 _SCRIPT_TIMEOUT_S = 60.0
-
-
-def runtime_package_dir(program: str) -> Path | None:
-    """The installed runtime package the ``program`` on PATH runs: the first
-    directory above its real entry point that holds a ``package.json``."""
-    found = shutil.which(program)
-    if not found:
-        return None
-    return next((p for p in Path(found).resolve().parents if (p / "package.json").is_file()), None)
 
 
 def oauth_providers(path: Path) -> list[str]:
@@ -83,7 +74,7 @@ class AuthRefresher:
             logger.error("not refreshing the runtime's login: %s holds a command value (%s)",
                          path, ", ".join(planted))
             return False
-        package = runtime_package_dir(self._program)
+        package = installed_package_dir(self._program)
         if package is None:
             logger.warning("not refreshing the runtime's login: %s is not installed where it can be found",
                            self._program)

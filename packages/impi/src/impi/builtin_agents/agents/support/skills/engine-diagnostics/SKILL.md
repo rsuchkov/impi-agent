@@ -106,6 +106,20 @@ After that same update a `ws` agent **starts every conversation afresh once**:
 its session keys changed shape. That is expected, not a lost volume — the
 agent-containers skill's "forgot everything" diagnosis does not apply.
 
+**An agent on the other runtime** (`runtime.kind: claude` — Claude Code through
+its ACP adapter; the default runtime is pi, or what `DEFAULT_RUNTIME` says) is
+not started, the others are, when its profile asks for what that runtime has
+not — the log names it: `agent <name>: runtime.loop_guard is not available on
+this runtime`, the same for `fallback_models`, `models`,
+`budget.tokens_per_turn`, `thinking 'off'`/`'minimal'`, and `runtime.provider
+'…': this runtime calls anthropic alone`. Take the setting out; a restart picks
+the agent up (a reload keeps the running config). `runtime claude:
+claude-agent-acp is not installed, or not on PATH (CLAUDE_ACP_BIN)` means the
+adapter is missing — the engine image ships it, a checkout installs it. A
+`claude` agent cannot have a container of its own or an `impi escape` session
+yet; both refuse and say so, and `impi agent sync` leaves it in the engine's
+process with a note.
+
 ## 2. Turns fail
 
 - "refusing to start the runtime: … holds a value it would run as a command"
@@ -118,6 +132,16 @@ agent-containers skill's "forgot everything" diagnosis does not apply.
   "OAuth refresh failed") — the engine refreshes the shared login (log:
   `refreshing the runtime's login failed: …`); a confined process cannot. A
   fresh `impi login` fixes it.
+- A `claude` agent fails every turn with "Authentication required" — it has
+  neither a sign-in nor a key. pi's login is the deployment's; a `claude`
+  agent signs in on its own, in its own home: the operator runs `impi runtime
+  login <agent>` (a Claude subscription or a Console account; the login lands
+  in `{DATA_DIR}/homes/<agent>/claude/` and reaches no other agent), or sets
+  `LLM_API_KEY` / `AGENTS_LLM_API_KEY__<AGENT>`, which the adapter reads as
+  `ANTHROPIC_API_KEY`. The start-up report and `impi health` say which it has:
+  `<agent>: a Claude subscription (<plan>)`, `<agent>: an API key`, or
+  `<agent> is not signed in — run: impi runtime login <agent>`. `impi runtime
+  login` on a pi agent answers `runs on pi; pi signs in once for every agent`.
 - "The model's service is not answering right now" — the provider (or the
   gateway in front of it) answered with a 5xx or could not be reached. Not the
   agent, not the request: the engine log's `pi LLM error:` line names it.

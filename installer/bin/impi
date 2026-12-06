@@ -2,7 +2,7 @@
 # impi — host wrapper around the compose deployment ( ~/.local/bin/impi ).
 # The engine and the in-container `impi` CLI live in the container; this
 # wrapper finds the installation, assembles the compose invocation, and adds
-# the lifecycle verbs: status/logs/start/stop/restart/agent/login/update/
+# the lifecycle verbs: status/logs/start/stop/restart/agent/login/runtime/update/
 # doctor/uninstall/version. bash 3.2 compatible.
 
 set -euo pipefail
@@ -157,6 +157,7 @@ impi — manage your impi deployment
   impi escape AGENT [-- "prompt"]   that agent's pi on this host, your hands on the keys
   impi login               interactive pi model login inside the container
   impi login --copy-auth [FILE]   import pi credentials (default ~/.pi/agent/auth.json)
+  impi runtime login AGENT sign a claude agent in (Claude subscription or Console), inside the container
   impi update [--yes]      update to the newest release tag and rebuild
   impi doctor              basic health checks (and your compose overlays)
   impi uninstall           stop and remove containers (keeps your data)
@@ -409,6 +410,15 @@ cmd_login() {
     else
         bad "still no credentials — try again or use: impi login --copy-auth"
     fi
+}
+
+# `impi runtime login AGENT`: the agent's runtime signs in by itself — Claude
+# Code's own login flow, in the agent's home on the data volume. It prints a
+# URL for a browser on this host and waits for the code, so it needs the
+# terminal and nothing of the network.
+cmd_runtime() {
+    [ $# -ge 1 ] || die "usage: impi runtime login AGENT"
+    compose run --rm impi impi runtime "$@"
 }
 
 cmd_update() {
@@ -676,6 +686,7 @@ case "${1:-}" in
     agent)     shift; cmd_agent "$@" ;;
     escape)    shift; cmd_escape "$@" ;;
     login)     shift; cmd_login "$@" ;;
+    runtime)   shift; cmd_runtime "$@" ;;
     update)    shift; cmd_update "$@" ;;
     doctor)    shift; cmd_doctor ;;
     uninstall) shift; cmd_uninstall ;;

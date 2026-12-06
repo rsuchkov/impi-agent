@@ -1,0 +1,8 @@
+{
+  "name": "impi-runtime-acp",
+  "private": true,
+  "description": "The Claude Code ACP adapter, pinned. The engine image installs from this manifest and its lockfile (npm ci --ignore-scripts); bump the version here, then `make acp-lock`.",
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.115.0"
+  }
+}

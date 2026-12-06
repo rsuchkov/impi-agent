@@ -71,6 +71,21 @@ shell run as the same user in the same container reads every neighbour's
 `/proc/<pid>/environ` — unless the kernel refuses it, which is what
 confinement is for. That is the next boundary.
 
+An agent on `claude` crosses this boundary differently: the engine's tools
+reach its model as an MCP server on the process's own stdio connection, so
+there is no HTTP door, no token and no proof in its environment — the
+connection is the proof, and a neighbour that reads its environment finds
+nothing to call the tool server with. What the process does hold is its way
+to the model: the sign-in in its home (`{DATA_DIR}/homes/<agent>/claude/`,
+0700, the operator's `impi runtime login`) or the key the engine hands it
+(`LLM_API_KEY` as `ANTHROPIC_API_KEY`), readable by an unconfined neighbour
+of the same user like any file or environment of its — the same standing as
+pi's `auth.json`. Two more things such a process reads are the operator's,
+not the engine's: a `CLAUDE.md` and a `.claude/settings.json` in the profile
+directory are read by Claude Code as its own (the engine warns about the
+first at startup); a profile directory is written by whoever writes agents,
+and what it says, the agent is told.
+
 ### What an agent's process can see of the tool server
 
 The tool server knows a caller by two secrets in the runtime process's
@@ -428,7 +443,8 @@ engine use it at every start.
 | the chat platform tokens, one per agent | `conf/.env` on the host, bind-mounted into the engine, mode 600 | the engine; an unconfined agent with `read` |
 | the gateway tokens for your programs (`WS_SERVICE_TOKEN__*`, `HTTP_CALLER_TOKEN__*`) | `conf/.env`, in the clear | as above |
 | the model provider's login | `~/.impi/pi/agent/auth.json` on the host (mode 600, directory 700), mounted into the engine as pi's home and into each agent container as that one file, read-only | read: every runtime process; written: the engine (which refreshes the login) and unconfined processes |
-| a custom endpoint's key (`LLM_API_KEY`) | `conf/.env`; passed to each runtime in its environment | every agent's runtime — or, as `AGENTS_LLM_API_KEY__<AGENT>`, that agent's alone |
+| a custom endpoint's key (`LLM_API_KEY`) | `conf/.env`; passed to each runtime in its environment (a `claude` agent reads it as `ANTHROPIC_API_KEY`) | every agent's runtime — or, as `AGENTS_LLM_API_KEY__<AGENT>`, that agent's alone |
+| a `claude` agent's sign-in (a Claude subscription or Console account) | `{DATA_DIR}/homes/<agent>/claude/` on the data volume, directory 700, written by `impi runtime login <agent>`; nothing of the engine's reads it | that agent's processes; an unconfined neighbour with a shell |
 | the agents' broker certificates | `~/.impi/certs`, mounted into the engine (or one each into its container) | see [secrets.md](secrets.md) |
 | the operator's broker certificate | `~/.impi/operator`, mounted into nothing an agent runs in | the operator |
 | the store's unseal key and the broker's credential | `~/.impi/ward-recovery.txt` on the host, mode 600, mounted into nothing | the operator |

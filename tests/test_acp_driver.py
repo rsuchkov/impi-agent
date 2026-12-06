@@ -226,3 +226,84 @@ async def test_the_server_refuses_another_revision_a_nameless_call_and_an_unknow
 def test_a_profile_is_a_plain_record(tmp_path: Path) -> None:
     profile = AcpProfile(name="a", config_dir=tmp_path, adapter="claude", timeout=1.0)
     assert profile.tools == () and profile.model is None and profile.idle_timeout == 120.0
+
+
+# --- the CLI beside the adapter, and whether the agent is signed in ----------------
+
+
+def _staged_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, cli: str = "") -> Path:
+    """A node_modules the way npm lays the adapter out: the adapter package with
+    its bin, and the SDK's platform package with the ``claude`` binary."""
+    import json
+    import os
+
+    root = tmp_path / "node_modules"
+    adapter = root / "@agentclientprotocol" / "claude-agent-acp"
+    (adapter / "dist").mkdir(parents=True)
+    (adapter / "package.json").write_text(json.dumps({"name": "@agentclientprotocol/claude-agent-acp", "version": "0.115.0"}))
+    (adapter / "dist" / "index.js").write_text("#!/usr/bin/env node\n")
+    (root / ".bin").mkdir()
+    (root / ".bin" / "claude-agent-acp").symlink_to(adapter / "dist" / "index.js")
+    (adapter / "dist" / "index.js").chmod(0o755)
+    if cli:
+        platform = root / "@anthropic-ai" / "claude-agent-sdk-linux-x64"
+        platform.mkdir(parents=True)
+        (platform / "claude").write_text(cli)
+        (platform / "claude").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{root / '.bin'}{os.pathsep}{os.environ['PATH']}")
+    return root
+
+
+FAKE_CLI = """#!/bin/sh
+# claude auth status --json, as the real one answers: a key in the environment
+# is a way in, a credentials file in the home is a subscription, else nothing
+# (and exit 1, as the real one does when nobody is signed in).
+[ "$1 $2 $3" = "auth status --json" ] || { echo "unexpected: $*" >&2; exit 2; }
+if [ -n "$ANTHROPIC_API_KEY" ]; then echo '{"loggedIn": true, "authMethod": "api_key", "apiProvider": "firstParty"}'; exit 0; fi
+if [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ]; then
+  echo '{"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max", "email": "nobody@example.invalid"}'; exit 0
+fi
+echo '{"loggedIn": false, "authMethod": "none"}'; exit 1
+"""
+
+
+def test_the_cli_is_found_beside_the_adapter_or_assumed_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from crucible.runtimes.acp.adapters.claude import cli_path
+    from crucible.runtimes.common.packages import installed_package_version
+
+    root = _staged_adapter(tmp_path, monkeypatch, cli=FAKE_CLI)
+    assert cli_path("claude-agent-acp") == str(root / "@anthropic-ai" / "claude-agent-sdk-linux-x64" / "claude")
+    assert installed_package_version("claude-agent-acp") == "0.115.0"
+    # An adapter without its platform package, or none installed: the CLI on PATH, by name.
+    bare = _staged_adapter(tmp_path / "bare", monkeypatch)
+    assert bare.is_dir() and cli_path("claude-agent-acp") == "claude"
+    assert cli_path("no-such-adapter") == "claude" and installed_package_version("no-such-adapter") == ""
+
+
+def test_auth_status_reads_the_clis_answer_and_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from crucible.runtimes.acp.adapters.claude import (
+        AUTH_API_KEY,
+        AUTH_NONE,
+        AUTH_SUBSCRIPTION,
+        auth_status,
+        cli_path,
+    )
+
+    _staged_adapter(tmp_path, monkeypatch, cli=FAKE_CLI)
+    cli = cli_path("claude-agent-acp")
+    home = tmp_path / "home"
+    home.mkdir()
+    base = {"PATH": "/usr/bin:/bin", "CLAUDE_CONFIG_DIR": str(home)}
+    nobody = auth_status(cli, base)
+    assert (nobody.logged_in, nobody.method, nobody.tier, nobody.error) == (False, AUTH_NONE, "", "")
+    (home / ".credentials.json").write_text("{}")
+    signed = auth_status(cli, base)
+    assert (signed.logged_in, signed.method, signed.tier) == (True, AUTH_SUBSCRIPTION, "max")
+    keyed = auth_status(cli, {**base, "ANTHROPIC_API_KEY": "k"})
+    assert (keyed.logged_in, keyed.method, keyed.tier) == (True, AUTH_API_KEY, "")
+    missing = auth_status(str(tmp_path / "nowhere"), base)
+    assert not missing.logged_in and "is not installed" in missing.error
+    (home / "noisy").write_text("#!/bin/sh\necho not json; exit 3\n")
+    (home / "noisy").chmod(0o755)
+    noisy = auth_status(str(home / "noisy"), base)
+    assert not noisy.logged_in and noisy.error.endswith("auth status said: not json")

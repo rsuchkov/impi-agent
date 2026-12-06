@@ -1,15 +1,36 @@
-"""The runtime tools come from a lockfile, with scripts ignored, in both images."""
+"""The runtimes come from lockfiles, with scripts ignored: pi and the browser tool in
+both images, the Claude Code ACP adapter in the engine's."""
 
 from pathlib import Path
 
-from scripts.check_pi_lock import lock_violations
+from scripts.check_runtime_locks import MANIFESTS, lock_violations, main, manifest_dir
 
 ROOT = Path(__file__).resolve().parent.parent
 IMAGES = (ROOT / "deploy" / "Dockerfile", ROOT / "deploy" / "Dockerfile.agent")
 
 
-def test_the_lock_resolves_the_manifests_pins_with_a_hash_for_everything() -> None:
-    assert lock_violations() == []
+def test_each_lock_resolves_its_manifests_pins_with_a_hash_for_everything() -> None:
+    assert MANIFESTS == ("pi", "acp")
+    for name in MANIFESTS:
+        assert lock_violations(manifest_dir(name)) == [], name
+    assert main([]) == 0 and main(["acp"]) == 0 and main(["codex"]) == 2
+
+
+def test_the_engine_image_installs_the_adapter_from_its_lock_with_the_optional_binary() -> None:
+    text = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY deploy/acp/package.json deploy/acp/package-lock.json /opt/acp/" in text
+    acp = text.split("/opt/acp/", 1)[1]
+    assert "npm ci --ignore-scripts" in acp and "--omit=optional" not in acp  # the native CLI is an optional dependency
+    assert "ln -s /opt/acp/node_modules/.bin/claude-agent-acp /usr/local/bin/claude-agent-acp" in text
+    assert "ENV DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1" in text
+    # The adapter's lock carries the platform binary for the image's platform.
+    import json
+
+    lock = json.loads((ROOT / "deploy" / "acp" / "package-lock.json").read_text(encoding="utf-8"))
+    binary = lock["packages"]["node_modules/@anthropic-ai/claude-agent-sdk-linux-x64"]
+    assert binary["optional"] is True and binary["os"] == ["linux"] and binary["cpu"] == ["x64"]
+    # The agents' image does not carry it: a claude agent has no container of its own yet.
+    assert "deploy/acp" not in (ROOT / "deploy" / "Dockerfile.agent").read_text(encoding="utf-8")
 
 
 def test_both_images_install_from_the_lock_with_scripts_ignored() -> None:
@@ -42,7 +63,7 @@ def test_the_checker_names_a_lock_that_lags_the_manifest_and_a_hashless_entry(
 ) -> None:
     import json
 
-    from scripts import check_pi_lock
+    from scripts import check_runtime_locks
 
     (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"a": "2.0.0", "b": "1.0.0"}}))
     (tmp_path / "package-lock.json").write_text(json.dumps({"packages": {
@@ -50,9 +71,8 @@ def test_the_checker_names_a_lock_that_lags_the_manifest_and_a_hashless_entry(
         "node_modules/a": {"version": "1.0.0", "integrity": "sha512-x"},
         "node_modules/b": {"version": "1.0.0"},
     }}))
-    monkeypatch.setattr(check_pi_lock, "PI_DIR", tmp_path)
-    found = check_pi_lock.lock_violations()
-    assert any("a: package.json pins 2.0.0, the lock has 1.0.0" in line for line in found)
+    found = check_runtime_locks.lock_violations(tmp_path)
+    assert any(f"{tmp_path.name}: a: package.json pins 2.0.0, the lock has 1.0.0 — run `make {tmp_path.name}-lock`" in line for line in found)
     assert any("node_modules/b has no integrity hash" in line for line in found)
     assert len(found) == 2
 
@@ -62,7 +82,7 @@ def test_filling_takes_the_missing_hashes_from_the_registry_and_nothing_else(
 ) -> None:
     import json
 
-    from scripts import check_pi_lock
+    from scripts import check_runtime_locks
 
     (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"a": "1.0.0"}}))
     (tmp_path / "package-lock.json").write_text(json.dumps({"packages": {
@@ -70,19 +90,18 @@ def test_filling_takes_the_missing_hashes_from_the_registry_and_nothing_else(
         "node_modules/a": {"version": "1.0.0", "integrity": "sha512-kept"},
         "node_modules/a/node_modules/b": {"version": "2.0.0"},
     }}))
-    monkeypatch.setattr(check_pi_lock, "PI_DIR", tmp_path)
     asked: list[str] = []
 
     def fetch(spec: str) -> str:
         asked.append(spec)
         return "sha512-fromregistry"
 
-    assert check_pi_lock.fill_integrity(fetch) == ["b@2.0.0"]
+    assert check_runtime_locks.fill_integrity(tmp_path, fetch) == ["b@2.0.0"]
     assert asked == ["b@2.0.0"]
     lock = json.loads((tmp_path / "package-lock.json").read_text())
     assert lock["packages"]["node_modules/a/node_modules/b"]["integrity"] == "sha512-fromregistry"
     assert lock["packages"]["node_modules/a"]["integrity"] == "sha512-kept"
-    assert check_pi_lock.lock_violations() == []
+    assert check_runtime_locks.lock_violations(tmp_path) == []
 
 
 def test_the_registry_lookup_needs_no_npm(monkeypatch) -> None:
@@ -91,7 +110,7 @@ def test_the_registry_lookup_needs_no_npm(monkeypatch) -> None:
     import io
     import json
 
-    from scripts import check_pi_lock
+    from scripts import check_runtime_locks
 
     asked: list[str] = []
 
@@ -99,8 +118,8 @@ def test_the_registry_lookup_needs_no_npm(monkeypatch) -> None:
         asked.append(url)
         return io.BytesIO(json.dumps({"dist": {"integrity": "sha512-x"}}).encode())
 
-    monkeypatch.setattr(check_pi_lock.urllib.request, "urlopen", urlopen)
-    assert check_pi_lock._registry_integrity("@earendil-works/pi-ai@0.85.1") == "sha512-x"
+    monkeypatch.setattr(check_runtime_locks.urllib.request, "urlopen", urlopen)
+    assert check_runtime_locks._registry_integrity("@earendil-works/pi-ai@0.85.1") == "sha512-x"
     assert asked == ["https://registry.npmjs.org/@earendil-works/pi-ai/0.85.1"]
 
 

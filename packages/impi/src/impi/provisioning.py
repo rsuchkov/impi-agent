@@ -198,12 +198,21 @@ display_name: {display_name}
 role: {role}
 description: {description}
 runtime:
-  # provider/model omitted -> DEFAULT_PROVIDER/DEFAULT_MODEL, then the runtime default.
-  tools:
+{runtime_lines}  tools:
     - read
     - write
     - bash
 """
+# The runtime block's first lines: on the deployment's default runtime, a word
+# on where the model comes from; on a named one, the name and the same word.
+_RUNTIME_DEFAULT_LINES = (
+    "  # provider/model omitted -> DEFAULT_PROVIDER/DEFAULT_MODEL, then the runtime default.\n"
+)
+_RUNTIME_KIND_LINES = (
+    "  kind: {kind}\n"
+    "  # model omitted -> this runtime's own default (the deployment's DEFAULT_PROVIDER/\n"
+    "  # DEFAULT_MODEL describe its default runtime and are not applied here).\n"
+)
 
 _SYSTEM_MD_TMPL = """\
 # {plain_display_name}
@@ -224,9 +233,12 @@ def write_agent_profile(
     display_name: str = "",
     description: str = "",
     system_prompt: str = "",
+    runtime: str = "",
 ) -> Path:
     """Scaffold agents/<name>/ (agent.yaml + SYSTEM.md) under the agents
-    directory. Refuses to overwrite an existing profile."""
+    directory. ``runtime`` names the runtime the agent runs on (``runtime.kind``);
+    empty leaves it to the deployment's default. Refuses to overwrite an
+    existing profile."""
     if not AGENT_NAME_RE.match(name):
         raise ProvisioningError(
             f"invalid agent name {name!r}: use lowercase letters, digits and "
@@ -245,6 +257,7 @@ def write_agent_profile(
             display_name=json.dumps(shown_name),
             role=json.dumps(role),
             description=json.dumps(description),
+            runtime_lines=_RUNTIME_KIND_LINES.format(kind=json.dumps(runtime)) if runtime else _RUNTIME_DEFAULT_LINES,
         ),
         encoding="utf-8",
     )

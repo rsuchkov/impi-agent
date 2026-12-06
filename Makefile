@@ -1,4 +1,4 @@
-.PHONY: install test test-mongo run run-bg stop reload lint relay-lint relay-test installer-lint installer-test e2e-install pi-lock
+.PHONY: install test test-mongo run run-bg stop reload lint relay-lint relay-test installer-lint installer-test e2e-install pi-lock acp-lock
 
 install:
 	uv sync
@@ -101,17 +101,20 @@ installer-lint:
 	@for f in $(INSTALLER_SH); do bash -n $$f || exit 1; done
 	@echo "installer-lint OK"
 
-# Refresh deploy/pi/package-lock.json after a version bump in deploy/pi/package.json.
-# The lock is what both images install from (npm ci --ignore-scripts); npm
-# locally if present, else the same Node image the Dockerfiles build on.
-pi-lock:
-	@if command -v npm >/dev/null 2>&1; then \
-		cd deploy/pi && npm install --package-lock-only --ignore-scripts --no-audit --no-fund; \
+# Refresh deploy/<runtime>/package-lock.json after a version bump in its
+# package.json: `make pi-lock` for pi and the browser tool (both images install
+# from it), `make acp-lock` for the Claude Code ACP adapter (the engine image).
+# npm locally if present, else the same Node image the Dockerfiles build on; the
+# lock is what the images install from (npm ci --ignore-scripts).
+RUNTIME_LOCKS = pi acp
+$(RUNTIME_LOCKS:%=%-lock):
+	@dir=deploy/$(@:-lock=); if command -v npm >/dev/null 2>&1; then \
+		cd $$dir && npm install --package-lock-only --ignore-scripts --no-audit --no-fund; \
 	else \
-		podman run --rm -v "$$PWD/deploy/pi:/w:z" -w /w docker.io/library/node:22-bookworm-slim \
+		podman run --rm -v "$$PWD/$$dir:/w:z" -w /w docker.io/library/node:22-bookworm-slim \
 			npm install --package-lock-only --ignore-scripts --no-audit --no-fund; \
 	fi
-	@uv run python scripts/check_pi_lock.py --fill
+	@uv run python scripts/check_runtime_locks.py --fill $(@:-lock=)
 
 # bats unit tests for the installer libraries.
 installer-test:

@@ -2067,3 +2067,23 @@ async def test_a_confirmed_tool_is_refused_at_the_door_of_a_conversation_whose_g
         assert gate.asked == 0
     finally:
         await server.stop()
+
+
+async def test_create_agent_names_the_runtime_in_the_profile_and_refuses_an_unknown_one(tmp_path, monkeypatch) -> None:
+    import yaml
+
+    import impi.agent_tools as agent_tools
+
+    async def fake_provision(url, admin_token, *, username, **kwargs):
+        return BotCredentials(user_id="uid", username=username, token="minted")
+
+    monkeypatch.setattr(agent_tools, "provision_mm_bot", fake_provision)
+    ctx = _support_ctx(_create_agent_settings(tmp_path))
+    preview = await CreateAgent().describe(ctx, {"name": "coder", "role": "r", "runtime": "claude"})
+    assert preview is not None and ("Runtime", "claude") in [(row.label, row.value) for row in preview.rows]
+    await CreateAgent().execute(ctx, {"name": "coder", "role": "r", "runtime": "claude"})
+    data = yaml.safe_load((tmp_path / "profiles" / "agents" / "coder" / "agent.yaml").read_text())
+    assert data["runtime"]["kind"] == "claude"
+    with pytest.raises(ToolError, match="runtime 'codex' is not one of pi, claude"):
+        await CreateAgent().execute(ctx, {"name": "other", "role": "r", "runtime": "codex"})
+    assert not (tmp_path / "profiles" / "agents" / "other").exists()

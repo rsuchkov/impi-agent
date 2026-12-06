@@ -592,3 +592,18 @@ def test_an_agent_on_another_runtime_cannot_have_a_container_yet(tmp_path: Path)
         read_build(spec)
     # A spec that names no runtime is the deployment's default, which is pi's.
     assert read_build(dataclasses.replace(spec, runtime="")).name == "coder"
+
+
+def test_sync_leaves_an_agent_on_another_runtime_in_the_engine_and_says_so(tmp_path: Path) -> None:
+    import dataclasses
+
+    agents_root = tmp_path / "profiles"
+    specs = [_spec(agents_root, "assistant"), dataclasses.replace(_spec(agents_root, "coder"), runtime="claude")]
+    conf = tmp_path / "conf"
+    notes = sync(specs, dotenv_path=tmp_path / ".env", conf_dir=conf, agents_path=agents_root)
+    assert (conf / "agents" / "assistant" / "Dockerfile").is_file()
+    assert not (conf / "agents" / "coder").exists()
+    env = (tmp_path / ".env").read_text()
+    assert "AGENTS_HOST_TOKEN__ASSISTANT=" in env and "AGENTS_HOST_TOKEN__CODER" not in env
+    assert "coder" not in (conf / "agents.compose.yaml").read_text()
+    assert "coder: runs on claude, in the engine's process — no container of its own yet" in notes

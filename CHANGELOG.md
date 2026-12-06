@@ -64,6 +64,39 @@ when a release is cut, and `impi update` shows the target version's section.
   `AcpRuntime(pool=, profile_of=)` and `AcpRuntime.serve(tools)` for tools
   built after the driver; `purge_idle`, `cmd_delete`, `cmd_purge_idle` and
   `prepare_runtime_storage` take `forget=`; `ToolWiring.without_door`.
+- **The operator's side of a second runtime.** The engine image ships the
+  Claude Code ACP adapter (`@agentclientprotocol/claude-agent-acp` 0.115.0,
+  under `/opt/acp` from `deploy/acp/package-lock.json`, Claude Code itself the
+  native binary the adapter's SDK carries; `make acp-lock` refreshes the lock,
+  `scripts/check_runtime_locks.py` keeps both runtimes' locks in step),
+  `DEFAULT_RUNTIME` names the runtime an agent gets when its profile names
+  none and `CLAUDE_ACP_BIN` the adapter. A `claude` agent signs in on its own:
+  `impi runtime login <agent>` (the CLI and the wrapper) runs Claude Code's
+  login with `CLAUDE_CONFIG_DIR` at that agent's home, so a subscription or a
+  Console account reaches no other agent — or it runs on `LLM_API_KEY`
+  (`AGENTS_LLM_API_KEY__<AGENT>`), handed to the adapter as
+  `ANTHROPIC_API_KEY`. The start-up report and `impi health` say, per `claude`
+  agent, which of the two it has — `<agent>: a Claude subscription (<plan>)`,
+  `<agent>: an API key`, or `<agent> is not signed in — run: impi runtime login
+  <agent>` — name the adapter and its version, warn once that an agent on a
+  subscription runs on a consumer agreement rather than an API one, and, under
+  `JOIN_RUNNING_TURNS`, that a message during a `claude` agent's turn joins it
+  only where the adapter takes steering. `impi agent add --runtime claude` and
+  `create_agent(runtime=)` write the profile; `impi agent sync` leaves a
+  `claude` agent in the engine's process and says so. The docs say what the
+  second runtime has and has not, how the built-ins are named on each, where
+  a `claude` agent's files are, and when `runtime.system_prompt: append`
+  drifts (`creating-agents.md`, `runtime-notes.md`, `storage.md`,
+  `security.md`, `troubleshooting.md`); the `support` agent's diagnostics and
+  agent-builder skills know both. **Breaks:** `DEFAULT_PROVIDER` and
+  `DEFAULT_MODEL` describe the deployment's default runtime and are no longer
+  applied to an agent on another one — a `claude` agent in a pi deployment
+  runs on the adapter's default model, where before this release there was no
+  such agent to apply them to; `scripts/check_pi_lock.py` is
+  `scripts/check_runtime_locks.py` and `make pi-lock` has `make acp-lock`
+  beside it; for an application built on crucible, `runtime_package_dir`
+  (`runtimes/pi/auth_refresh`) is `installed_package_dir` in
+  `runtimes/common/packages`.
 
 ## v0.62.0 — 2026-12-06
 

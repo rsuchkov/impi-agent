@@ -16,6 +16,7 @@
 #   E2E_MODEL=name      the model the live legs run on (default gpt-6-luna on
 #                       openai-codex: a ChatGPT account does not get gpt-5.5)
 #   E2E_LLM=1           ask the agent things and wait for it to answer
+#   E2E_ANTHROPIC_API_KEY=key   with E2E_LLM=1: a claude agent answers on this key too
 #
 # Installs the CURRENT WORKING TREE (not a git clone, so uncommitted installer
 # changes are covered — except with UPDATE_FROM, which needs a clone with its
@@ -303,6 +304,34 @@ if [ "$AGENTS" = 1 ]; then
     tester_has_no_container() { ! compose ps 2>/dev/null | grep -c "agent-tester" >/dev/null; }
     check "a newly added agent has no container until sync" tester_has_no_container
 fi
+
+# 4c. An agent on another runtime: claude, through its ACP adapter, which the
+#     engine image ships. What an unattended run can prove is the plumbing —
+#     the profile names the runtime, the engine starts the agent beside the pi
+#     ones and says, at startup and in `impi health`, that nobody has signed it
+#     in yet and how to — and, given a key (E2E_ANTHROPIC_API_KEY, leg 6e),
+#     that it answers.
+check "impi agent add claudio --runtime claude" \
+    compose run --rm -T impi impi agent add --name claudio --role "claude probe" --runtime claude --yes
+check "the profile names its runtime" grep -q '^  kind: "claude"$' "$E2E_HOME/agents/agents/claudio/agent.yaml"
+built_before=$(engine_log_count "app built:")
+compose restart impi >/dev/null 2>&1
+claudio_up() {
+    for _ in $(seq 1 30); do
+        if [ "$(engine_log_count 'app built:')" -gt "$built_before" ] \
+            && compose logs impi 2>/dev/null | grep "app built:" | tail -n 1 | grep -c claudio >/dev/null; then
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+check "engine picked up 'claudio' beside the pi agents" claudio_up
+check "the startup report names the adapter and its version" engine_logged "runtime claude: claude-agent-acp 0."
+check "and says the agent is not signed in, with the command to run" \
+    engine_logged "claudio is not signed in — run: impi runtime login claudio"
+health_says_not_signed_in() { compose run --rm -T impi impi health 2>&1 | grep -q "claudio is not signed in"; }
+check "impi health says so too" health_says_not_signed_in
 
 # 4c. The inventory axis, when it was installed (STORE=mongo).
 #
@@ -771,6 +800,39 @@ sys.stderr.write("no card appeared" + chr(10)); sys.exit(1)
         # afterwards checks the relay saw a client too.
         browsed() { waits_for "example domain" 90; }
         check "the agent browsed a page when asked" browsed
+    fi
+
+    # 6e. The claude agent answers, given a key: the deployment's key for this
+    #     one agent (AGENTS_LLM_API_KEY__CLAUDIO), which the adapter is handed
+    #     under its own name. A subscription login is interactive and so out of
+    #     an unattended run's reach, like pi's.
+    if [ -n "${E2E_ANTHROPIC_API_KEY:-}" ]; then
+        printf 'AGENTS_LLM_API_KEY__CLAUDIO=%s\n' "$E2E_ANTHROPIC_API_KEY" >>"$E2E_HOME/conf/.env"
+        built_before=$(engine_log_count "app built:")
+        ws_before=$(engine_log_count "Websocket authentication OK")
+        compose restart impi >/dev/null 2>&1
+        # Four bots (assistant, support, tester, claudio) each authenticate a
+        # websocket after readiness; a question asked before claudio's is up is
+        # never seen.
+        for _ in $(seq 1 45); do
+            if [ "$(engine_log_count 'app built:')" -gt "$built_before" ] \
+                && [ "$(engine_log_count 'Websocket authentication OK')" -ge $((ws_before + 4)) ]; then break; fi
+            sleep 2
+        done
+        check "the report says claudio runs on an API key" engine_logged "claudio: an API key"
+        CLAUDIO_ID=$(auth_get /users/username/claudio | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+        CLAUDIO_CHAN=$(curl -sf -H "Authorization: Bearer $ADMIN_PAT" -X POST "$BASE/channels/direct" \
+            -d "[\"$ME_ID\",\"$CLAUDIO_ID\"]" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+        # ask/said read the channel and the bot from the environment: point them
+        # at claudio for this leg, and back afterwards.
+        KEPT_CHAN=$CHAN; KEPT_ID=$ASSISTANT_ID
+        CHAN=$CLAUDIO_CHAN; ASSISTANT_ID=$CLAUDIO_ID; export CHAN ASSISTANT_ID
+        ask "Reply with exactly one word: albatross."
+        claudio_answered() { EXACT=1 waits_for "albatross" 120; }
+        check "the claude agent ANSWERED a DM through its adapter" claudio_answered
+        claudio_told() { engine_logged '"event": "turn_ended", "agent": "claudio"'; }
+        check "its turn was told as telemetry" claudio_told
+        CHAN=$KEPT_CHAN; ASSISTANT_ID=$KEPT_ID; export CHAN ASSISTANT_ID
     fi
 fi
 

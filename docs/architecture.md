@@ -198,6 +198,35 @@ layered: `protocol` (pure JSON encode/decode) → `transport` (subprocess bytes)
 `runtime` (what a `pi` process is started with and what `pi` keeps on disk,
 over the shared pool).
 
+`crucible.runtimes.acp` is the second driver: an agent on any program that
+speaks the Agent Client Protocol over its stdio — Claude Code through
+`claude-agent-acp` today (`adapters/claude`), with `adapters/base` saying what
+one program needs that the protocol does not (its command, its environment,
+its names for the port's built-in tools, its session options). `session` is one
+conversation's ACP session — the handshake, the system prompt (the profile's
+`SYSTEM.md`, in place of the program's own or after it), a prompt and its
+updates read into the port's turn events (`events`), the program's permission
+questions answered from the engine's allowlist once either way (`permissions`),
+a session resumed by the id the engine keeps beside the conversation's memory;
+`engine_server` serves the engine's tools to the model as an MCP server on the
+connection itself, through the neutral `ToolService` port
+(`crucible.ports.tool_service`: `declared`, `call`, `ToolAnswer`, the closed
+`OUTCOME_*` words), so a tool call takes the same path as one through the HTTP
+tool server — `ToolRunner` (`crucible.tools.runner`) is that path, and
+`ToolServer` only the HTTP door over it. `runtime` is the port over the shared
+pool, and `profiles` says what of a neutral `AgentSpec` this runtime cannot
+honour (a profile asking for it is refused at build, not quietly run without).
+A runtime's own files — its sign-in, its transcripts — live in a per-agent
+home (`runtimes/common/homes`), apart from the conversation memory the engine
+keeps; the child process with its stderr is `runtimes/common/process`.
+
+Which driver runs an agent is the application's to say: `runtime.kind` in the
+profile reaches `AgentSpec.runtime`, and the composition root routes by it —
+turns by the profile's type, memory questions by the agent — over one session
+pool, so the deployment's bounds on live sessions are the machine's, not each
+runtime's. The library knows the words only at its settings boundary
+(`config.py`); nothing else of it names a runtime.
+
 - A conversation maps to a **session id** `"<agent>--<conversation_id>"` (chosen
   by the session store). `PiRuntime.run_stateful` has the pool take or create
   the per-conversation `PiRpcSession` under a per-session lock; concurrency is
@@ -533,7 +562,7 @@ it, nobody is offered it by name. See [tool-trace.md](tool-trace.md).
 `impi/app.py` is the one place concrete adapters meet. `build_app(settings)`
 assembles everything from an `ImpiSettings`: it loads agent profiles (user agents +
 the bundled engine agents, merged), builds the session store, the interaction
-plumbing, the `PiRuntime`, the registry, the tool wiring, and the gateway factory;
+plumbing, the runtime (a router over the drivers, one per `runtime.kind`), the registry, the tool wiring, and the gateway factory;
 then it builds one `AgentUnit` per agent (one `GatewayHandle` per gateway → one `AgentFlow` →
 `MessageCoalescer`), the tool-server, and the reloader. `run(settings)` starts the
 tool-server, then the interactions receiver, then N supervised gateway loops
@@ -648,8 +677,9 @@ back the same way.
   above are enforced by import-linter. One feature = one module.
 - **Runtime-neutral core.** The neutral layers (`agent`/`chat` ports, `flows`,
   `tools`, `interactions`, `store`, `profiles`) name no concrete runtime — not in
-  imports and not in prose. `pi` specifics live only in `runtimes/pi/` and the
-  composition root.
+  imports and not in prose. `pi` specifics live only in `runtimes/pi/`, ACP's
+  and Claude Code's only in `runtimes/acp/`, and the words for both in the
+  settings boundary and the composition root.
 - **English only** in code — strings, logs, comments, docstrings. (An agent's own
   personality in `SYSTEM.md` may be any language.)
 - **Skills are a library; assignments are profiles.** `crucible.skills` is a
