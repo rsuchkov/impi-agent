@@ -667,6 +667,7 @@ def test_a_profile_may_not_name_them_either(tmp_path: Path) -> None:
     agent = tmp_path / "profiles" / "agents" / "assistant"
     agent.mkdir(parents=True)
     (agent / "agent.yaml").write_text("name: assistant\nruntime:\n  tools: [read]\n  env: [CONNECTION*]\n")
+    (agent / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     with pytest.raises(ProfileError, match="never by a pattern"):
         user_store, _ = open_profile_stores(
             _settings(tmp_path, agents_path=str(tmp_path / "profiles")), SkillLibrary(tmp_path / "skills"),

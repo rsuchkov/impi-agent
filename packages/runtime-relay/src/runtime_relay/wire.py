@@ -21,7 +21,7 @@ duplication cannot drift silently.
 This module is constants only. That is what makes that test possible.
 """
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 
 # Endpoints.
 SESSION_PATH = "/session"

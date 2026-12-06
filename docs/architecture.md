@@ -212,6 +212,8 @@ over the shared pool).
      --session-id <agent>--<conversation>      # or --no-session for a stateless run
      --session-dir <data>/sessions/<agent>/<session-id>   # absent for a stateless run
      -e <engine tool-bridge> [-e <extension> ...]
+     --system-prompt <profile>/SYSTEM.md        # the personality, in place of pi's own prompt
+     --no-context-files                         # no AGENTS.md/CLAUDE.md read from the cwd or above
      --tools read,bash,...                      # the ONE allowlist (may be empty)
      --no-mcp                                   # no MCP server joins in through the runtime (the engine is the client: docs/mcp.md)
      --no-skills [--skill <path> ...]           # only the agent's declared skills
@@ -229,7 +231,7 @@ conversation memory is preserved. A conversation whose process was busy during
 the reload gets the new profile on its next turn: the runtime restarts a
 process whose profile is not the one it was started with
 (`spawn_fingerprint`) and resumes the memory. Dropping the idle sessions is
-still needed for what the profile does not carry — `.pi/SYSTEM.md`, the
+still needed for what the profile does not carry — `SYSTEM.md`, the
 settings, a skill's contents — which `pi` reads only when it starts. A *new* agent needs a restart (agents are
 enumerated at startup); an *edited* agent needs a reload.
 
@@ -649,7 +651,7 @@ back the same way.
   imports and not in prose. `pi` specifics live only in `runtimes/pi/` and the
   composition root.
 - **English only** in code — strings, logs, comments, docstrings. (An agent's own
-  personality in `.pi/SYSTEM.md` may be any language.)
+  personality in `SYSTEM.md` may be any language.)
 - **Skills are a library; assignments are profiles.** `crucible.skills` is a
   plain file store over `SKILLS_PATH` — scan, install from a directory or a
   pinned git commit, remove. Which agent gets which skill lives in that agent's

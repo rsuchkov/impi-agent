@@ -48,7 +48,7 @@ runtime:
     - list_tasks
     - cancel_task
     - pause_task
-  # Bundled skills, referenced by name (resolved to .pi/skills/<name>). Toggle per
+  # Bundled skills, referenced by name (resolved to skills/<name>). Toggle per
   # deployment with AGENTS_SKILLS__SUPPORT (CSV); unset = these defaults.
   skills:
     - agent-builder

@@ -161,6 +161,7 @@ def _agents_dir(tmp_path: Path, *names: str) -> Path:
         manifest = tmp_path / "agents" / name / "agent.yaml"
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(AGENT_YAML.replace("greek-teacher", name), encoding="utf-8")
+        (manifest.parent / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     return tmp_path
 
 
@@ -215,6 +216,7 @@ async def test_skills_screen_warns_when_the_agent_lacks_the_tools(tmp_path: Path
     agents = _agents_dir(tmp_path, "tutor")
     manifest = agents / "agents" / "tutor" / "agent.yaml"
     manifest.write_text(manifest.read_text().replace("    - bash\n", ""), encoding="utf-8")
+    (manifest.parent / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     screen = SkillScreen(library, agents)
 
     view = await screen.render(

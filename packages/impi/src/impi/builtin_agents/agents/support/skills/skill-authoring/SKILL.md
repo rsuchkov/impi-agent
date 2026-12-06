@@ -50,7 +50,7 @@ cleanly and quietly doing nothing.
 
 Two homes, and the choice is about reuse, not about content:
 
-- **Private to one agent** — `$AGENTS_PATH/agents/<agent>/.pi/skills/<skill>/`,
+- **Private to one agent** — `$AGENTS_PATH/agents/<agent>/skills/<skill>/`,
   referenced by its bare name. Right for anything specific to that agent.
 - **The shared library** — `$SKILLS_PATH/<skill>/`, referenced as
   `registry:<skill>` by any number of agents. Right for something reusable; use
@@ -69,7 +69,7 @@ it is still not the place: the next `impi update` replaces it.
 runtime:
   tools: [read, bash, ...]        # read + bash are required for skills to run
   skills:
-    - <skill>                     # private: .pi/skills/<skill>
+    - <skill>                     # private: skills/<skill>
     - registry:<skill>            # from the shared library
 ```
 

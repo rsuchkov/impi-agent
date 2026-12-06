@@ -1,8 +1,9 @@
 """`impi escape`: an agent's own pi on the operator's host, for a person.
 
 The engine never writes a configuration for an agent — it builds a command
-line and an environment at spawn time, and the runtime reads the rest
-(`.pi/SYSTEM.md`, skills, permissions) from the profile directory itself. So
+line and an environment at spawn time (the personality and the skills by
+path), and the runtime reads the rest (its `.pi/` settings and permissions)
+from the profile directory itself. So
 "start this agent's pi by hand" is that same command line, built by the same
 code, minus the engine: no RPC mode, no tool bridge, no per-turn session.
 

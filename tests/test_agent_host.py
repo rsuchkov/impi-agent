@@ -54,7 +54,7 @@ def test_the_two_wire_declarations_agree() -> None:
 
 def _dirs(tmp_path: Path) -> tuple[Path, Path]:
     profile = tmp_path / "agents" / "assistant"
-    (profile / ".pi" / "skills" / "own").mkdir(parents=True, exist_ok=True)
+    (profile / "skills" / "own").mkdir(parents=True, exist_ok=True)
     library = tmp_path / "skills"
     (library / "web-browsing").mkdir(parents=True, exist_ok=True)
     return profile, library
@@ -67,7 +67,7 @@ def _request(profile: Path, library: Path, **overrides: object) -> SpawnRequest:
         "session_id": safe_session_id("assistant--chan/1"),
         "tools": ("read", "bash", "send_file"),
         "skills": (
-            str(profile / ".pi" / "skills" / "own"),
+            str(profile / "skills" / "own"),
             str(library / "web-browsing"),
         ),
         "provider": "openai-codex",

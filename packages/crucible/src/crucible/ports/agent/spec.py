@@ -1,10 +1,10 @@
 """AgentSpec: one agent's neutral, runtime-agnostic configuration.
 
-The machine half of the hybrid profile (``agent.yaml``). The personality half (a
-system prompt + settings the runtime loads natively from ``profile_dir``) is
-never read by the engine. A concrete runtime maps this spec onto its own profile;
-this type names no runtime, so profile loading and the registry stay independent
-of any backend.
+The machine half of the profile (``agent.yaml``). The personality half is the
+``SYSTEM.md`` beside it, which the engine never reads: its driver hands the
+file to the runtime as the system prompt. A concrete runtime maps this spec
+onto its own profile; this type names no runtime, so profile loading and the
+registry stay independent of any backend.
 """
 
 from collections.abc import Mapping
@@ -16,6 +16,10 @@ from crucible.ports.turn import (
     CREDENTIAL_PLATFORM,
     credential_kind,
 )
+
+# The personality beside agent.yaml: the one file a runtime is handed as its
+# system prompt, whichever runtime it is.
+SYSTEM_PROMPT_FILE = "SYSTEM.md"
 
 DEFAULT_IDLE_TIMEOUT_S = 120.0
 # The failure texts a turn moves on to a fallback model for, beside what the
@@ -131,14 +135,15 @@ class AgentSpec:
     # a conversation on a person's own account may be kept from the tools
     # that act for the deployment. Empty: every credential gets every tool.
     tools_by_credential: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    # Skill references this agent gets: absolute paths (resolved by the store) or
-    # bare names the runtime resolves to its own skill layout. No ambient
-    # discovery — an agent gets exactly these.
+    # The skills this agent gets, as absolute paths — the store resolves a bare
+    # name to the profile's own ``skills/<name>``. No ambient discovery: an agent
+    # gets exactly these.
     skills: tuple[str, ...] = ()
     # Names of variables in the ENGINE's environment that this agent's runtime
     # process may inherit, beside the base set every process gets (PATH, HOME,
-    # the user, locale, proxies, certificates, PI_*). A runtime process is handed what the
-    # engine grants it, never everything the engine happens to hold: the
+    # the user, locale, proxies, certificates, and the runtime's own). A runtime
+    # process is handed what the engine grants it, never everything the engine
+    # happens to hold: the
     # difference is the engine's entire secret set. Globs are allowed
     # (``MYSERVICE_*``), checked by ``inherited_env.check_inherited_env``.
     inherit: tuple[str, ...] = ()

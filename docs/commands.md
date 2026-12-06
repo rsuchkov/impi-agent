@@ -24,7 +24,7 @@ from the payload**, not from where a message was typed — a command invoked in 
 thread runs in that thread's session.
 
 **What the command means is up to the agent**, not the engine: the text
-(`/summarize the last hour`) arrives as the message, and the agent's `.pi/SYSTEM.md`
+(`/summarize the last hour`) arrives as the message, and the agent's `SYSTEM.md`
 says what to do with it. One mechanism, any number of commands.
 
 ## Panels, and asking for one in plain language
@@ -154,7 +154,7 @@ maps emoji names to command words, and a person putting that emoji on a
 message runs the command **in that message's conversation** — the thread it is
 in; a thread started under it when it is a top-level channel message; the
 direct message itself when it is one. The agent is taught the word once, in
-`.pi/SYSTEM.md`, and it arrives the same whether typed, picked or reacted.
+`SYSTEM.md`, and it arrives the same whether typed, picked or reacted.
 
 The map is **per agent**, on purpose: a mention names one bot and a shortcut
 belongs to one app, but every agent in a channel sees every reaction there, so
@@ -231,7 +231,7 @@ a word nobody signs (a service's `cancel`, the engine's own) still ends it.
 ## Teaching the agent the command
 
 Nothing to enable in `agent.yaml` — a command arrives as a message. Just say
-what it means in `.pi/SYSTEM.md`:
+what it means in `SYSTEM.md`:
 
 ```markdown
 ## Commands

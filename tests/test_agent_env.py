@@ -26,6 +26,7 @@ def _settings(tmp_path: Path, **over) -> Settings:
     agent_dir = tmp_path / "agents-dir" / "agents" / "assistant"
     agent_dir.mkdir(parents=True)
     (agent_dir / "agent.yaml").write_text(AGENT_YAML, encoding="utf-8")
+    (agent_dir / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     return Settings(
         _env_file=None,  # pyright: ignore[reportCallIssue]
         dotenv_path=str(tmp_path / "no-such.env"),

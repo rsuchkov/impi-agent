@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from crucible.confinement import ProcessScope, confined_command, landlock_abi
+from crucible.ports.agent.spec import SYSTEM_PROMPT_FILE
 from crucible.private_files import private_dir
 from crucible.runtimes.common.environment import process_environment
 from crucible.runtimes.common.memory import conversation_memory_dir
@@ -114,7 +115,8 @@ def interactive_args(request: SpawnRequest, *, session_dir: Path | None) -> list
     """The same agent on a terminal, for a person: the profile's flags without
     the engine's. No RPC mode, no tool-bridge extension (there is no engine to
     bridge to), and no session id — the runtime keeps and continues its own
-    sessions under ``session_dir``. --approve stays: the profile is the
+    sessions under ``session_dir``. --approve stays (it is what lets pi read
+    the profile's ``.pi/`` settings and permission policy): the profile is the
     operator's own, and a trust prompt on every start would only teach them to
     answer yes."""
     args = ["--approve"]
@@ -129,7 +131,13 @@ def _profile_args(request: SpawnRequest) -> list[str]:
     # Single capability gate: --tools is the allowlist over built-in, extension
     # and typed tools alike. An empty list yields no tools at all; a built-in an
     # agent wants (e.g. read/bash for skills) is just named in its profile.
-    args = ["--tools", ",".join(request.tools)]
+    # The personality, in place of pi's own prompt — the file beside agent.yaml,
+    # by path (the text would swell every spawn and every wire frame). And no
+    # AGENTS.md or CLAUDE.md read from the working directory or above it: what
+    # the agent is told is the profile's, not whatever file the agents
+    # directory happens to hold.
+    args = ["--system-prompt", str(request.profile_dir / SYSTEM_PROMPT_FILE), "--no-context-files"]
+    args += ["--tools", ",".join(request.tools)]
     # The runtime connects MCP servers on its own (its global mcp.json, and the
     # trusted profile's .pi/mcp.json), and --tools does not remove their tools:
     # without this the allowlist would stop being the only gate.

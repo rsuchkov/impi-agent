@@ -337,7 +337,7 @@ def test_skill_install_bundled_refuses_a_name_that_is_a_path(capsys, tmp_path, _
     turned away by the existence test alone and prove nothing."""
     rc = cli.main([
         "skill", "install", "--bundled",
-        "../builtin_agents/agents/support/.pi/skills/ward",
+        "../builtin_agents/agents/support/skills/ward",
         "--skills-dir", str(tmp_path / "skills"), "--yes",
     ])
     assert rc == 2
@@ -364,6 +364,7 @@ def _agent_with_library_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         "name: assistant\nrole: probe\nruntime:\n  tools: [read]\n"
         "  skills:\n    - registry:web-browsing\n"
     )
+    (profiles / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     library = tmp_path / "skills"
     (library / "web-browsing").mkdir(parents=True)
     (library / "web-browsing" / "SKILL.md").write_text("---\nname: web-browsing\n---\n")
@@ -402,6 +403,7 @@ def test_a_missing_library_skill_still_says_so(tmp_path, monkeypatch, _isolated_
     (profiles / "agent.yaml").write_text(
         "name: assistant\nrole: probe\nruntime:\n  skills:\n    - registry:absent\n"
     )
+    (profiles / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     monkeypatch.setenv("SKILLS_PATH", str(tmp_path / "skills"))
 
     assert cli.main(["agent", "list"]) == 2
@@ -433,6 +435,7 @@ def test_health_reports_the_receiver_secret(
     root = Path(_isolated_env).parent / "profiles" / "agents" / "alpha"
     root.mkdir(parents=True)
     (root / "agent.yaml").write_text("name: alpha\nrole: helper\n", encoding="utf-8")
+    (root / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     # No agent runs (no token): no receiver is built, and no secret is owed —
     # what the engine itself decides, however GATEWAY reads.
     _isolated_env.write_text("GATEWAY=mattermost\n")
@@ -462,6 +465,7 @@ def test_health_warns_about_agents_sharing_the_engines_process(
         (root / name / "agent.yaml").write_text(
             f"name: {name}\nrole: helper\nruntime:\n  tools: [bash]\n", encoding="utf-8"
         )
+        (root / name / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     _isolated_env.write_text(
         "GATEWAY=mattermost\nINTEGRATIONS_SECRET=k2Xy8qLmN0pRsTuVwZ\n"
         "AGENTS_MM_TOKEN__ALPHA=a\nAGENTS_MM_TOKEN__BETA=b\nRUNTIME_CONFINEMENT=off\n"
@@ -482,6 +486,7 @@ def test_health_says_how_each_agent_is_confined(
         (root / name / "agent.yaml").write_text(
             f"name: {name}\nrole: helper\nruntime:\n  tools: [bash]\n", encoding="utf-8"
         )
+        (root / name / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     _isolated_env.write_text(
         "GATEWAY=mattermost\nINTEGRATIONS_SECRET=k2Xy8qLmN0pRsTuVwZ\n"
         "AGENTS_MM_TOKEN__ALPHA=a\nAGENTS_MM_TOKEN__BETA=b\nAGENTS_CONFINEMENT__BETA=off\n"
@@ -535,6 +540,7 @@ def test_health_checks_the_receiver_secret_when_one_agent_is_on_mattermost(
     root = Path(_isolated_env).parent / "profiles" / "agents" / "alpha"
     root.mkdir(parents=True)
     (root / "agent.yaml").write_text("name: alpha\nrole: r\n", encoding="utf-8")
+    (root / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     _isolated_env.write_text(
         "GATEWAY=slack\nAGENTS_GATEWAY__ALPHA=mattermost\nAGENTS_MM_TOKEN__ALPHA=t\n"
     )
@@ -556,6 +562,7 @@ def test_health_names_each_agents_fallback_models_and_the_ones_with_no_login(
         "name: alpha\nrole: helper\nruntime:\n  fallback_models: [openai-codex/gpt-5.5, nowhere/model]\n",
         encoding="utf-8",
     )
+    (root / "alpha" / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     _isolated_env.write_text(
         "GATEWAY=mattermost\nINTEGRATIONS_SECRET=k2Xy8qLmN0pRsTuVwZ\nAGENTS_MM_TOKEN__ALPHA=a\n"
     )

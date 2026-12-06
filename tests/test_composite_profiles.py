@@ -19,6 +19,7 @@ def _store(root: Path, *names: str) -> FsProfileStore:
         d = root / "agents" / n
         d.mkdir(parents=True)
         (d / "agent.yaml").write_text(YAML.format(name=n), encoding="utf-8")
+        (d / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     return FsProfileStore(root, library=None)
 
 
@@ -53,5 +54,6 @@ def test_reload_rechecks_duplicates(tmp_path: Path) -> None:
     d = user_root / "agents" / "support"
     d.mkdir(parents=True)
     (d / "agent.yaml").write_text(YAML.format(name="support"), encoding="utf-8")
+    (d / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     with pytest.raises(ProfileError, match="duplicate agent name"):
         comp.reload()

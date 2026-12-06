@@ -127,6 +127,9 @@ def command_args(spawn: Spawn, *, config: HostConfig, session_dir: Path | None) 
         args += ["--session-dir", str(session_dir)]
     for extension in config.extensions:
         args += ["-e", str(extension)]
+    # The personality is the SYSTEM.md beside the profile's manifest, and no
+    # AGENTS.md or CLAUDE.md is read from the working directory or above it.
+    args += ["--system-prompt", str(config.profile_dir / "SYSTEM.md"), "--no-context-files"]
     args += ["--tools", ",".join(spawn.tools)]
     # No MCP server joins in: --tools does not remove an MCP server's tools, and
     # the runtime would connect the ones its mcp.json files name by itself.

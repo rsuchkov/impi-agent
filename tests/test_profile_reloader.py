@@ -60,6 +60,7 @@ def _write_yaml(repo: Path, name: str, body: str) -> None:
     agent_dir = repo / "agents" / name
     agent_dir.mkdir(parents=True, exist_ok=True)
     (agent_dir / "agent.yaml").write_text(body, encoding="utf-8")
+    (agent_dir / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
 
 
 def _build(tmp_path: Path):

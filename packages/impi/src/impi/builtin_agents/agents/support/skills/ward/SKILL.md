@@ -80,7 +80,7 @@ A secret with several fields is one secret:
 
 ## Teaching an agent to use it
 
-Put the exact command in the agent's `.pi/SYSTEM.md` or in a skill. The agent
+Put the exact command in the agent's `SYSTEM.md` or in a skill. The agent
 cannot discover what exists — there is no listing, by design — so if it is not
 written down, the agent cannot use it.
 

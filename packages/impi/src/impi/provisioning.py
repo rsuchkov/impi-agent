@@ -225,7 +225,7 @@ def write_agent_profile(
     description: str = "",
     system_prompt: str = "",
 ) -> Path:
-    """Scaffold agents/<name>/ (agent.yaml + .pi/SYSTEM.md) under the agents
+    """Scaffold agents/<name>/ (agent.yaml + SYSTEM.md) under the agents
     directory. Refuses to overwrite an existing profile."""
     if not AGENT_NAME_RE.match(name):
         raise ProvisioningError(
@@ -248,9 +248,7 @@ def write_agent_profile(
         ),
         encoding="utf-8",
     )
-    pi_dir = profile_dir / ".pi"
-    pi_dir.mkdir(exist_ok=True)
-    (pi_dir / "SYSTEM.md").write_text(
+    (profile_dir / "SYSTEM.md").write_text(
         system_prompt
         or _SYSTEM_MD_TMPL.format(plain_display_name=shown_name, plain_role=role),
         encoding="utf-8",

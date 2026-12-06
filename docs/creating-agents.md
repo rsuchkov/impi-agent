@@ -13,8 +13,9 @@ below — this document is its human-facing twin.
 ```
 $AGENTS_PATH/agents/<name>/
   agent.yaml                    # machine config (schema below); `name` MUST equal <name>
-  .pi/SYSTEM.md                 # personality / instructions (any language)
-  .pi/skills/<skill>/SKILL.md   # optional per-agent skills (listed in runtime.skills)
+  SYSTEM.md                     # personality / instructions (any language) — required
+  skills/<skill>/SKILL.md       # optional per-agent skills (listed in runtime.skills)
+  .pi/                          # optional: the runtime's own files (settings.json, a permission policy)
 
 $AGENTS_PATH/_extensions/<name>/index.ts   # optional shared tools; loaded for every agent once named in RUNTIME_EXTENSIONS
 ```
@@ -63,7 +64,7 @@ runtime:
                           #   only these (same forms) — a direct message, all of `tools`
   tools_by_credential:    # optional; a conversation whose model is called with a person's own
     connection: [read]    #   account (`connection`) or the platform's key (`platform`) gets only these
-  skills: [<name>, ...]   # optional; bare names -> .pi/skills/<name>, or paths
+  skills: [<name>, ...]   # optional; bare names -> skills/<name>, or paths
   env: [MYSERVICE_*]      # optional; engine environment variables its process inherits
   confinement: agent      # optional; conversation | agent | off (default: RUNTIME_CONFINEMENT)
   confinement_read: [/srv/checkout]   # optional; more paths its process may read
@@ -176,9 +177,13 @@ one turn. The runtime loads it as an extension beside the tool bridge — nothin
 to install. The limits are baked into the agent's process, so changing them
 starts a fresh one at the next turn (`impi reload`).
 
-`.pi/SYSTEM.md` is the agent's true personality — who it is, its scope, its house
-rules. Write it in whatever language the agent should think in. `pi` loads it
-natively (the agent's profile dir is `pi`'s working directory).
+`SYSTEM.md` is the agent's true personality — who it is, its scope, its house
+rules. Write it in whatever language the agent should think in. The engine hands
+it to the runtime as the whole system prompt (`pi --system-prompt`), in place of
+the runtime's own, and a profile without one is refused at startup rather than
+run on the runtime's default. Nothing else is read into the prompt: an
+`AGENTS.md` or `CLAUDE.md` in the profile or in the agents directory is a file
+like any other (`--no-context-files`).
 
 `runtime.packages` is read only by a deployment that gives each agent [a
 container of its own](agent-containers.md), where it becomes that agent's image.
@@ -548,7 +553,7 @@ to name one in `runtime.skills`:
 
 | Reference | Resolves to | Use for |
 |---|---|---|
-| `vocabulary-trainer` | `<profile>/.pi/skills/<name>` | a skill only this agent has |
+| `vocabulary-trainer` | `<profile>/skills/<name>` | a skill only this agent has |
 | `registry:greek-tutor` | the shared library (`SKILLS_PATH`) | a skill several agents share, or one installed from a repository |
 | `../shared/thing` | a path, relative to the profile | anything else on disk |
 
@@ -712,7 +717,7 @@ callers' own tokens (see [ws-gateway.md](ws-gateway.md),
 An agent can also be invoked by a command — `/summarize` in a Mattermost thread,
 or a `crux_*` message shortcut in Slack. It arrives as an ordinary message and
 is answered in that conversation, so nothing needs enabling in `agent.yaml`:
-just say what the command means in `.pi/SYSTEM.md` and register it on the
+just say what the command means in `SYSTEM.md` and register it on the
 platform. (For a command whose result must stay private or be produced
 deterministically, handle it beside the agent instead.) Full guide:
 [commands.md](commands.md).

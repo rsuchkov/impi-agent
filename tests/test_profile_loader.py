@@ -22,6 +22,7 @@ def _write_agent(root: Path, name: str, content: str) -> None:
     agent_dir = root / "agents" / name
     agent_dir.mkdir(parents=True)
     (agent_dir / "agent.yaml").write_text(content, encoding="utf-8")
+    (agent_dir / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
 
 
 def test_loads_valid_profile(tmp_path: Path) -> None:
@@ -57,7 +58,7 @@ def test_build_pi_profile_maps_neutral_spec(tmp_path: Path) -> None:
 def test_parses_and_resolves_skills(tmp_path: Path) -> None:
     yaml_with_skills = GOOD_YAML.replace(
         "tools: [list_agents]",
-        "tools: [read, bash]\n  skills: [.pi/skills/hello, /abs/skills/greet]",
+        "tools: [read, bash]\n  skills: [skills/hello, /abs/skills/greet]",
     )
     _write_agent(tmp_path, "assistant", yaml_with_skills)
     store = FsProfileStore(tmp_path, library=None)
@@ -65,7 +66,7 @@ def test_parses_and_resolves_skills(tmp_path: Path) -> None:
     spec = store.get("assistant")
     profile_dir = tmp_path / "agents" / "assistant"
     # relative resolved against the profile dir; absolute passes through.
-    assert spec.skills == (str((profile_dir / ".pi/skills/hello").resolve()), "/abs/skills/greet")
+    assert spec.skills == (str((profile_dir / "skills/hello").resolve()), "/abs/skills/greet")
     assert build_pi_profile(spec).skills == spec.skills
 
 
@@ -73,22 +74,38 @@ def _yaml_with_skills(value: str) -> str:
     return GOOD_YAML.replace("tools: [list_agents]", f"tools: [read, bash]\n  skills: {value}")
 
 
-def test_bare_skill_name_passes_through_store_and_runtime_resolves_it(tmp_path: Path) -> None:
+def test_a_bare_skill_name_is_the_agents_own_skill_and_one_kept_the_old_way_is_sent_home(tmp_path: Path) -> None:
     _write_agent(tmp_path, "assistant", _yaml_with_skills("[agent-builder]"))
-    spec = FsProfileStore(tmp_path, library=None).get("assistant")
-    # A bare name (no separator) is NOT resolved by the neutral store.
-    assert spec.skills == ("agent-builder",)
-    # The pi runtime resolves it to its own .pi/skills/<name> layout.
     profile_dir = tmp_path / "agents" / "assistant"
-    assert build_pi_profile(spec).skills == (
-        str((profile_dir / ".pi/skills/agent-builder").resolve()),
-    )
+    spec = FsProfileStore(tmp_path, library=None).get("assistant")
+    # Resolved by the neutral store to the profile's own skills/<name>, whether or
+    # not it is there yet; the driver adds nothing.
+    own = str((profile_dir / "skills" / "agent-builder").resolve())
+    assert spec.skills == (own,) and build_pi_profile(spec).skills == (own,)
+    # Kept where a profile kept its skills before: refused, with where to move it.
+    (profile_dir / ".pi" / "skills" / "agent-builder").mkdir(parents=True)
+    with pytest.raises(ProfileError, match=r"is at .*\.pi/skills/agent-builder; .* move it there"):
+        FsProfileStore(tmp_path, library=None).get("assistant")
+    (profile_dir / "skills" / "agent-builder").mkdir(parents=True)  # moved (a copy left behind is ignored)
+    assert FsProfileStore(tmp_path, library=None).get("assistant").skills == (own,)
+
+
+def test_a_profile_without_its_personality_is_refused_and_one_kept_the_old_way_is_sent_home(tmp_path: Path) -> None:
+    _write_agent(tmp_path, "assistant", GOOD_YAML)
+    profile_dir = tmp_path / "agents" / "assistant"
+    (profile_dir / "SYSTEM.md").unlink()
+    with pytest.raises(ProfileError, match="no SYSTEM.md beside it"):
+        FsProfileStore(tmp_path, library=None)
+    (profile_dir / ".pi").mkdir()
+    (profile_dir / ".pi" / "SYSTEM.md").write_text("You are kept the old way.\n", encoding="utf-8")
+    with pytest.raises(ProfileError, match=r"SYSTEM.md is at .*\.pi/SYSTEM.md; .* move it to .*assistant/SYSTEM.md"):
+        FsProfileStore(tmp_path, library=None)
 
 
 def test_skills_override_replaces_agent_yaml_list(tmp_path: Path) -> None:
     _write_agent(tmp_path, "assistant", _yaml_with_skills("[agent-builder, skill-authoring]"))
     store = FsProfileStore(tmp_path, skills_override=lambda name: ("agent-builder",), library=None)
-    assert store.get("assistant").skills == ("agent-builder",)
+    assert store.get("assistant").skills == (str(tmp_path / "agents" / "assistant" / "skills" / "agent-builder"),)
 
 
 def test_skills_override_empty_disables_all(tmp_path: Path) -> None:
@@ -100,7 +117,7 @@ def test_skills_override_empty_disables_all(tmp_path: Path) -> None:
 def test_skills_override_none_keeps_agent_yaml(tmp_path: Path) -> None:
     _write_agent(tmp_path, "assistant", _yaml_with_skills("[agent-builder]"))
     store = FsProfileStore(tmp_path, skills_override=lambda name: None, library=None)  # unset
-    assert store.get("assistant").skills == ("agent-builder",)
+    assert store.get("assistant").skills == (str(tmp_path / "agents" / "assistant" / "skills" / "agent-builder"),)
 
 
 def test_bad_skills_type_raises(tmp_path: Path) -> None:
@@ -503,6 +520,7 @@ def test_runtime_network_ports_are_read_each_once_and_must_be_ports(tmp_path: Pa
     assert FsProfileStore(tmp_path, library=None).get("assistant").network_ports == (8080, 5432)
     for bad in ("  network_ports: [https]\n", "  network_ports: [0]\n", "  network_ports: [true]\n", "  network_ports: 443\n"):
         (tmp_path / "agents" / "assistant" / "agent.yaml").write_text(_yaml_with_runtime(bad), encoding="utf-8")
+        (tmp_path / "agents" / "assistant" / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
         with pytest.raises(ProfileError, match="runtime.network_ports must be a list of TCP ports"):
             FsProfileStore(tmp_path, library=None).get("assistant")
 
@@ -524,6 +542,7 @@ def test_a_budget_is_read_as_numbers_and_refused_otherwise(tmp_path: Path) -> No
         ("  budget:\n    coins: 3\n", "unknown keys: coins"),
     ]:
         manifest.write_text(_yaml_with_runtime(body), encoding="utf-8")
+        (manifest.parent / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
         with pytest.raises(ProfileError, match=problem):
             FsProfileStore(tmp_path, library=None).get("assistant")
     manifest.write_text(_yaml_with_runtime("  budget:\n    tokens_per_turn: 100\n"), encoding="utf-8")
@@ -546,6 +565,7 @@ def test_trusted_agents_are_named_with_what_each_is_handed(tmp_path: Path) -> No
     assert spec.trust_in("jira") is not None and spec.trust_in("coder") is None
     manifest = tmp_path / "agents" / "assistant" / "agent.yaml"
     manifest.write_text(_yaml_with_runtime("  trusted_agents: [jira, notes]\n"), encoding="utf-8")
+    (manifest.parent / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     assert [t.name for t in FsProfileStore(tmp_path, library=None).get("assistant").trusted_agents] == ["jira", "notes"]
     for body, problem in [
         ("  trusted_agents: jira\n", "must be a list of agent names or a mapping"),
@@ -569,6 +589,7 @@ def test_a_headless_agent_says_so_in_one_word(tmp_path: Path) -> None:
     assert FsProfileStore(tmp_path, library=None).get("assistant").headless is True
     manifest = tmp_path / "agents" / "assistant" / "agent.yaml"
     manifest.write_text("name: assistant\nrole: r\n", encoding="utf-8")
+    (manifest.parent / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     assert FsProfileStore(tmp_path, library=None).get("assistant").headless is False  # the default: somebody talks to it
     manifest.write_text("name: assistant\nrole: r\nheadless: yes please\n", encoding="utf-8")
     with pytest.raises(ProfileError, match="headless must be true or false"):
@@ -587,6 +608,7 @@ def test_runtime_shared_dirs_are_names_each_once(tmp_path: Path) -> None:
     assert FsProfileStore(tmp_path, library=None).get("assistant").shared_dirs == ("crm-code", "docs")
     for bad in ("  shared_dirs: [../x]\n", "  shared_dirs: [CRM]\n", "  shared_dirs: crm\n", "  shared_dirs: [a b]\n"):
         (tmp_path / "agents" / "assistant" / "agent.yaml").write_text(_yaml_with_runtime(bad), encoding="utf-8")
+        (tmp_path / "agents" / "assistant" / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
         with pytest.raises(ProfileError, match="runtime.shared_dirs must be a list of names"):
             FsProfileStore(tmp_path, library=None).get("assistant")
 

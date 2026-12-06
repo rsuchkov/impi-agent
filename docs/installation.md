@@ -118,7 +118,7 @@ support agent runs `impi doctor`, `impi start`, `impi agent sync` or
 call. Any agent works, not only `support`; add `-- "a prompt"` for a one-shot
 answer instead of a session.
 
-What carries over: the profile directory (`.pi/SYSTEM.md`, its own skills, any
+What carries over: the profile directory (`SYSTEM.md`, its own skills, any
 pi permission policy it ships), the shared skill library, the model and the
 `LLM_*` settings from `conf/.env` (the agent's own `AGENTS_LLM_*__<AGENT>` in
 place of them). What does not: the engine's tools

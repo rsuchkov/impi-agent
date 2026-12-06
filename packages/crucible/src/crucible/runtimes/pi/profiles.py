@@ -1,8 +1,8 @@
 """PiProfile: the pi-side runtime configuration of one agent.
 
-A profile is a config dir (the agent's own directory, holding
-``.pi/SYSTEM.md`` + settings + permission policy) plus model/timeout/tool
-settings mapped onto pi CLI flags. Building profiles from ``agent.yaml`` is the
+A profile is a config dir (the agent's own directory: ``SYSTEM.md``, handed to
+pi as its system prompt, and pi's own settings and permission policy under
+``.pi/``) plus model/timeout/tool settings mapped onto pi CLI flags. Building profiles from ``agent.yaml`` is the
 job of ``crucible.profiles`` (the ProfileStore); this module only defines the
 shape the pi driver consumes.
 """
@@ -87,7 +87,7 @@ def build_pi_profile(spec: AgentSpec) -> PiProfile:
         config_dir=spec.profile_dir,
         timeout=spec.timeout,
         tools=spec.tools,
-        skills=tuple(_resolve_skill(s, spec.profile_dir) for s in spec.skills),
+        skills=spec.skills,
         provider=spec.provider,
         model=spec.model,
         inherit=spec.inherit,
@@ -181,12 +181,3 @@ def narrow_pi_profile(
         joined = "\n\n".join(p for p in (base.append_system_prompt, instructions.strip()) if p)
         base = dataclasses.replace(base, append_system_prompt=joined)
     return with_tool_env(base, env)
-
-
-def _resolve_skill(ref: str, profile_dir: Path) -> str:
-    """A bare skill name resolves to pi's per-agent skill layout
-    (``<profile>/.pi/skills/<name>``); absolute paths (already resolved by the
-    loader) pass through. This is the only place that knows pi's skill dir."""
-    if Path(ref).is_absolute():
-        return ref
-    return str((profile_dir / ".pi" / "skills" / ref).resolve())

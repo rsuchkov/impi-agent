@@ -173,7 +173,7 @@ To add your own agent (its profile, tools, and personality), see
 | `make run` | run the engine in the foreground |
 | `make run-bg` | run in the background, logging to `data/logs/engine.log` |
 | `make stop` | signal the engine to stop and sweep orphaned `pi` children |
-| `make reload` | hot-reload agent profiles (re-read every `agent.yaml` + `.pi/`) |
+| `make reload` | hot-reload agent profiles (re-read every `agent.yaml`; idle processes pick up `SYSTEM.md` and skills) |
 | `make test` | run the test suite |
 | `make lint` | ruff + import-linter (layer boundaries) + pyright |
 | `make installer-lint` | shellcheck + syntax check for the installer scripts |

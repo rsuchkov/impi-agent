@@ -743,7 +743,7 @@ async def test_create_agent_provisions_and_writes_everything(tmp_path, monkeypat
     assert result["created"] is True and result["restart_required"] is True
     profile = tmp_path / "profiles" / "agents" / "tutor"
     assert (profile / "agent.yaml").exists()
-    assert (profile / ".pi" / "SYSTEM.md").read_text() == "Ты репетитор.\n"
+    assert (profile / "SYSTEM.md").read_text() == "Ты репетитор.\n"
     assert "AGENTS_MM_TOKEN__TUTOR=minted" in (tmp_path / ".env").read_text()
 
 

@@ -45,7 +45,7 @@ Cite `file:line` for every finding and say what the text should say instead.
 4. **Indexes.** `docs/README.md` and `README.md` link every page in `docs/`;
    new pages are listed with a one-line description.
 5. **The `support` agent** (`packages/impi/src/impi/builtin_agents/agents/support/`):
-   `agent.yaml` allowlist, `.pi/SYSTEM.md`, every `.pi/skills/*/SKILL.md`.
+   `agent.yaml` allowlist, `SYSTEM.md`, every `skills/*/SKILL.md`.
    Ask the three questions from AGENTS.md:
    1. Does a new capability need a tool in its allowlist, or a new/updated skill?
    2. Did anything it describes change — a path, a setting, a command, a default?

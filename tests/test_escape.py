@@ -40,9 +40,10 @@ def _dirs(tmp_path: Path) -> tuple[Path, Path]:
     """A user agent with one skill of its own and one from the library."""
     agents = tmp_path / "agents-dir"
     profile = agents / "agents" / "assistant"
-    (profile / ".pi" / "skills" / "own").mkdir(parents=True)
-    (profile / ".pi" / "skills" / "own" / "SKILL.md").write_text("---\nname: own\n---\n")
+    (profile / "skills" / "own").mkdir(parents=True)
+    (profile / "skills" / "own" / "SKILL.md").write_text("---\nname: own\n---\n")
     (profile / "agent.yaml").write_text(AGENT_YAML, encoding="utf-8")
+    (profile / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     library = tmp_path / "skills"
     (library / "web-browsing").mkdir(parents=True)
     (library / "web-browsing" / "SKILL.md").write_text("---\nname: web-browsing\n---\n")
@@ -97,7 +98,7 @@ def test_the_plan_translates_every_path_it_hands_over(tmp_path: Path) -> None:
 
     assert plan.cwd == "/host/agents/agents/assistant"
     skills = [plan.argv[i + 1] for i, flag in enumerate(plan.argv) if flag == "--skill"]
-    assert skills == ["/host/agents/agents/assistant/.pi/skills/own", "/host/skills/web-browsing"]
+    assert skills == ["/host/agents/agents/assistant/skills/own", "/host/skills/web-browsing"]
     # A library the host cannot see is an error up front, not a pi that starts
     # without half its skills.
     with pytest.raises(EscapeError, match="not reachable"):

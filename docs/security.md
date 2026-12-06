@@ -299,7 +299,9 @@ model wrote, and not a file the agent's process made or changed; the record
 lives under `<attachments>/.received/`, outside every directory a confinement
 level grants an agent's process — with confinement `off` the process can
 rewrite it, as it can anything), and its bytes reach no log, trace or card.
-The runtime never meets a server: `--no-mcp` stays on every process.
+The runtime never meets a server: `--no-mcp` stays on every process, as does
+`--no-context-files` — the prompt is the profile's `SYSTEM.md` and nothing a
+directory above it holds.
 
 Does not hold against: what the server does with a call it was allowed to
 receive — it is a service the deployment chose, as a tool's own code is. A

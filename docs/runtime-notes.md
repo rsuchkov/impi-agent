@@ -14,6 +14,8 @@ pi --mode rpc --approve
    --session-id <agent>--<conversation>     # or --no-session for a stateless run
    --session-dir <DATA_DIR>/sessions/<agent>/<session-id>  # absent for a stateless run
    -e <engine tool-bridge> [-e <extension> ...] [-e <fallback extension>]
+   --system-prompt <profile>/SYSTEM.md      # the personality, in place of pi's own prompt
+   --no-context-files                       # no AGENTS.md/CLAUDE.md from the cwd or above it
    --tools <csv>                            # the single allowlist
    --no-mcp                                 # no MCP server joins in through the runtime (the engine is the client: docs/mcp.md)
    --no-skills [--skill <path> ...]
@@ -24,7 +26,9 @@ pi --mode rpc --approve
 | Flag | Why |
 |---|---|
 | `--mode rpc` | line-delimited JSON over stdin/stdout — the engine's transport. |
-| `--approve` | RPC mode otherwise ignores the project's `.pi/` resources; approving loads them (`SYSTEM.md`, settings) from the agent's profile dir non-interactively. |
+| `--approve` | RPC mode otherwise ignores the project's `.pi/` resources; approving loads them (`settings.json`, the permission policy) from the agent's profile dir non-interactively. |
+| `--system-prompt <path>` | the agent's `SYSTEM.md`, beside its `agent.yaml`, as the WHOLE system prompt — `pi`'s own coding prompt is not used. By path, so a spawn frame stays small. |
+| `--no-context-files` | `pi` otherwise reads an `AGENTS.md`/`CLAUDE.md` from the working directory and every directory above it into the prompt; the agents directory is such a place, and what an agent is told is its profile's alone. |
 | `--session-id` | resumes the agent's on-disk memory for this conversation; `--no-session` for a memoryless run. |
 | `--session-dir` | the conversation's own session directory under `DATA_DIR` — one per conversation, so a confined process writes its memory and no other. |
 | `-e <path>` | loads a TypeScript extension. The engine always loads its tool-bridge first, then the `AGENTS_PATH/_extensions/<name>/index.ts` named in `RUNTIME_EXTENSIONS` — none by default — and, for an agent with fallback models, the runtime's fallback extension (`runtimes/pi/extension/fallback.ts`), and for one with `runtime.loop_guard`, the loop guard (`extension/loopguard.ts`), and for a conversation on a person's own model account, the model proxy's side (`extension/modelproxy.ts`, which registers the model's provider as `<provider>-via-engine`, routed through the engine; the process is started on that name, so one the extension did not reach fails to start rather than call the provider itself). An agent's own container loads all four of the runtime's extensions every time; the fallback, the guard and the proxy do nothing without their variables. |
@@ -35,7 +39,8 @@ pi --mode rpc --approve
 | `--append-system-prompt` | appends text to the true system prompt — the engine uses it for gateway-specific formatting rules (e.g. Slack mrkdwn). |
 
 `pi`'s working directory is the agent's profile dir, so it natively loads that
-agent's `.pi/*`.
+agent's `.pi/*` — its settings and permission policy; the personality and the
+skills are handed over by path.
 
 A confined process is started through the launcher instead —
 `python -I -S <crucible>/confinement/launcher.py --readable … --writable …
@@ -152,7 +157,7 @@ in the engine's.
 `pi`'s built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`)
 operate relative to the process's **current working directory**, and the engine
 spawns `pi` with cwd = the agent's **profile directory** — that is what makes
-`pi` load the agent's own `.pi/*` (SYSTEM.md, skills) natively. Consequences:
+`pi` load the agent's own `.pi/*` (settings, permissions) natively. Consequences:
 
 - Relative paths in prompts/skills resolve inside the profile dir; that's the
   right place for per-agent state (e.g. a skill writing `state/*.json`).
@@ -166,6 +171,9 @@ spawns `pi` with cwd = the agent's **profile directory** — that is what makes
   per-agent `workdir` knob: moving the cwd away from the profile would stop
   `.pi/*` auto-loading and would auto-trust a foreign checkout's own `.pi/` —
   see the tracker before reaching for that.
+- Nothing else is read into the prompt: `--no-context-files` keeps `pi` from
+  picking up an `AGENTS.md` or `CLAUDE.md` in the profile, the agents directory
+  or anywhere above.
 
 ## `pi` facts the engine relies on
 
@@ -181,8 +189,8 @@ spawns `pi` with cwd = the agent's **profile directory** — that is what makes
   and the list is always the whole allowlist.
 - **Skills** are `SKILL.md` capability packages the model reads on demand and drives
   via `bash` — so a skill needs `read` + `bash` in the agent's `tools`. `--skill`
-  takes a path; the engine also accepts a bare skill name and resolves it to
-  `<profile>/.pi/skills/<name>`.
+  takes a path; the profile loader resolves a bare skill name to
+  `<profile>/skills/<name>` before the driver sees it.
 - **Images ride with the prompt; other files do not.** The RPC `prompt`,
   `steer` and `follow_up` commands take an optional
   `images: [{type: "image", data: <base64>, mimeType}]`, which is how a photo

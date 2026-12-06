@@ -145,7 +145,7 @@ duplicate architecture here.
 
 - **English only in code** — strings, logs, comments, docstrings. Exceptions:
   intentional non-ASCII test data (mark it `# Non-ASCII on purpose`); an agent's own
-  personality in its `.pi/SYSTEM.md` may be any language.
+  personality in its `SYSTEM.md` may be any language.
 
 - **Name service instances with an `_svc` suffix** — a field, parameter, or local
   bound to a service reads as a service, not as data or a port (`widget_svc`,
@@ -194,7 +194,7 @@ keep the suite green (`uv run pytest`), and keep `make lint` green before finish
   script refuses to cut a release while that section is empty.
 - **Before a MINOR or MAJOR release, review the bundled `support` agent**
   (`packages/impi/src/impi/builtin_agents/agents/support/`) against what is
-  shipping: its `agent.yaml` allowlist, `.pi/SYSTEM.md`, and every `.pi/skills/*/SKILL.md`.
+  shipping: its `agent.yaml` allowlist, `SYSTEM.md`, and every `skills/*/SKILL.md`.
   Ask three questions and act on the answers:
   1. Does a new capability need a tool in its allowlist, or a new/updated skill?
   2. Did anything it describes change — a path, a setting, a command, a default?

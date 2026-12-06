@@ -41,6 +41,7 @@ def _spec(root: Path, name: str, manifest: str = "", include: str = "") -> Agent
     (profile / "agent.yaml").write_text(
         manifest or f"name: {name}\nrole: does things\n", encoding="utf-8"
     )
+    (profile / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     if include:
         (profile / "Dockerfile.include").write_text(include, encoding="utf-8")
     return AgentSpec(

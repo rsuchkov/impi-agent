@@ -114,6 +114,7 @@ def test_build_app_puts_the_declared_servers_tools_in_the_registry(tmp_path: Pat
     agents_dir = Path(settings.agents_path)
     yaml = agents_dir / "agents" / "assistant" / "agent.yaml"
     yaml.write_text(yaml.read_text() + "  tools: [mcp__github__*]\n")
+    (yaml.parent / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     _pinned_library(agents_dir)
     app = build_app(settings)
     try:

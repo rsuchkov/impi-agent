@@ -51,6 +51,23 @@ when a release is cut, and `impi update` shows the target version's section.
   `Settings.resolved_pi_session_dir` is `resolved_session_dir`;
   `Settings.pi_timeout` and the other six fields are `runtime_*`;
   `build_pi_extensions` and `build_agent_hosts` import from `impi.runtimes`.
+- **A profile's personality and skills live beside its `agent.yaml`.**
+  `SYSTEM.md` and `skills/<name>/` are at the profile root; `.pi/` holds only
+  what is `pi`'s (`settings.json`, a permission policy). The engine hands the
+  personality to `pi` as the whole system prompt (`--system-prompt
+  <profile>/SYSTEM.md`, as `.pi/SYSTEM.md` was before) and reads nothing else
+  into it: `--no-context-files` on every process, so an `AGENTS.md` or
+  `CLAUDE.md` in the profile, the agents directory or anywhere above it is a
+  file like any other — the one change in what an agent is told. The loader
+  resolves a bare skill name to the profile's own `skills/<name>`, refuses a
+  profile with no `SYSTEM.md` (it ran on `pi`'s own prompt before, silently),
+  and names the move when it finds either kept the old way. The bundled
+  `support` agent and `impi agent add` use the new layout. **Breaks:** move
+  `.pi/SYSTEM.md` to `SYSTEM.md` and `.pi/skills/<name>` to `skills/<name>` in
+  every profile — the engine refuses one that has not, saying which file and
+  where to; `AgentSpec.skills` holds absolute paths only; the agent-container
+  wire protocol is 3 (`impi update` rebuilds the images), an older relay is
+  refused at the handshake.
 
 ## v0.61.0 — 2026-12-03
 

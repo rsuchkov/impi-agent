@@ -78,8 +78,8 @@ Each of the user's agents is a directory:
 ```
 $AGENTS_PATH/agents/<name>/
   agent.yaml                    # machine config
-  .pi/SYSTEM.md                 # personality / instructions (any language)
-  .pi/skills/<skill>/SKILL.md   # optional private skills
+  SYSTEM.md                     # personality / instructions (any language)
+  skills/<skill>/SKILL.md       # optional private skills
 $AGENTS_PATH/_extensions/<name>/index.ts   # optional shared tools; loaded only when named in RUNTIME_EXTENSIONS
 ```
 

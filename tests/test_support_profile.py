@@ -44,8 +44,10 @@ def test_support_has_the_skill_library_tools_the_docs_promise() -> None:
 
 
 def test_every_bundled_skill_is_on_disk_and_declares_itself() -> None:
-    for name in _spec().skills:
-        skill = SUPPORT / ".pi" / "skills" / name / "SKILL.md"
+    for path in map(Path, _spec().skills):
+        name = path.name
+        assert path.parent == SUPPORT / "skills", f"{name}: not the agent's own skill"
+        skill = path / "SKILL.md"
         assert skill.is_file(), f"{name}: no SKILL.md"
 
         front = _front_matter(skill)

@@ -23,10 +23,12 @@ This module is constants only. That is what makes that test possible.
 
 from crucible.ports.agent.spec import THINKING_LEVELS
 
-# Bumped when a field changes meaning or becomes required. A host that answers
-# with a different number is refused rather than half-driven: a spawn that
-# quietly loses its tool allowlist is worse than one that does not happen.
-PROTOCOL_VERSION = 2
+# Bumped when a field changes meaning or becomes required — or when the command
+# line a host spells for the same frame changes (3: the personality by
+# --system-prompt and --no-context-files). A host that answers with a different
+# number is refused rather than half-driven: a spawn that quietly loses its tool
+# allowlist, or its personality, is worse than one that does not happen.
+PROTOCOL_VERSION = 3
 
 # Endpoints.
 SESSION_PATH = "/session"

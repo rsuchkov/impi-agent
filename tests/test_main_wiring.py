@@ -32,6 +32,7 @@ def _agents_dir(tmp_path: Path) -> Path:
     agent_dir = tmp_path / "agents-dir" / "agents" / "assistant"
     agent_dir.mkdir(parents=True)
     (agent_dir / "agent.yaml").write_text(AGENT_YAML, encoding="utf-8")
+    (agent_dir / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     return tmp_path / "agents-dir"
 
 
@@ -84,6 +85,7 @@ def test_build_app_skips_agents_without_tokens(tmp_path: Path, monkeypatch) -> N
     (dev_dir / "agent.yaml").write_text(
         AGENT_YAML.replace("assistant", "developer"), encoding="utf-8"
     )
+    (dev_dir / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
 
     # No AGENTS_MM_TOKEN__DEVELOPER anywhere -> developer is skipped, assistant
     # rides the MATTERMOST_TOKEN fallback.
@@ -112,9 +114,11 @@ def test_build_app_runs_a_headless_agent_with_no_gateway_and_gives_every_agent_t
     (coder_dir / "agent.yaml").write_text(
         AGENT_YAML.replace("assistant", "coder") + "  delegation_session: per_conversation\nheadless: true\n", encoding="utf-8",
     )
+    (coder_dir / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     (Path(settings.agents_path) / "agents" / "assistant" / "agent.yaml").write_text(
         AGENT_YAML + "  trusted_agents: [coder]\n", encoding="utf-8",
     )
+    (Path(settings.agents_path) / "agents" / "assistant" / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     # No token for coder is needed — and one that is set changes nothing: it is reached by a task.
     monkeypatch.setenv("AGENTS_MM_TOKEN__CODER", "unused-token")
     app = build_app(settings)
@@ -195,12 +199,12 @@ def test_mattermost_agent_gets_only_the_envelope_note_and_builds_the_receiver(tm
 
 def test_skills_override_reaches_the_agent_profile(tmp_path: Path, monkeypatch) -> None:
     # AGENTS_SKILLS__<AGENT> flows through the store into the built profile, and the
-    # bare name resolves to the pi runtime's .pi/skills/<name> layout.
+    # bare name resolves to the agent's own skills/<name>.
     monkeypatch.setenv("AGENTS_SKILLS__ASSISTANT", "note-taker")
     app = build_app(_settings(tmp_path))
     profile = app.units[0].flow._profile
     assert isinstance(profile, PiProfile)
-    skill_dir = tmp_path / "agents-dir" / "agents" / "assistant" / ".pi" / "skills" / "note-taker"
+    skill_dir = tmp_path / "agents-dir" / "agents" / "assistant" / "skills" / "note-taker"
     assert profile.skills == (str(skill_dir.resolve()),)
     assert isinstance(app.sessions, SqliteSessionStore)
     app.sessions.close_sync()
@@ -240,6 +244,7 @@ def test_an_agents_own_model_key_is_in_its_profile_env_and_in_no_other_agents(tm
     coder_dir = Path(settings.agents_path) / "agents" / "coder"
     coder_dir.mkdir(parents=True)
     (coder_dir / "agent.yaml").write_text(AGENT_YAML.replace("assistant", "coder") + "headless: true\n", encoding="utf-8")
+    (coder_dir / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     monkeypatch.setenv("AGENTS_LLM_API_KEY__CODER", "cloud-key")
     app = build_app(settings)
     try:
@@ -638,6 +643,7 @@ def _two_shell_agents(tmp_path: Path) -> Settings:
     for name in ("alpha", "beta"):
         (root / name).mkdir()
         (root / name / "agent.yaml").write_text(SHELL_AGENT_YAML.format(name=name), encoding="utf-8")
+        (root / name / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     return settings
 
 
@@ -1345,9 +1351,11 @@ def test_an_agent_with_tools_by_gateway_runs_its_conversations_entitled_and_the_
     (root / "agents" / "assistant" / "agent.yaml").write_text(
         AGENT_YAML + "  tools: [read, bash]\n  tools_by_gateway:\n    slack: [read]\n", encoding="utf-8"
     )
+    (root / "agents" / "assistant" / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     other = root / "agents" / "scribe"
     other.mkdir()
     (other / "agent.yaml").write_text(AGENT_YAML.replace("assistant", "scribe") + "  tools: [read]\n", encoding="utf-8")
+    (other / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     settings = Settings(
         _env_file=None,  # pyright: ignore[reportCallIssue]
         dotenv_path=str(tmp_path / "no-such.env"), agents_path=str(root), data_dir=str(tmp_path / "data"),
@@ -1373,6 +1381,7 @@ def test_impis_sinks_can_stop_a_turn_and_a_gateway_map_is_honoured_with_tools_of
     (root / "agents" / "assistant" / "agent.yaml").write_text(
         AGENT_YAML + "  tools: [read, bash]\n  tools_by_gateway:\n    slack: [read]\n", encoding="utf-8"
     )
+    (root / "agents" / "assistant" / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     settings = Settings(
         _env_file=None,  # pyright: ignore[reportCallIssue]
         dotenv_path=str(tmp_path / "no-such.env"), agents_path=str(root), data_dir=str(tmp_path / "data"),

@@ -39,7 +39,7 @@ class CreateAgent(Tool):
         "Create a brand-new agent end to end: provision its Mattermost bot "
         "account, scaffold the profile under the agents directory, and store "
         "its token in the engine .env. Use this instead of asking the operator "
-        "to create bots by hand; refine .pi/SYSTEM.md with the file tools "
+        "to create bots by hand; refine its SYSTEM.md with the file tools "
         "afterwards. The new agent does not start on its own: the result says "
         "exactly which command the operator has to run, and it differs by "
         "deployment — pass it on verbatim rather than guessing."

@@ -8,7 +8,7 @@ given to whichever agents should have them.
 Two places a skill can live:
 
 - **the library** (`SKILLS_PATH`) — shared, referenced as `registry:<name>`;
-- **an agent's own profile** (`<profile>/.pi/skills/<name>`) — private to it,
+- **an agent's own profile** (`<profile>/skills/<name>`) — private to it,
   referenced by its bare name.
 
 Nothing is ambient: an agent gets exactly the skills its profile lists.

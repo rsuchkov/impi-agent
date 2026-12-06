@@ -3,8 +3,10 @@
 
 Runtime-agnostic: it reads only ``agents/<name>/agent.yaml`` (machine settings)
 and never touches a concrete runtime — a runtime maps the spec onto its own
-profile. The agent dir also holds the runtime's own resources (system prompt,
-settings) that the engine never reads.
+profile. Beside the manifest the profile holds ``SYSTEM.md``, the personality a
+driver hands its runtime (the loader checks it is there and reads it never),
+``skills/<name>/`` for the agent's own skills, and whatever files the runtime
+itself keeps.
 """
 
 import logging
@@ -17,6 +19,7 @@ import yaml
 from crucible.ports.agent import (
     DEFAULT_FALLBACK_ON,
     DEFAULT_IDLE_TIMEOUT_S,
+    SYSTEM_PROMPT_FILE,
     AgentSpec,
     check_thinking_level,
 )
@@ -54,15 +57,18 @@ logger = logging.getLogger(__name__)
 
 # A skill from the shared library rather than the agent's own directory.
 LIBRARY_PREFIX = "registry:"
+# An agent's own skills, beside agent.yaml: skills/<name>/SKILL.md.
+OWN_SKILLS_DIR = "skills"
 
 
 def _resolve_skill(
     ref: str, profile_dir: Path, library: Callable[[str], Path | None] | None
 ) -> str:
-    """Resolve a skill reference. Three forms, in order: ``registry:<name>`` is a
-    skill from the shared library; an absolute or path-like ref resolves against
-    the profile dir; a bare name passes through untouched for the runtime to
-    resolve to its own per-agent skill layout."""
+    """Resolve a skill reference to a path. Three forms, in order:
+    ``registry:<name>`` is a skill from the shared library; an absolute or
+    path-like ref resolves against the profile dir; a bare name is the agent's
+    own ``skills/<name>`` — and one kept where a profile kept its skills before
+    is refused with where to move it, not handed on as a path to nothing."""
     if ref.startswith(LIBRARY_PREFIX):
         name = ref[len(LIBRARY_PREFIX):].strip()
         # Two different failures, and they used to read as one. "Nobody wired a
@@ -85,8 +91,32 @@ def _resolve_skill(
     if Path(ref).is_absolute():
         return ref
     if "/" not in ref and "\\" not in ref:
-        return ref
+        own = profile_dir / OWN_SKILLS_DIR / ref
+        if not own.is_dir():
+            elsewhere = sorted(p for p in profile_dir.glob(f"*/{OWN_SKILLS_DIR}/{ref}") if p.is_dir())
+            if elsewhere:
+                raise ProfileError(
+                    f"skill {ref!r} is at {elsewhere[0]}; an agent's own skills live at "
+                    f"{profile_dir / OWN_SKILLS_DIR}/<name> — move it there"
+                )
+        return str(own.resolve())
     return str((profile_dir / ref).resolve())
+
+
+def _check_system_prompt(profile_dir: Path, manifest: Path) -> None:
+    """The personality is beside the manifest, or the profile is not a profile:
+    without it the runtime would run on its own prompt, as one did silently
+    before. One kept a level down — where a profile kept it before — is named,
+    with where to move it."""
+    if (profile_dir / SYSTEM_PROMPT_FILE).is_file():
+        return
+    elsewhere = sorted(p for p in profile_dir.glob(f"*/{SYSTEM_PROMPT_FILE}") if p.is_file())
+    if elsewhere:
+        raise ProfileError(
+            f"{manifest}: {SYSTEM_PROMPT_FILE} is at {elsewhere[0]}; it lives beside agent.yaml "
+            f"now — move it to {profile_dir / SYSTEM_PROMPT_FILE}"
+        )
+    raise ProfileError(f"{manifest}: no {SYSTEM_PROMPT_FILE} beside it — the agent's personality is missing")
 
 
 class FsProfileStore:
@@ -172,6 +202,7 @@ class FsProfileStore:
     # -- internals ----------------------------------------------------------
 
     def _parse(self, manifest: Path) -> AgentSpec:
+        _check_system_prompt(manifest.parent, manifest)
         try:
             data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
         except yaml.YAMLError as exc:

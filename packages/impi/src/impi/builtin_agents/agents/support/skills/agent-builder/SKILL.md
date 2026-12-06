@@ -10,7 +10,7 @@ bot account and its token in the engine `.env`.
 
 **Preferred path (Mattermost):** call the `create_agent` tool — it provisions the
 bot account, scaffolds the profile, and stores the token in one confirmed step
-(see section 3). Then refine `.pi/SYSTEM.md` and `agent.yaml` with the file
+(see section 3). Then refine `SYSTEM.md` and `agent.yaml` with the file
 tools. Fall back to the manual flow below only when `create_agent` is missing
 from your tools or reports that no admin token is configured.
 
@@ -25,8 +25,8 @@ skill gives.
 ```
 $AGENTS_PATH/agents/<name>/
   agent.yaml                 # machine config (below); `name` MUST equal <name>
-  .pi/SYSTEM.md              # personality / instructions (any language)
-  .pi/skills/<skill>/        # optional private skills (see skill-authoring)
+  SYSTEM.md                  # personality / instructions (any language)
+  skills/<skill>/            # optional private skills (see skill-authoring)
 ```
 
 `agent.yaml`:
@@ -76,7 +76,7 @@ runtime:
                                #   the process gets $AGENT_SHARED_DIR__CRM_CODE; every agent naming it reads all of it
 ```
 
-Keep `.pi/SYSTEM.md` short and concrete: who the agent is, its scope, and its
+Keep `SYSTEM.md` short and concrete: who the agent is, its scope, and its
 house rules. It is the agent's true personality — write it in whatever language
 the agent should think in.
 
@@ -257,7 +257,7 @@ mounted and reloads as usual.
 - Shared extensions live at `$AGENTS_PATH/_extensions/<name>/index.ts` and load only
   when the operator names them in `RUNTIME_EXTENSIONS` in `.env` — writing one is
   not enabling it; say so, and that a restart follows. Once named, it loads for
-  every agent. Private skills live in that agent's `.pi/skills/`.
+  every agent. Private skills live in that agent's `skills/`.
 
 ## 6. After the agent exists
 

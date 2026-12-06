@@ -191,6 +191,7 @@ def _agent(tmp_path: Path, body: str = AGENT_YAML) -> Path:
     manifest = tmp_path / "agents" / "greek-teacher" / "agent.yaml"
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(body, encoding="utf-8")
+    (manifest.parent / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
     return manifest
 
 
@@ -240,7 +241,8 @@ def test_profile_resolves_a_library_skill_to_its_directory(tmp_path: Path) -> No
     spec = store.get("greek-teacher")
 
     assert str(library.root / "greek-tutor") in spec.skills
-    assert "vocabulary-trainer" in spec.skills  # bare names still pass through
+    # A bare name is the agent's own skill, by path.
+    assert str(tmp_path / "agents" / "greek-teacher" / "skills" / "vocabulary-trainer") in spec.skills
 
 
 def test_profile_refuses_an_uninstalled_library_skill(tmp_path: Path) -> None:

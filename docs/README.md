@@ -11,7 +11,7 @@ people. Keep them accurate to the code.
   packages, the layers and their boundaries, the `pi` runtime, gateways, tools,
   interactivity, and the request flows end to end.
 - **[creating-agents.md](creating-agents.md)** — write and register an agent:
-  the `agent.yaml` schema, `.pi/SYSTEM.md`, tool gating, skills, the widget/form
+  the `agent.yaml` schema, `SYSTEM.md`, tool gating, skills, the widget/form
   control types per platform, and how to apply changes (restart vs reload).
 - **[skills.md](skills.md)** — the shared skill library: installing from a
   directory or a repository, giving skills to agents, `/skills`, and what

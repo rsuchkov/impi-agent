@@ -43,6 +43,7 @@ from crucible.ports.agent.runtime import (
 from crucible.ports.agent.spec import (
     DEFAULT_FALLBACK_ON,
     DEFAULT_IDLE_TIMEOUT_S,
+    SYSTEM_PROMPT_FILE,
     THINKING_LEVELS,
     AgentSpec,
     check_thinking_level,
@@ -52,6 +53,7 @@ from crucible.ports.agent.ui import UiBridge, UiOutcome, UiRequest
 __all__ = [
     "DEFAULT_FALLBACK_ON",
     "DEFAULT_IDLE_TIMEOUT_S",
+    "SYSTEM_PROMPT_FILE",
     "THINKING_LEVELS",
     "WRAP_UP_NOTE",
     "check_thinking_level",

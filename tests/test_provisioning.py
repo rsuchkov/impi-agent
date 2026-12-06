@@ -112,7 +112,7 @@ def test_write_agent_profile_scaffolds_parseable_yaml(tmp_path: Path) -> None:
     assert data["role"] == "news: curator"
     assert data["description"] == 'daily "digest"'
     assert "read" in data["runtime"]["tools"]
-    system = (profile_dir / ".pi" / "SYSTEM.md").read_text()
+    system = (profile_dir / "SYSTEM.md").read_text()
     assert "News Bot" in system
 
 
@@ -120,7 +120,7 @@ def test_write_agent_profile_honors_custom_system_prompt(tmp_path: Path) -> None
     profile_dir = write_agent_profile(
         tmp_path, name="poet", role="poet", system_prompt="Ты поэт.\n"
     )
-    assert (profile_dir / ".pi" / "SYSTEM.md").read_text() == "Ты поэт.\n"
+    assert (profile_dir / "SYSTEM.md").read_text() == "Ты поэт.\n"
 
 
 def test_write_agent_profile_refuses_overwrite(tmp_path: Path) -> None:
