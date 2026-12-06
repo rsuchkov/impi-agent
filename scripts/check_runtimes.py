@@ -34,7 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIMES = ROOT / "packages" / "crucible" / "src" / "crucible" / "runtimes"
 PACKAGE = "crucible.runtimes"
-SHARED = "common"
+COMMON = "common"
 
 # "<path relative to runtimes/>" -> the reason a reader deserves. Empty, and
 # worth keeping that way.
@@ -44,7 +44,7 @@ ALLOWED: dict[str, str] = {}
 def drivers() -> list[str]:
     return sorted(
         p.name for p in RUNTIMES.iterdir()
-        if p.is_dir() and p.name != SHARED and not p.name.startswith("_") and (p / "__init__.py").is_file()
+        if p.is_dir() and p.name != COMMON and not p.name.startswith("_") and (p / "__init__.py").is_file()
     )
 
 
@@ -75,28 +75,28 @@ def names_runtime(path: Path, driver: str) -> bool:
 def violations() -> dict[str, str]:
     found: dict[str, str] = {}
     known = drivers()
-    for path in modules(SHARED):
+    for path in modules(COMMON):
         foreign = imported_packages(path) & set(known)
         if foreign:
-            found[rel(path)] = f"the shared core imports a driver ({', '.join(sorted(foreign))}) — it must know none"
+            found[relative(path)] = f"the shared core imports a driver ({', '.join(sorted(foreign))}) — it must know none"
     for driver in known:
         for path in modules(driver):
             imported = imported_packages(path)
             others = imported & (set(known) - {driver})
             if others:
-                found[rel(path)] = f"driver {driver} imports driver {', '.join(sorted(others))} — drivers are strangers"
+                found[relative(path)] = f"driver {driver} imports driver {', '.join(sorted(others))} — drivers are strangers"
                 continue
             if path.name == "__init__.py" or not path.stem.isidentifier():
                 continue
             if driver not in imported and not names_runtime(path, driver):
-                found[rel(path)] = (
+                found[relative(path)] = (
                     f"imports nothing of the {driver} driver and never names it — neutral code "
-                    f"in a driver belongs in runtimes/{SHARED}"
+                    f"in a driver belongs in runtimes/{COMMON}"
                 )
     return found
 
 
-def rel(path: Path) -> str:
+def relative(path: Path) -> str:
     return path.relative_to(RUNTIMES).as_posix()
 
 

@@ -53,6 +53,14 @@ impi agent list          # profiles the engine can see
 impi health              # Mattermost reachable + the agents dir
 ```
 
+The whole profile set is refused — no agent starts, `impi health` shows the
+line — when a profile is laid out the old way or has no personality:
+`SYSTEM.md is at …/.pi/SYSTEM.md; it lives beside agent.yaml now` (and the same
+for `skill <name> is at …/.pi/skills/<name>`) means move the file where the
+message says; `no SYSTEM.md beside it — the agent's personality is missing`
+means write one. Since v0.62.0 a profile is `agent.yaml` + `SYSTEM.md` +
+`skills/<name>/`, and `.pi/` holds only `pi`'s own files.
+
 An agent is skipped at startup, with a log line, when:
 
 - **no token** — `AGENTS_MM_TOKEN__<NAME>`, or the Slack pair, or the unsuffixed
@@ -217,7 +225,16 @@ agent-containers skill's "forgot everything" diagnosis does not apply.
 - **An agent answers but remembers nothing of an old conversation** — besides
   a skipped migration (agent containers), `SESSION_RETENTION_DAYS` may have
   forgotten it at startup: the log says `forgot N conversation(s) idle for D+
-  days`, and only idle ones go.
+  days`, and only idle ones go. Memory lives under `{DATA_DIR}/sessions/<agent>/`
+  (`pi-sessions/` before v0.62.0 — moved at the first start, the log says
+  `moved conversation memory from … to …`).
+- **`PI_… is not read any more — the setting is RUNTIME_…`** in the log or
+  from `impi health` — a setting renamed in v0.62.0 is still in `.env` under
+  its old name; its value is ignored (the default applies) until the line is
+  renamed. The seven: `RUNTIME_SESSION_DIR`, `RUNTIME_TIMEOUT`,
+  `RUNTIME_MAX_CONCURRENT_SESSIONS`, `RUNTIME_MAX_SESSIONS_PER_AGENT`,
+  `RUNTIME_SESSION_IDLE_TTL`, `RUNTIME_ACQUIRE_TIMEOUT_S`,
+  `RUNTIME_EVICT_IDLE_ON_PRESSURE`.
 
 ## 3. A tool is missing or refused
 

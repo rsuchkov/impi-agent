@@ -18,6 +18,26 @@ was built. Check, in order:
 - **`AGENTS_ENABLED`** — if set, only the listed names run. Empty = all found.
 - For the bundled `support` agent, set `AGENTS_MM_TOKEN__SUPPORT`.
 
+## "SYSTEM.md is at …/.pi/SYSTEM.md; it lives beside agent.yaml now"
+
+A profile from before v0.62.0. The personality and the agent's own skills moved
+out of `.pi/` to the profile root: move `.pi/SYSTEM.md` to `SYSTEM.md` and each
+`.pi/skills/<name>` to `skills/<name>` (`.pi/` keeps `pi`'s own files —
+`settings.json`, a permission policy). The engine refuses the profile until
+then, naming the file and where to put it; a profile with no `SYSTEM.md` at all
+is refused too ("the agent's personality is missing") — it used to run on
+`pi`'s own coding prompt without a word. A skill listed as a path
+(`skills: [.pi/skills/hello]`) is not checked: write the bare name (`hello`).
+
+## "PI_SESSION_IDLE_TTL is not read any more — the setting is RUNTIME_SESSION_IDLE_TTL"
+
+The runtime's knobs lost its name in v0.62.0 (`RUNTIME_SESSION_DIR`,
+`RUNTIME_TIMEOUT`, `RUNTIME_MAX_CONCURRENT_SESSIONS`,
+`RUNTIME_MAX_SESSIONS_PER_AGENT`, `RUNTIME_SESSION_IDLE_TTL`,
+`RUNTIME_ACQUIRE_TIMEOUT_S`, `RUNTIME_EVICT_IDLE_ON_PRESSURE`; `PI_BIN` stays).
+The old name is a signpost, not an alias: its value is ignored and the default
+applies until the line in `.env` is renamed. `impi health` says the same.
+
 ## `pi` not found / turns fail immediately
 
 `pi` must be on `PATH` (`npm i -g @earendil-works/pi-coding-agent`, needs Node), or
@@ -397,7 +417,9 @@ sweeps any orphaned `pi` processes left by a previous hard kill.
 ## Inspecting or clearing session state
 
 The inventory maps conversations to `pi` session ids (it is inventory, not the
-source of truth — `pi`'s on-disk memory is). The commands below read whichever
+source of truth — `pi`'s on-disk memory is, under `{DATA_DIR}/sessions/<agent>/`;
+a deployment from before v0.62.0 finds its `pi-sessions/` moved there at the
+first start). The commands below read whichever
 backend the deployment configured, so they answer the same either way; see
 [storage.md](storage.md). To list or clean up sessions:
 
