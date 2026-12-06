@@ -345,13 +345,15 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   application and its runtime processes write is theirs alone. Then, once the
   session store is open and before the runtime starts, await
   `prepare_runtime_storage(settings, store)` (`crucible.runtime_storage`):
-  - it creates the runtime's credential and models store in its agent
-    directory (`PI_CODING_AGENT_DIR`) when they are missing. A confined
-    process may only read them, so it could not create them itself;
   - it moves conversation memory kept side by side into a directory per
     conversation;
   - it forgets conversations idle past `SESSION_RETENTION_DAYS` — their files
     too, given `attachments=`.
+
+  Beside it, `prepare_runtime_agent_dir(runtime_agent_dir())`
+  (`crucible.runtimes.pi.storage`) creates the runtime's credential and models
+  store in its agent directory (`PI_CODING_AGENT_DIR`) when they are missing.
+  A confined process may only read them, so it could not create them itself.
 
   A conversation's files have a life of their own besides:
   `crucible.attachment_retention.run_attachment_sweeps(attachments, sessions,
@@ -363,12 +365,13 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   Every step is housekeeping: a failure is logged and the application carries
   on. The runtime takes a lock beside its credential before every model call,
   so the agent directory must be writable. On a read-only root, point
-  `PI_CODING_AGENT_DIR` at a writable volume and pass
-  `models_from=Path("/app/models.json")` — your image's model definitions,
-  which the runtime reads from its agent directory alone: the file is copied
-  there when the directory has none, and left alone once it is (an operator
-  may have edited it). The function logs an ERROR naming the directory when it
-  is not writable.
+  `PI_CODING_AGENT_DIR` at a writable volume and call
+  `provide_model_definitions(runtime_agent_dir(), Path("/app/models.json"))` —
+  your image's model definitions, which the runtime reads from its agent
+  directory alone: the file is copied there when the directory has none, and
+  left alone once it is (an operator may have edited it).
+  `prepare_runtime_agent_dir` logs an ERROR naming the directory when it is
+  not writable.
 - **Replaying a conversation the runtime forgot.** The runtime's memory is a
   session on its disk; a pod rescheduled without that disk, an idle session
   evicted, an operator's `reset` all leave a conversation the store knows and

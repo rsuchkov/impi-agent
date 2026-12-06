@@ -4,6 +4,7 @@ import pytest
 
 from crucible.ports.agent.events import ToolFinished, ToolStarted
 from crucible.ports.agent.ui import UiOutcome, UiRequest
+from crucible.runtimes.common.limits import TurnLimits
 from crucible.runtimes.pi.errors import PiProcessError, PiTimeout
 from crucible.runtimes.pi.protocol import PiEvent
 from crucible.runtimes.pi.session import PiRpcSession
@@ -63,7 +64,7 @@ async def test_prompt_returns_aggregated_text_and_tool_calls() -> None:
     session = PiRpcSession(transport)
     session.start()
 
-    result = await session.prompt("hi", timeout=1.0)
+    result = await session.prompt("hi", limits=TurnLimits(timeout=1.0))
 
     assert result.text == "Hello"
     assert result.tool_calls == ["list_agents"]
@@ -88,7 +89,7 @@ async def test_text_falls_back_to_agent_end_messages() -> None:
     session = PiRpcSession(transport)
     session.start()
 
-    result = await session.prompt("x", timeout=1.0)
+    result = await session.prompt("x", limits=TurnLimits(timeout=1.0))
     assert result.text == "from agent_end"
 
 
@@ -119,7 +120,7 @@ async def test_agent_end_fallback_skips_thinking_blocks() -> None:
     session = PiRpcSession(transport)
     session.start()
 
-    result = await session.prompt("x", timeout=1.0)
+    result = await session.prompt("x", limits=TurnLimits(timeout=1.0))
     assert result.text == "visible answer"
     assert result.stop_reason == "stop"
 
@@ -130,8 +131,8 @@ async def test_follow_up_uses_follow_up_command() -> None:
     session = PiRpcSession(transport)
     session.start()
 
-    await session.prompt("one", timeout=1.0)
-    await session.follow_up("two", timeout=1.0)
+    await session.prompt("one", limits=TurnLimits(timeout=1.0))
+    await session.follow_up("two", limits=TurnLimits(timeout=1.0))
 
     assert transport.sent_types() == ["prompt", "follow_up"]
 
@@ -142,7 +143,7 @@ async def test_timeout_aborts_and_raises() -> None:
     session.start()
 
     with pytest.raises(PiTimeout):
-        await session.prompt("stuck", timeout=0.05)
+        await session.prompt("stuck", limits=TurnLimits(timeout=0.05))
 
     assert "abort" in transport.sent_types()
 
@@ -155,10 +156,10 @@ async def test_session_is_poisoned_after_timeout() -> None:
     session.start()
 
     with pytest.raises(PiTimeout):
-        await session.prompt("stuck", timeout=0.05)
+        await session.prompt("stuck", limits=TurnLimits(timeout=0.05))
 
     with pytest.raises(PiProcessError, match="poisoned"):
-        await session.prompt("next", timeout=1.0)
+        await session.prompt("next", limits=TurnLimits(timeout=1.0))
 
 
 async def test_retry_agent_end_does_not_finish_turn() -> None:
@@ -182,7 +183,7 @@ async def test_retry_agent_end_does_not_finish_turn() -> None:
     session = PiRpcSession(transport)
     session.start()
 
-    result = await session.prompt("hi", timeout=1.0)
+    result = await session.prompt("hi", limits=TurnLimits(timeout=1.0))
     assert result.text == "final answer"
 
 
@@ -212,7 +213,7 @@ async def test_llm_error_raises_process_error() -> None:
     session.start()
 
     with pytest.raises(PiProcessError, match="Connection error"):
-        await session.prompt("hi", timeout=1.0)
+        await session.prompt("hi", limits=TurnLimits(timeout=1.0))
 
 
 async def test_process_exit_raises_process_error() -> None:
@@ -226,7 +227,7 @@ async def test_process_exit_raises_process_error() -> None:
     session.start()
 
     with pytest.raises(PiProcessError):
-        await session.prompt("boom", timeout=1.0)
+        await session.prompt("boom", limits=TurnLimits(timeout=1.0))
 
 
 async def test_response_failure_raises_process_error() -> None:
@@ -248,7 +249,7 @@ async def test_response_failure_raises_process_error() -> None:
     session.start()
 
     with pytest.raises(PiProcessError, match="model not found"):
-        await session.prompt("x", timeout=1.0)
+        await session.prompt("x", limits=TurnLimits(timeout=1.0))
 
 
 async def test_extension_ui_request_allows_allowlisted_tool() -> None:
@@ -366,9 +367,9 @@ async def test_ui_request_bridge_failure_defaults_to_cancelled() -> None:
 
 
 async def test_turn_timeout_pauses_while_bridge_awaits_human(monkeypatch) -> None:
-    from crucible.runtimes.pi import session as session_module
+    from crucible.runtimes.common import limits as limits_module
 
-    monkeypatch.setattr(session_module, "_TURN_POLL_INTERVAL", 0.02)
+    monkeypatch.setattr(limits_module, "POLL_INTERVAL", 0.02)
     transport = FakeTransport()
     release = asyncio.Event()
 
@@ -389,7 +390,7 @@ async def test_turn_timeout_pauses_while_bridge_awaits_human(monkeypatch) -> Non
     session = PiRpcSession(transport, ui_bridge=_BlockingBridge(), session_id="a--c")
     session.start()
 
-    turn = asyncio.ensure_future(session.prompt("hi", timeout=0.1))
+    turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=0.1)))
     # Well past the 0.1s turn timeout, but the bridge is still blocking: no timeout.
     await asyncio.sleep(0.3)
     assert not turn.done()
@@ -403,14 +404,14 @@ async def test_pause_clock_holds_the_timeout_until_the_last_waiter_leaves(monkey
     """The pause the tool server takes while its gate waits — reentrant, because
     the bridge may be waiting on the same person at the same time, and the
     clock must not restart when the inner of two waits ends."""
-    from crucible.runtimes.pi import session as session_module
+    from crucible.runtimes.common import limits as limits_module
 
-    monkeypatch.setattr(session_module, "_TURN_POLL_INTERVAL", 0.02)
+    monkeypatch.setattr(limits_module, "POLL_INTERVAL", 0.02)
     transport = FakeTransport()  # never answers
     session = PiRpcSession(transport)
     session.start()
 
-    turn = asyncio.ensure_future(session.prompt("hi", timeout=0.1))
+    turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=0.1)))
     async with session.pause_clock():
         async with session.pause_clock():
             await asyncio.sleep(0.2)
@@ -437,7 +438,7 @@ async def test_cancel_interrupts_the_turn_and_keeps_the_session_usable() -> None
     transport._reactor = react
     session = PiRpcSession(transport)
     session.start()
-    turn = asyncio.ensure_future(session.prompt("hi", timeout=5.0))
+    turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=5.0)))
     await _wait_until(lambda: "prompt" in transport.sent_types())
 
     assert await session.cancel(timeout=1.0) is True
@@ -446,14 +447,14 @@ async def test_cancel_interrupts_the_turn_and_keeps_the_session_usable() -> None
 
     # Not poisoned: the next turn runs as usual.
     transport._reactor = _normal_turn_reactor(transport, text="Next")
-    assert (await session.prompt("again", timeout=5.0)).text == "Next"
+    assert (await session.prompt("again", limits=TurnLimits(timeout=5.0))).text == "Next"
 
 
 async def test_cancel_says_so_when_the_runtime_does_not_end_the_turn() -> None:
     transport = FakeTransport()  # ignores the abort; the turn never ends
     session = PiRpcSession(transport)
     session.start()
-    turn = asyncio.ensure_future(session.prompt("hi", timeout=5.0))
+    turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=5.0)))
     await _wait_until(lambda: "prompt" in transport.sent_types())
 
     assert await session.cancel(timeout=0.05) is False
@@ -476,7 +477,7 @@ async def test_close_fails_in_flight_turn() -> None:
     session = PiRpcSession(transport)
     session.start()
 
-    task = asyncio.ensure_future(session.prompt("hang", timeout=5.0))
+    task = asyncio.ensure_future(session.prompt("hang", limits=TurnLimits(timeout=5.0)))
     await asyncio.sleep(0.02)
     await session.close()
 
@@ -490,7 +491,7 @@ async def test_busy_reflects_in_flight_turn() -> None:
     session.start()
 
     assert not session.busy
-    task = asyncio.ensure_future(session.prompt("hang", timeout=5.0))
+    task = asyncio.ensure_future(session.prompt("hang", limits=TurnLimits(timeout=5.0)))
     await asyncio.sleep(0.02)
     assert session.busy
     await session.close()
@@ -506,7 +507,7 @@ async def test_on_event_callback_receives_events() -> None:
 
     session = PiRpcSession(transport, on_event=lambda ev: seen.append(ev.type))
     session.start()
-    await session.prompt("hi", timeout=1.0)
+    await session.prompt("hi", limits=TurnLimits(timeout=1.0))
 
     assert "agent_start" in seen
     assert "tool_started" in seen  # translated, not the wire's own name
@@ -538,7 +539,7 @@ async def test_tool_activity_crosses_the_port_in_its_neutral_shape() -> None:
     seen: list[object] = []
     session = PiRpcSession(transport)
     session.start()
-    await session.prompt("hi", timeout=1.0, on_event=seen.append)
+    await session.prompt("hi", limits=TurnLimits(timeout=1.0), on_event=seen.append)
 
     started = next(e for e in seen if isinstance(e, ToolStarted))
     finished = next(e for e in seen if isinstance(e, ToolFinished))
@@ -561,7 +562,7 @@ async def test_a_turns_own_listener_wins_over_the_sessions() -> None:
 
     session = PiRpcSession(transport, on_event=lambda ev: session_saw.append(ev.type))
     session.start()
-    await session.prompt("hi", timeout=1.0, on_event=lambda ev: turn_saw.append(ev.type))
+    await session.prompt("hi", limits=TurnLimits(timeout=1.0), on_event=lambda ev: turn_saw.append(ev.type))
 
     assert "tool_started" in turn_saw
     assert session_saw == []
@@ -571,7 +572,7 @@ async def test_cancel_of_a_turn_on_a_dead_process_does_not_raise() -> None:
     transport = FakeTransport()
     session = PiRpcSession(transport)
     session.start()
-    turn = asyncio.ensure_future(session.prompt("hi", timeout=5.0))
+    turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=5.0)))
     await _wait_until(lambda: "prompt" in transport.sent_types())
     transport.closed = True  # stdin is gone: an abort cannot be delivered
 
@@ -615,7 +616,7 @@ async def test_an_abort_the_session_asked_for_is_a_cancelled_turn_however_it_is_
             _aborted_turn_end(transport)
 
     transport._reactor = react
-    turn = asyncio.ensure_future(session.prompt("hi", timeout=2.0))
+    turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=2.0)))
     await asyncio.sleep(0.01)
     await session.abort()
     result = await turn
@@ -630,7 +631,7 @@ async def test_the_same_words_without_an_abort_from_the_session_are_a_failure() 
     session = PiRpcSession(transport)
     session.start()
     with pytest.raises(PiProcessError, match="aborted"):
-        await session.prompt("hi", timeout=1.0)
+        await session.prompt("hi", limits=TurnLimits(timeout=1.0))
 
 
 async def test_the_result_names_the_model_that_answered() -> None:
@@ -648,7 +649,7 @@ async def test_the_result_names_the_model_that_answered() -> None:
     transport._reactor = react
     session = PiRpcSession(transport)
     session.start()
-    assert (await session.prompt("x", timeout=1.0)).model == "openai-codex/gpt-5.5"
+    assert (await session.prompt("x", limits=TurnLimits(timeout=1.0))).model == "openai-codex/gpt-5.5"
 
 
 async def test_the_result_sums_what_the_runs_answers_cost() -> None:
@@ -674,7 +675,7 @@ async def test_the_result_sums_what_the_runs_answers_cost() -> None:
     transport._reactor = react
     session = PiRpcSession(transport)
     session.start()
-    result = await session.prompt("x", timeout=1.0)
+    result = await session.prompt("x", limits=TurnLimits(timeout=1.0))
     assert result.usage == TokenUsage(input=300, output=40, cache_read=50, cache_write=10, total=400, cost_usd=0.004)
     transport2 = FakeTransport()
 
@@ -685,7 +686,7 @@ async def test_the_result_sums_what_the_runs_answers_cost() -> None:
     transport2._reactor = quiet
     session2 = PiRpcSession(transport2)
     session2.start()
-    assert (await session2.prompt("x", timeout=1.0)).usage is None
+    assert (await session2.prompt("x", limits=TurnLimits(timeout=1.0))).usage is None
     # A number that is not one (a string, a null, a boolean) counts as 0 — the
     # turn's result is not lost over a field the engine only reports.
     transport3 = FakeTransport()
@@ -698,7 +699,7 @@ async def test_the_result_sums_what_the_runs_answers_cost() -> None:
     transport3._reactor = odd
     session3 = PiRpcSession(transport3)
     session3.start()
-    assert (await session3.prompt("x", timeout=1.0)).usage == TokenUsage()
+    assert (await session3.prompt("x", limits=TurnLimits(timeout=1.0))).usage == TokenUsage()
 
 
 async def test_a_result_without_a_named_model_says_none() -> None:
@@ -710,7 +711,7 @@ async def test_a_result_without_a_named_model_says_none() -> None:
     transport._reactor = react
     session = PiRpcSession(transport)
     session.start()
-    assert (await session.prompt("x", timeout=1.0)).model == ""
+    assert (await session.prompt("x", limits=TurnLimits(timeout=1.0))).model == ""
 
 
 # --- a turn ends when the runtime settles --------------------------------------------
@@ -737,7 +738,7 @@ async def test_a_run_the_runtime_recovers_by_itself_is_part_of_the_turn() -> Non
     session = PiRpcSession(transport)
     session.start()
 
-    result = await session.prompt("hi", timeout=1.0)
+    result = await session.prompt("hi", limits=TurnLimits(timeout=1.0))
     assert result.text == "after compaction"
 
 
@@ -752,7 +753,7 @@ async def test_an_ended_run_does_not_end_the_turn_before_the_runtime_settles() -
     session = PiRpcSession(transport)
     session.start()
     with pytest.raises(PiTimeout):
-        await session.prompt("hi", timeout=0.3)
+        await session.prompt("hi", limits=TurnLimits(timeout=0.3))
 
 
 async def test_a_prompt_an_extension_consumed_ends_the_turn_at_once() -> None:
@@ -767,7 +768,7 @@ async def test_a_prompt_an_extension_consumed_ends_the_turn_at_once() -> None:
     transport._reactor = react
     session = PiRpcSession(transport)
     session.start()
-    result = await session.prompt("/something", timeout=1.0)
+    result = await session.prompt("/something", limits=TurnLimits(timeout=1.0))
     assert result.text == "" and result.tool_calls == []
 
 
@@ -781,7 +782,7 @@ async def test_a_process_gone_after_its_run_ended_still_answers() -> None:
     transport._reactor = react
     session = PiRpcSession(transport)
     session.start()
-    turn = asyncio.ensure_future(session.prompt("hi", timeout=5.0))
+    turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=5.0)))
     await asyncio.sleep(0.05)
     await session.close()
     assert (await turn).text == "kept"
@@ -800,7 +801,7 @@ async def test_a_process_that_exits_after_its_run_ended_still_answers() -> None:
     transport._reactor = react
     session = PiRpcSession(transport)
     session.start()
-    assert (await session.prompt("hi", timeout=5.0)).text == "kept"
+    assert (await session.prompt("hi", limits=TurnLimits(timeout=5.0))).text == "kept"
 
 
 async def test_a_process_that_exits_mid_run_is_a_failure() -> None:
@@ -809,7 +810,7 @@ async def test_a_process_that_exits_mid_run_is_a_failure() -> None:
     session = PiRpcSession(transport)
     session.start()
     with pytest.raises(PiProcessError, match="exited unexpectedly"):
-        await session.prompt("hi", timeout=5.0)
+        await session.prompt("hi", limits=TurnLimits(timeout=5.0))
 
 
 async def test_a_settle_with_no_run_behind_it_is_not_an_answer() -> None:
@@ -818,7 +819,7 @@ async def test_a_settle_with_no_run_behind_it_is_not_an_answer() -> None:
     session = PiRpcSession(transport)
     session.start()
     with pytest.raises(PiProcessError, match="settled without ending a run"):
-        await session.prompt("hi", timeout=1.0)
+        await session.prompt("hi", limits=TurnLimits(timeout=1.0))
 
 
 def _remark_then_tool_reactor(transport: FakeTransport, *, remark: str, tools=("search",), answer: str | None):
@@ -856,7 +857,7 @@ async def test_a_remark_before_a_call_is_progress_and_the_answer_is_what_follows
     session.start()
     seen: list[object] = []
 
-    result = await session.prompt("hi", timeout=1.0, on_event=seen.append)
+    result = await session.prompt("hi", limits=TurnLimits(timeout=1.0), on_event=seen.append)
 
     assert result.text == "Here are the transitions."  # the remark is not in the answer
     progress = [e for e in seen if isinstance(e, TextProgress)]
@@ -872,7 +873,7 @@ async def test_silence_after_the_last_call_falls_back_to_the_last_remark() -> No
     session = PiRpcSession(transport)
     session.start()
 
-    result = await session.prompt("hi", timeout=1.0)
+    result = await session.prompt("hi", limits=TurnLimits(timeout=1.0))
 
     assert result.text == "Done, the comment is posted."
     assert result.tool_calls == ["search"]
@@ -901,14 +902,14 @@ async def test_a_run_the_length_limit_ended_is_truncated_with_or_without_text() 
     transport._reactor = _length_reactor(transport, text="The transitions are: To Do →")
     session = PiRpcSession(transport)
     session.start()
-    cut = await session.prompt("hi", timeout=1.0)
+    cut = await session.prompt("hi", limits=TurnLimits(timeout=1.0))
     assert cut.text == "The transitions are: To Do →" and cut.truncated and cut.stop_reason == "length"
 
     transport = FakeTransport()
     transport._reactor = _length_reactor(transport, text=None)  # 8k tokens of thinking, no answer
     session = PiRpcSession(transport)
     session.start()
-    nothing = await session.prompt("hi", timeout=1.0)
+    nothing = await session.prompt("hi", limits=TurnLimits(timeout=1.0))
     assert nothing.text == "" and nothing.truncated  # not an empty answer: the limit ate it
 
 
@@ -929,7 +930,7 @@ async def test_a_process_that_says_nothing_is_stalled_unless_a_tool_is_running()
     session = PiRpcSession(transport)
     session.start()
     with pytest.raises(PiStalled, match="reported nothing"):
-        await session.prompt("hi", timeout=5.0, idle_timeout=0.1)  # long before the 5 s ceiling
+        await session.prompt("hi", limits=TurnLimits(timeout=5.0, idle_timeout=0.1))  # long before the 5 s ceiling
     assert "abort" in transport.sent_types()
 
     # A tool in flight is work the process waits on, not silence of its own:
@@ -939,7 +940,7 @@ async def test_a_process_that_says_nothing_is_stalled_unless_a_tool_is_running()
     session = PiRpcSession(transport)
     session.start()
     with pytest.raises(PiTimeout) as ended:
-        await session.prompt("hi", timeout=0.7, idle_timeout=0.1)
+        await session.prompt("hi", limits=TurnLimits(timeout=0.7, idle_timeout=0.1))
     assert not isinstance(ended.value, PiStalled)  # the ceiling, not the watchdog
 
     # And a process that keeps talking — deltas of text or reasoning — is at
@@ -958,7 +959,7 @@ async def test_a_process_that_says_nothing_is_stalled_unless_a_tool_is_running()
     transport._reactor = lambda command: (asyncio.ensure_future(keep_talking()) if command.get("type") == "prompt" else None)
     session = PiRpcSession(transport)
     session.start()
-    assert (await session.prompt("hi", timeout=5.0, idle_timeout=0.2)).text == "done"
+    assert (await session.prompt("hi", limits=TurnLimits(timeout=5.0, idle_timeout=0.2))).text == "done"
 
 
 async def test_each_answer_of_the_model_crosses_the_port_with_what_it_cost() -> None:
@@ -989,7 +990,7 @@ async def test_each_answer_of_the_model_crosses_the_port_with_what_it_cost() -> 
     seen: list[object] = []
     session = PiRpcSession(transport)
     session.start()
-    await session.prompt("hi", timeout=1.0, on_event=seen.append)
+    await session.prompt("hi", limits=TurnLimits(timeout=1.0), on_event=seen.append)
     answers = [e for e in seen if isinstance(e, ModelCallEnded)]
     assert [(a.index, a.model, a.stop_reason) for a in answers] == [(0, "openai/gpt-5.5", "toolUse"), (1, "", "stop")]
     assert answers[0].usage == TokenUsage(input=100, output=20, cache_read=50, cache_write=0, total=170, cost_usd=0.001)
@@ -1035,7 +1036,7 @@ async def test_a_message_put_to_the_turn_is_read_after_the_calls_in_flight_and_t
     session = PiRpcSession(transport)
     session.start()
     assert await session.steer("too early") is False  # no turn in flight
-    turn = asyncio.ensure_future(session.prompt("Run sleep, then say DONE", timeout=5.0, on_event=seen.append))
+    turn = asyncio.ensure_future(session.prompt("Run sleep, then say DONE", limits=TurnLimits(timeout=5.0), on_event=seen.append))
     for _ in range(200):
         if any(isinstance(e, ToolStarted) for e in seen):
             break
@@ -1061,9 +1062,9 @@ async def test_what_the_model_wrote_before_reading_the_message_is_its_answer_to_
     usual time."""
     from crucible.ports.agent.events import Answered, MessageRead
     from crucible.ports.agent.runtime import WRAP_UP_NOTE
-    from crucible.runtimes.pi import session as session_module
+    from crucible.runtimes.common import limits as limits_module
 
-    monkeypatch.setattr(session_module, "_TURN_POLL_INTERVAL", 0.02)  # the clocks are read often enough to tell
+    monkeypatch.setattr(limits_module, "POLL_INTERVAL", 0.02)  # the clocks are read often enough to tell
     transport = FakeTransport()
     seen: list[object] = []
     notes = 0
@@ -1091,7 +1092,7 @@ async def test_what_the_model_wrote_before_reading_the_message_is_its_answer_to_
     transport._reactor = react
     session = PiRpcSession(transport)
     session.start()
-    turn = asyncio.ensure_future(session.prompt("Count to 60", timeout=5.0, on_event=seen.append, wrap_up_after=0.3))
+    turn = asyncio.ensure_future(session.prompt("Count to 60", limits=TurnLimits(timeout=5.0, wrap_up_after=0.3), on_event=seen.append))
     await asyncio.sleep(0.5)  # past the wrap-up time: the note went once, the run goes on
     assert notes == 1
     before = asyncio.get_running_loop().time()
@@ -1107,9 +1108,9 @@ async def test_what_the_model_wrote_before_reading_the_message_is_its_answer_to_
 
 async def test_a_message_read_before_the_wrap_up_time_leaves_the_note_to_its_time(monkeypatch) -> None:
     from crucible.ports.agent.runtime import WRAP_UP_NOTE
-    from crucible.runtimes.pi import session as session_module
+    from crucible.runtimes.common import limits as limits_module
 
-    monkeypatch.setattr(session_module, "_TURN_POLL_INTERVAL", 0.02)
+    monkeypatch.setattr(limits_module, "POLL_INTERVAL", 0.02)
     transport = FakeTransport()
     noted_at: list[float] = []
 
@@ -1133,7 +1134,7 @@ async def test_a_message_read_before_the_wrap_up_time_leaves_the_note_to_its_tim
     session = PiRpcSession(transport)
     session.start()
     started = asyncio.get_running_loop().time()
-    turn = asyncio.ensure_future(session.prompt("Work", timeout=5.0, wrap_up_after=0.5))
+    turn = asyncio.ensure_future(session.prompt("Work", limits=TurnLimits(timeout=5.0, wrap_up_after=0.5)))
     await asyncio.sleep(0.15)
     assert await session.steer("also this") is True  # read early: the note is not moved later
     result = await turn
@@ -1162,7 +1163,7 @@ async def test_a_message_the_run_ended_without_reading_is_taken_back_out_of_the_
     transport._reactor = react
     session = PiRpcSession(transport)
     session.start()
-    turn = asyncio.ensure_future(session.prompt("Say HELLO", timeout=5.0))
+    turn = asyncio.ensure_future(session.prompt("Say HELLO", limits=TurnLimits(timeout=5.0)))
     for _ in range(200):
         if transport.sent and transport.sent[0].get("type") == "prompt" and session._turn is not None and session._turn.text_parts:  # noqa: SLF001
             break
@@ -1186,7 +1187,7 @@ async def test_a_message_the_run_ended_without_reading_is_taken_back_out_of_the_
     transport2._reactor = plain
     session2 = PiRpcSession(transport2)
     session2.start()
-    assert (await session2.prompt("x", timeout=1.0)).unread == ()
+    assert (await session2.prompt("x", limits=TurnLimits(timeout=1.0))).unread == ()
     await asyncio.sleep(0.01)
     assert transport2.sent_types() == ["prompt"]
 
@@ -1216,7 +1217,7 @@ async def test_an_answer_already_out_is_not_the_result_again() -> None:
     transport._reactor = react
     session = PiRpcSession(transport)
     session.start()
-    turn = asyncio.ensure_future(session.prompt("Tell me", timeout=5.0, on_event=seen.append))
+    turn = asyncio.ensure_future(session.prompt("Tell me", limits=TurnLimits(timeout=5.0), on_event=seen.append))
     for _ in range(200):
         if session._turn is not None and session._turn.text_parts:  # noqa: SLF001
             break
@@ -1254,7 +1255,7 @@ async def test_a_turn_over_its_token_budget_is_told_once_and_stopped_a_quarter_p
     session = PiRpcSession(transport)
     session.start()
     with pytest.raises(PiOverBudget, match="spent 1400 tokens against a budget of 1000"):
-        await session.prompt("hi", timeout=5.0, tokens_per_turn=1000)
+        await session.prompt("hi", limits=TurnLimits(timeout=5.0, tokens_per_turn=1000))
     assert steers == [BUDGET_NOTE]
     assert "abort" in transport.sent_types()  # the turn was aborted, the session is poisoned
 
@@ -1272,7 +1273,7 @@ async def test_a_turn_within_its_token_budget_is_told_nothing() -> None:
     transport._reactor = react
     session = PiRpcSession(transport)
     session.start()
-    result = await session.prompt("hi", timeout=5.0, tokens_per_turn=1000)
+    result = await session.prompt("hi", limits=TurnLimits(timeout=5.0, tokens_per_turn=1000))
     assert result.text == "fine" and "steer" not in transport.sent_types()
 
 
@@ -1294,7 +1295,7 @@ async def test_a_long_turn_is_told_once_to_wrap_up_and_the_answer_it_then_gives_
     session = PiRpcSession(transport)
     session.start()
 
-    result = await session.prompt("hi", timeout=5.0, wrap_up_after=0.1)
+    result = await session.prompt("hi", limits=TurnLimits(timeout=5.0, wrap_up_after=0.1))
 
     assert result.text == "Done so far: A. Left: B."
     assert transport.sent_types().count("steer") == 1

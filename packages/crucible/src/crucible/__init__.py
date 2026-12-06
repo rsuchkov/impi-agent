@@ -1,5 +1,5 @@
-"""crucible — a reusable agent runtime over the pi coding agent: the runtime
-driver, profile loading, chat gateways (Mattermost, Slack), the typed-tool
+"""crucible — a reusable engine for chat agents: the runtime drivers and what
+they share, profile loading, chat gateways (Mattermost, Slack), the typed-tool
 framework and the interactivity/confirmation machinery. Applications compose
 these ports into a bot."""
 

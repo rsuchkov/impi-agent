@@ -3,8 +3,8 @@ hand (``session_retention.purge_idle`` forgets it by age, ``RuntimeControl.reset
 when an application starts a conversation over).
 
 Deletes all of a conversation in one motion — the inventory row, the runtime's
-on-disk session files (`{pi_session_dir}/{agent}/{runtime_session_id}/`, as
-``runtimes.pi.spawn.conversation_memory_dir`` spells it), the files it
+on-disk session files (`{session_dir}/{agent}/{runtime_session_id}/`, as
+``runtimes.common.memory.conversation_memory_dir`` spells it), the files it
 received, and the conversations the agents it asked keep for it (an agent with
 ``delegation_session: per_conversation`` runs this conversation's tasks under
 ``per_conversation_key``). Deleting only one part silently resets or orphans
@@ -28,7 +28,7 @@ from pathlib import Path
 from crucible.attachments import AttachmentStore
 from crucible.config import Settings, load_settings
 from crucible.ports.delegation import per_conversation_key
-from crucible.runtimes.pi.spawn import forget_conversation_memory, session_files
+from crucible.runtimes.common.memory import forget_conversation_memory, session_files
 from crucible.session_retention import purge_idle
 from crucible.store import open_store
 from crucible.store.base import SessionRecord, Store
@@ -81,7 +81,7 @@ async def cmd_delete(settings: Settings, store: Store, args: argparse.Namespace)
     tasks = await store.delete_tasks(record.agent, conversation_id=record.conversation_id)
     print(
         f"deleted {record.agent}/{record.conversation_id} "
-        f"(pi files removed: {removed}, attachments: {files}, scheduled tasks: {tasks})"
+        f"(memory files removed: {removed}, attachments: {files}, scheduled tasks: {tasks})"
     )
     # The conversations other agents keep for this one's tasks go with it too.
     key = per_conversation_key(record.agent, record.conversation_id)
@@ -90,7 +90,7 @@ async def cmd_delete(settings: Settings, store: Store, args: argparse.Namespace)
             continue
         removed = _forget_memory(settings, asked)
         files = await attachments.forget(asked.agent, asked.conversation_id) if attachments is not None else 0
-        print(f"deleted {asked.agent}'s conversation for it (pi files removed: {removed}, attachments: {files})")
+        print(f"deleted {asked.agent}'s conversation for it (memory files removed: {removed}, attachments: {files})")
 
 
 async def cmd_purge_idle(settings: Settings, store: Store, args: argparse.Namespace) -> None:
@@ -119,7 +119,7 @@ def main() -> None:
     p_list.add_argument("--agent", default=None)
     p_list.set_defaults(func=cmd_list)
 
-    p_del = sub.add_parser("delete", help="delete one session (DB row + pi files)")
+    p_del = sub.add_parser("delete", help="delete one session (DB row + memory files)")
     p_del.add_argument("agent")
     p_del.add_argument("conversation_id")
     p_del.set_defaults(func=cmd_delete)

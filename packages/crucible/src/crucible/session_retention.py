@@ -3,15 +3,15 @@ the files it received.
 
 All of it in one motion — deleting only one part silently resets or orphans a
 conversation. The one place this is done: the sessions command and an
-application that purges at startup both call it. Like ``sessions_cli``, it
-knows where the runtime keeps a conversation's memory.
+application that purges at startup both call it. Where a conversation's memory
+lives is ``runtimes.common.memory``'s to say.
 """
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from crucible.attachments import AttachmentStore
-from crucible.runtimes.pi.spawn import forget_conversation_memory
+from crucible.runtimes.common.memory import forget_conversation_memory
 from crucible.store.base import SessionRecord, SessionStore, idle_before
 from crucible.tool_manifests import forget_session_manifest
 

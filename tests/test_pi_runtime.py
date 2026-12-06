@@ -12,13 +12,16 @@ from typing import cast
 import pytest
 
 from crucible.ports.agent.envelope import ENVELOPE_NOTE
+from crucible.ports.agent.errors import AgentBusy
 from crucible.ports.agent.runtime import PromptImage, RuntimeStats
-from crucible.runtimes.pi.errors import PiProcessError, PiTimeout
+from crucible.runtimes.common.limits import TurnLimits
+from crucible.runtimes.common.memory import migrate_session_layout, session_files
+from crucible.runtimes.common.memory import safe_session_id as _safe_session_id
+from crucible.runtimes.common.pool import ManagedSession
+from crucible.runtimes.pi.errors import PiProcessError
 from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.runtime import PiRuntime, SessionFactory
 from crucible.runtimes.pi.session import PiResult, PiRpcSession
-from crucible.runtimes.pi.spawn import migrate_session_layout, session_files
-from crucible.runtimes.pi.spawn import safe_session_id as _safe_session_id
 
 
 class FakeSession:
@@ -29,6 +32,7 @@ class FakeSession:
         self.started = False
         self.closed = False
         self.busy = False
+        self.usable = True
         # The real session's: the id its process proves itself under ("" =
         # none issued by this fake).
         self.proof_session_id = ""
@@ -43,20 +47,22 @@ class FakeSession:
         self.started = True
 
     async def prompt(
-        self, message: str, *, timeout: float, images: Sequence[PromptImage] = (),
-        on_event: object = None, idle_timeout: float = 0.0, wrap_up_after: float = 0.0,
-        tokens_per_turn: int = 0,
+        self, message: str, *, limits: TurnLimits, images: Sequence[PromptImage] = (),
+        on_event: object = None,
     ) -> PiResult:
         self.calls.append(("prompt", message))
         self.images = list(images)
         self.callbacks.append(on_event)
-        self.limits = (timeout, idle_timeout, wrap_up_after, tokens_per_turn)
+        self.limits = limits
         if self._prompt_error is not None:
+            # The real session is left unusable by a timeout or its process's
+            # death — what the pool reads to drop it.
+            self.usable = False
             raise self._prompt_error
         return self._result
 
     async def follow_up(
-        self, message: str, *, timeout: float, images: Sequence[PromptImage] = (),
+        self, message: str, *, limits: TurnLimits, images: Sequence[PromptImage] = (),
         on_event: object = None,
     ) -> PiResult:
         self.calls.append(("follow_up", message))
@@ -163,7 +169,7 @@ async def test_stateful_failure_drops_session_but_keeps_lock_object() -> None:
 
     with pytest.raises(PiProcessError):
         await rt.run_stateful(profile, "assistant--T1", "x")
-    lock_after_drop = rt._locks.get("assistant--T1")
+    lock_after_drop = rt._pool._locks.get("assistant--T1")
     assert lock_after_drop is not None  # lock survives the drop...
 
     await rt.run_stateful(profile, "assistant--T1", "y")
@@ -172,7 +178,7 @@ async def test_stateful_failure_drops_session_but_keeps_lock_object() -> None:
     assert bad.closed
     # ...and the SAME object keeps serializing the conversation afterwards:
     # a waiter queued on it and a newcomer must never hold different locks.
-    assert rt._locks.get("assistant--T1") is lock_after_drop
+    assert rt._pool._locks.get("assistant--T1") is lock_after_drop
 
 
 async def test_per_session_lock_serializes_turns() -> None:
@@ -180,9 +186,8 @@ async def test_per_session_lock_serializes_turns() -> None:
 
     class SlowSession(FakeSession):
         async def prompt(
-            self, message: str, *, timeout: float, images: Sequence[PromptImage] = (),
-            on_event: object = None, idle_timeout: float = 0.0, wrap_up_after: float = 0.0,
-        tokens_per_turn: int = 0,
+            self, message: str, *, limits: TurnLimits, images: Sequence[PromptImage] = (),
+            on_event: object = None,
         ) -> PiResult:
             order.append(f"start:{message}")
             await asyncio.sleep(0.02)
@@ -230,9 +235,9 @@ async def test_drop_agent_sessions_drops_idle_skips_busy_and_scopes_by_agent() -
     dropped = await rt.drop_agent_sessions("assistant")
 
     assert dropped == 1  # only the idle assistant session
-    assert a1.closed and "assistant--T1" not in rt._sessions
-    assert not a2.closed and "assistant--T2" in rt._sessions  # busy one respawns later
-    assert not other.closed and "developer--T1" in rt._sessions  # other agent untouched
+    assert a1.closed and "assistant--T1" not in rt._pool._sessions
+    assert not a2.closed and "assistant--T2" in rt._pool._sessions  # busy one respawns later
+    assert not other.closed and "developer--T1" in rt._pool._sessions  # other agent untouched
 
 
 async def test_drop_agent_sessions_returns_zero_for_unknown_agent() -> None:
@@ -240,7 +245,7 @@ async def test_drop_agent_sessions_returns_zero_for_unknown_agent() -> None:
     await rt.run_stateful(_profile(), "assistant--T1", "x")
 
     assert await rt.drop_agent_sessions("nobody") == 0
-    assert "assistant--T1" in rt._sessions
+    assert "assistant--T1" in rt._pool._sessions
 
 
 async def test_close_drops_all_sessions() -> None:
@@ -273,27 +278,26 @@ async def test_reaper_drops_idle_and_never_used_sessions_but_not_busy() -> None:
     await rt.run_stateful(profile, "assistant--used", "x")
     # Simulate a session that was created but whose first turn never succeeded,
     # and a session stuck in a long turn.
-    from crucible.runtimes.pi.runtime import _ManagedSession
 
-    old = rt._now() - 100.0
-    rt._sessions["assistant--used"].last_used = old
-    rt._sessions["assistant--never"] = _ManagedSession(
+    old = rt._pool._now() - 100.0
+    rt._pool._sessions["assistant--used"].last_used = old
+    rt._pool._sessions["assistant--never"] = ManagedSession(
         session=cast(PiRpcSession, never_used), agent="assistant", created_at=old
     )
-    rt._sessions["assistant--busy"] = _ManagedSession(
+    rt._pool._sessions["assistant--busy"] = ManagedSession(
         session=cast(PiRpcSession, busy), agent="assistant", created_at=old
     )
     # _reap_once releases a semaphore permit per drop; take permits for the
     # manually injected sessions so the count stays balanced.
-    await rt._semaphore.acquire()
-    await rt._semaphore.acquire()
+    await rt._pool._semaphore.acquire()
+    await rt._pool._semaphore.acquire()
 
-    await rt._reap_once()
+    await rt._pool._reap_once()
 
     assert used.closed  # idle past TTL
     assert never_used.closed  # last_used == 0 must not mean immortal
     assert not busy.closed  # in-flight turn is never reaped
-    assert "assistant--busy" in rt._sessions
+    assert "assistant--busy" in rt._pool._sessions
 
 
 # --- spawn argument construction ----------------------------------------------
@@ -473,17 +477,17 @@ async def test_a_turn_does_not_wait_forever_for_a_free_slot() -> None:
         [FakeSession(), FakeSession()], max_concurrent_sessions=1,
         evict_idle_on_pressure=False,
     )
-    rt._acquire_timeout = 0.05
+    rt._pool._acquire_timeout = 0.05
     profile = _profile()
     await rt.run_stateful(profile, "assistant--T1", "one")  # holds the only permit
 
-    with pytest.raises(PiTimeout, match="no runtime slot"):
+    with pytest.raises(AgentBusy, match="no runtime slot"):
         await rt.run_stateful(profile, "assistant--T2", "two")
 
 
 async def test_a_freed_slot_is_taken_by_the_waiting_turn() -> None:
     rt = _runtime_with([FakeSession(), FakeSession()], max_concurrent_sessions=1)
-    rt._acquire_timeout = 5.0
+    rt._pool._acquire_timeout = 5.0
     profile = _profile()
     await rt.run_stateful(profile, "assistant--T1", "one")
     await rt.drop_agent_sessions("assistant")  # releases the permit
@@ -510,7 +514,7 @@ async def test_human_wait_pauses_the_live_session_and_nothing_else() -> None:
 async def test_a_full_pool_drops_the_longest_unused_idle_session() -> None:
     first, second, third = FakeSession(), FakeSession(), FakeSession()
     rt = _runtime_with([first, second, third], max_concurrent_sessions=2)
-    rt._acquire_timeout = 0.05
+    rt._pool._acquire_timeout = 0.05
     profile = _profile()
     await rt.run_stateful(profile, "assistant--A", "one")
     await asyncio.sleep(0.01)  # so the two have distinguishable last-used times
@@ -520,18 +524,18 @@ async def test_a_full_pool_drops_the_longest_unused_idle_session() -> None:
 
     assert result.text == "ok"
     assert first.closed and not second.closed  # A was the idlest; B stays warm
-    assert set(rt._sessions) == {"assistant--B", "assistant--C"}
+    assert set(rt._pool._sessions) == {"assistant--B", "assistant--C"}
 
 
 async def test_a_session_with_a_turn_in_flight_is_never_evicted() -> None:
     busy = FakeSession()
     rt = _runtime_with([busy, FakeSession()], max_concurrent_sessions=1)
-    rt._acquire_timeout = 0.05
+    rt._pool._acquire_timeout = 0.05
     profile = _profile()
     await rt.run_stateful(profile, "assistant--A", "one")
     busy.busy = True  # as it would be mid-prompt
 
-    with pytest.raises(PiTimeout, match="no runtime slot"):
+    with pytest.raises(AgentBusy, match="no runtime slot"):
         await rt.run_stateful(profile, "assistant--B", "two")
     assert not busy.closed
 
@@ -541,12 +545,12 @@ async def test_a_session_whose_turn_is_about_to_start_is_never_evicted() -> None
     # is idle to look at; dropping it there would run the turn on a dead session.
     idle = FakeSession()
     rt = _runtime_with([idle, FakeSession()], max_concurrent_sessions=1)
-    rt._acquire_timeout = 0.05
+    rt._pool._acquire_timeout = 0.05
     profile = _profile()
     await rt.run_stateful(profile, "assistant--A", "one")
 
-    async with rt._locks["assistant--A"]:
-        with pytest.raises(PiTimeout, match="no runtime slot"):
+    async with rt._pool._locks["assistant--A"]:
+        with pytest.raises(AgentBusy, match="no runtime slot"):
             await rt.run_stateful(profile, "assistant--B", "two")
     assert not idle.closed
 
@@ -556,7 +560,7 @@ async def test_an_agents_own_bound_evicts_only_that_agents_sessions() -> None:
     rt = _runtime_with(
         [theirs, mine, fresh], max_concurrent_sessions=4, max_sessions_per_agent=1
     )
-    rt._acquire_timeout = 0.05
+    rt._pool._acquire_timeout = 0.05
     await rt.run_stateful(_profile("other"), "other--X", "one")  # the idlest of all
     await asyncio.sleep(0.01)
     await rt.run_stateful(_profile(), "assistant--A", "two")
@@ -659,7 +663,7 @@ async def test_reset_ends_the_process_frees_its_slot_and_deletes_the_memory(
         [first, second], max_concurrent_sessions=1, evict_idle_on_pressure=False,
         session_dir=str(tmp_path),
     )
-    rt._acquire_timeout = 0.05
+    rt._pool._acquire_timeout = 0.05
     await rt.run_stateful(_profile(), "assistant--c1", "hi")
     memory = _memory_file(tmp_path, "assistant", "assistant--c1")
 
@@ -685,7 +689,7 @@ async def test_cancel_interrupts_a_live_turn_and_drops_a_session_that_would_not_
     assert polite.cancelled and not polite.closed  # the session lives on
     assert await rt.cancel("assistant--b") is True
     assert stubborn.cancelled and stubborn.closed  # it would not end its turn: dropped
-    assert "assistant--b" not in rt._sessions
+    assert "assistant--b" not in rt._pool._sessions
     assert await rt.cancel("assistant--nobody") is False
 
 
@@ -704,7 +708,7 @@ async def test_steer_reaches_the_busy_session_and_nobody_else() -> None:
 async def test_stats_count_what_is_alive_busy_and_waiting() -> None:
     held = FakeSession()
     rt = _runtime_with([held, FakeSession()], max_concurrent_sessions=1, evict_idle_on_pressure=False)
-    rt._acquire_timeout = 5.0
+    rt._pool._acquire_timeout = 5.0
     assert rt.stats() == RuntimeStats(alive=0, busy=0, capacity=1, waiting=0)
 
     await rt.run_stateful(_profile(), "assistant--a", "hi")
@@ -777,12 +781,12 @@ async def test_a_timed_out_wait_for_the_agents_own_slot_releases_nothing() -> No
         [held, FakeSession(), FakeSession()], max_concurrent_sessions=4,
         max_sessions_per_agent=1, evict_idle_on_pressure=False,
     )
-    rt._acquire_timeout = 0.05
+    rt._pool._acquire_timeout = 0.05
     await rt.run_stateful(_profile(), "assistant--a", "hi")
     held.busy = True
-    with pytest.raises(PiTimeout):
+    with pytest.raises(AgentBusy):
         await rt.run_stateful(_profile(), "assistant--b", "hi")
-    with pytest.raises(PiTimeout):  # still full: nothing leaked back in
+    with pytest.raises(AgentBusy):  # still full: nothing leaked back in
         await rt.run_stateful(_profile(), "assistant--c", "hi")
 
 
@@ -792,7 +796,7 @@ async def test_the_runtime_keys_a_session_the_way_the_tool_server_sees_it() -> N
     raw = "assistant--svc:john@x"  # a caller that did not coerce the id itself
     await rt.run_stateful(_profile(), raw, "hi")
     safe = _safe_session_id(raw)
-    assert safe in rt._sessions and raw not in rt._sessions
+    assert safe in rt._pool._sessions and raw not in rt._pool._sessions
     session.busy = True
     assert await rt.cancel(raw) is True  # found under either spelling
     assert rt.has_memory("assistant", safe) and rt.has_memory("assistant", raw)
@@ -846,7 +850,7 @@ async def test_a_memoryless_runs_proof_dies_with_its_process() -> None:
         return None
 
     session = SimpleNamespace(proof_session_id="assistant--oneshot-abc123", close=close)
-    await rt._close_session(cast(PiRpcSession, session), "assistant")
+    await rt._pool._close(cast(PiRpcSession, session), "assistant")
     assert proofs.revoked == ["assistant--oneshot-abc123"]
 
 
@@ -883,7 +887,7 @@ async def test_the_applications_scope_reaches_the_spawn_whole(monkeypatch) -> No
         return None
 
     ended = SimpleNamespace(proof_session_id="", process_scope=session.process_scope, close=close)
-    await rt._close_session(cast(PiRpcSession, ended), "assistant")
+    await rt._pool._close(cast(PiRpcSession, ended), "assistant")
     assert captured["released"] == [("assistant", session.process_scope)]
 
 
@@ -1069,7 +1073,7 @@ async def test_a_restarted_process_gets_the_new_profile_and_its_own_proof() -> N
     await rt.run_stateful(narrow, "assistant--T1", "c")
 
     assert spawned == [_profile(), narrow]
-    assert rt._sessions["assistant--T1"].fingerprint == spawn_fingerprint(narrow)
+    assert rt._pool._sessions["assistant--T1"].fingerprint == spawn_fingerprint(narrow)
     assert spawn_fingerprint(narrow) != spawn_fingerprint(_profile())
     # A thinking level is baked in at spawn, so a change restarts the process.
     assert spawn_fingerprint(dataclasses.replace(narrow, thinking="low")) != spawn_fingerprint(narrow)
@@ -1087,7 +1091,7 @@ async def test_the_turns_limits_come_from_the_profile() -> None:
     rt = PiRuntime(session_factory=cast(SessionFactory, factory))
     profile = dataclasses.replace(_profile(), timeout=300.0, idle_timeout=45.0, wrap_up_after=240.0, tokens_per_turn=9000)
     await rt.run_stateful(profile, "assistant--T1", "a")
-    assert session.limits == (300.0, 45.0, 240.0, 9000)
+    assert session.limits == TurnLimits(timeout=300.0, idle_timeout=45.0, wrap_up_after=240.0, tokens_per_turn=9000)
 
 
 async def test_a_profile_with_a_loop_guard_loads_the_extension_and_hands_the_value_on(monkeypatch) -> None:

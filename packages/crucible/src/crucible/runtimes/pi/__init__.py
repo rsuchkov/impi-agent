@@ -1,13 +1,15 @@
 """pi driver: spawns and drives `pi --mode rpc` over line-delimited JSONL.
 
 Layers (each testable in isolation): protocol (pure encode/decode) -> transport
-(the bytes) -> session (one turn at a time) -> runtime (session pool). Crossing
+(the bytes) -> session (one turn at a time) -> runtime (what a pi process is
+started with, over the shared session pool of ``runtimes.common``). Crossing
 those, ``hosts/`` decides WHERE the process runs: as a child of this one, or in
 a container of the agent's own.
 """
 
 from pathlib import Path
 
+from crucible.runtimes.common.memory import safe_session_id
 from crucible.runtimes.pi.errors import (
     PiError,
     PiHostError,
@@ -29,7 +31,7 @@ from crucible.runtimes.pi.profiles import (
 )
 from crucible.runtimes.pi.runtime import FALLBACK_EXTENSION_PATH, PiRuntime
 from crucible.runtimes.pi.session import PiResult, PiRpcSession
-from crucible.runtimes.pi.spawn import SpawnRequest, safe_session_id
+from crucible.runtimes.pi.spawn import SpawnRequest
 
 # The pi tool bridge ships WITH the driver (it is the client half of the engine's
 # tool-server contract, not agent content); the composition root loads it via -e.

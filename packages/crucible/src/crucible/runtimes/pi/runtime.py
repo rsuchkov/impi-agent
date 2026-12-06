@@ -1,4 +1,5 @@
-"""PiRuntime: maps session ids to pi sessions and runs prompts.
+"""PiRuntime: the pi driver's ``AgentRuntime`` — what a pi process is started
+with, and pi's memory on disk.
 
 The concrete :class:`crucible.ports.agent.AgentRuntime` — platform-agnostic (a session
 id is an opaque key chosen by the caller; the SQLite inventory and pi's on-disk
@@ -9,25 +10,21 @@ sessions stay in agreement because neither derives its own).
 - ``run_stateless`` — a fresh ``--no-session`` process per call, closed right
   after; no memory.
 
-A global semaphore bounds how many pi processes are alive at once, and an
-optional per-agent one bounds how many of those may belong to any single agent;
-an optional idle reaper closes sessions that have gone quiet (files survive —
-the next message resumes the same pi session id with its memory intact).
-
-WHERE a process runs is not this module's business: it describes the spawn
-(:class:`SpawnRequest`) and hands it to a host. The default host starts a child
-process here, which is what always happened; another may run it elsewhere.
+The sessions themselves — how many are alive, which is dropped, restarted,
+reaped or cancelled — are the shared pool's (``runtimes.common.pool``); this
+module tells it how a pi process is started (:class:`SpawnRequest`, the
+extensions and environment pi needs) and what pi keeps on disk. WHERE a process
+runs is not its business either: it hands the request to a host. The default
+host starts a child process here, which is what always happened; another may
+run it elsewhere.
 """
 
-import asyncio
-import contextlib
 import hashlib
 import json
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -42,16 +39,17 @@ from crucible.ports.agent.runtime import (
     SessionProofs,
 )
 from crucible.ports.agent.ui import UiBridge
-from crucible.runtimes.pi.errors import PiBusy, PiProcessError, PiTimeout
-from crucible.runtimes.pi.hosts import HostRouter, LocalHost
-from crucible.runtimes.pi.profiles import PiProfile, require_pi_profile
-from crucible.runtimes.pi.session import EventCallback, PiResult, PiRpcSession
-from crucible.runtimes.pi.spawn import (
-    SpawnRequest,
+from crucible.runtimes.common.limits import TurnLimits
+from crucible.runtimes.common.memory import (
     forget_conversation_memory,
     safe_session_id,
     session_files,
 )
+from crucible.runtimes.common.pool import SessionPool
+from crucible.runtimes.pi.hosts import HostRouter, LocalHost
+from crucible.runtimes.pi.profiles import PiProfile, require_pi_profile
+from crucible.runtimes.pi.session import EventCallback, PiResult, PiRpcSession
+from crucible.runtimes.pi.spawn import SpawnRequest
 
 logger = logging.getLogger(__name__)
 
@@ -80,19 +78,6 @@ _ALWAYS_GRANTED = {"PI_OFFLINE": "1"}
 # (profile, session_id_or_None, cwd_or_None) -> a started session. No listener
 # here on purpose: events are a per-turn concern and travel with each prompt.
 SessionFactory = Callable[[PiProfile, str | None, str | None], Awaitable[PiRpcSession]]
-
-
-@dataclass
-class _ManagedSession:
-    session: PiRpcSession
-    agent: str  # whose per-agent permit this session holds
-    created_at: float
-    # The profile its process was started with (spawn_fingerprint): a turn
-    # that arrives with another restarts the process — as does one that
-    # arrives with another working directory (``cwd``).
-    fingerprint: str = ""
-    cwd: str = ""
-    last_used: float = 0.0
 
 
 def _appended_system_prompt(profile: PiProfile) -> str:
@@ -137,6 +122,14 @@ def spawn_fingerprint(profile: PiProfile) -> str:
     return hashlib.sha256(json.dumps(baked, sort_keys=True).encode()).hexdigest()
 
 
+def _limits(profile: PiProfile) -> TurnLimits:
+    """What the profile says a turn may spend."""
+    return TurnLimits(
+        timeout=profile.timeout, idle_timeout=profile.idle_timeout,
+        wrap_up_after=profile.wrap_up_after, tokens_per_turn=profile.tokens_per_turn,
+    )
+
+
 class PiRuntime:
     """Concrete ``AgentRuntime`` backed by ``pi --mode rpc``.
 
@@ -166,7 +159,6 @@ class PiRuntime:
         scopes: ProcessScopes | None = None,
     ) -> None:
         self._session_dir = session_dir
-        self._idle_ttl = idle_ttl
         # Surfaces a pi mid-turn interactive request (confirm/select) to a human;
         # injected into every stateful session so blocking UI dialogs round-trip
         # through Mattermost instead of being auto-rejected.
@@ -196,42 +188,20 @@ class PiRuntime:
         # of this one, so a deployment that has moved nobody behaves exactly as
         # it always did.
         self._hosts = hosts or HostRouter(LocalHost(program=pi_bin))
-        self._capacity = max_concurrent_sessions
-        self._waiting = 0  # turns queued for a slot right now, for stats()
-        self._semaphore = asyncio.Semaphore(max_concurrent_sessions)
-        # A second, per-agent bound. The global one stops the machine being
-        # swamped; this one stops ONE agent taking every slot and leaving the
-        # others queueing behind it — which matters more once an agent's
-        # processes are somebody else's resources, not this container's.
-        # 0 = no separate bound.
-        self._per_agent = max_sessions_per_agent
-        self._agent_semaphores: dict[str, asyncio.Semaphore] = {}
-        # How long a turn may wait for a free slot. A permit is held for as long
-        # as its session lives — including while it idles out its TTL — so
-        # without a bound a turn can wait forever, and the per-turn timeout
-        # never even starts (it applies after the session exists).
-        self._acquire_timeout = acquire_timeout
-        # When every permit is held, drop the session that has gone unused the
-        # longest rather than make the new turn wait for the reaper. A permit is
-        # held for a session's whole life, idle included, so without this a few
-        # conversations that each said one thing can keep a pool full for the
-        # length of the idle TTL while a live one queues. Memory is on disk; the
-        # evicted conversation's next turn resumes it.
-        self._evict_idle = evict_idle_on_pressure
-        # How long cancel() gives the runtime to end the interrupted turn by
-        # itself before the session is dropped instead.
-        self._cancel_grace = cancel_grace
         # Issues each process a secret for its own session, so a tool call can
         # prove which conversation it belongs to and not merely say so.
         self._proofs = session_proofs
         self._factory = session_factory or self._spawn_session
-
-        self._sessions: dict[str, _ManagedSession] = {}
-        # Lock objects are NEVER removed: a waiter queued on a dropped lock and
-        # a newcomer on a fresh one would otherwise run two turns concurrently
-        # on the same conversation.
-        self._locks: dict[str, asyncio.Lock] = {}
-        self._reaper_task: asyncio.Task[None] | None = None
+        self._pool: SessionPool[PiRpcSession] = SessionPool(
+            capacity=max_concurrent_sessions,
+            per_agent=max_sessions_per_agent,
+            idle_ttl=idle_ttl,
+            acquire_timeout=acquire_timeout,
+            evict_idle_on_pressure=evict_idle_on_pressure,
+            cancel_grace=cancel_grace,
+            proofs=session_proofs,
+            scopes=scopes,
+        )
 
     # -- public API (RuntimeControl) ----------------------------------------
 
@@ -245,7 +215,7 @@ class PiRuntime:
         only when the runtime knows, or it replays the history into a session
         that already has it, on every turn.
         """
-        if safe_session_id(session_id) in self._sessions:
+        if self._pool.holds(safe_session_id(session_id)):
             return True
         if not self._session_dir or agent in self._hosts.remote_agents:
             return True
@@ -258,9 +228,8 @@ class PiRuntime:
         nothing and begins afresh."""
         session_id = safe_session_id(session_id)
         await self.cancel(session_id)
-        lock = self._locks.setdefault(session_id, asyncio.Lock())
-        async with lock:
-            await self._drop_session(session_id)
+        async with self._pool.lock(session_id):
+            await self._pool.drop(session_id)
             removed = 0
             if self._session_dir:
                 removed = forget_conversation_memory(Path(self._session_dir), agent, session_id)
@@ -269,35 +238,15 @@ class PiRuntime:
     async def join_turn(self, session_id: str, text: str) -> bool:
         """Put ``text`` to the turn running on this conversation (``RuntimeControl``)
         — pi's steer: False when no session is busy here."""
-        managed = self._sessions.get(safe_session_id(session_id))
-        if managed is None or not managed.session.busy:
-            return False
-        return await managed.session.steer(text)
+        return await self._pool.join(safe_session_id(session_id), text)
 
     async def cancel(self, session_id: str) -> bool:
         """Interrupt the turn running on this conversation, keeping the session
-        for the next one. A runtime that does not end the turn within the grace
-        period is dropped instead — memory on disk is untouched, so the next
-        turn still resumes the conversation, in a fresh process."""
-        session_id = safe_session_id(session_id)
-        managed = self._sessions.get(session_id)
-        if managed is None or not managed.session.busy:
-            return False
-        if not await managed.session.cancel(timeout=self._cancel_grace):
-            logger.warning(
-                "session %s did not end its turn within %.0fs of being cancelled; dropping it",
-                session_id, self._cancel_grace,
-            )
-            await self._drop_session(session_id)
-        return True
+        for the next one (``RuntimeControl``)."""
+        return await self._pool.cancel(safe_session_id(session_id))
 
     def stats(self) -> RuntimeStats:
-        return RuntimeStats(
-            alive=len(self._sessions),
-            busy=sum(1 for m in self._sessions.values() if m.session.busy),
-            capacity=self._capacity,
-            waiting=self._waiting,
-        )
+        return self._pool.stats()
 
     def _files_of(self, agent: str, session_id: str) -> list[Path]:
         return session_files(Path(self._session_dir), agent, safe_session_id(session_id))
@@ -317,13 +266,7 @@ class PiRuntime:
     # -- public API (TurnClock) ---------------------------------------------
 
     def human_wait(self, session_id: str) -> AbstractAsyncContextManager[None]:
-        """The pause the tool server takes while its gate waits on a person:
-        the live session's own clock pause, or nothing if no such session is
-        running (the call then costs the caller nothing either)."""
-        managed = self._sessions.get(safe_session_id(session_id))
-        if managed is None:
-            return contextlib.nullcontext()
-        return managed.session.pause_clock()
+        return self._pool.human_wait(safe_session_id(session_id))
 
     # -- public API (AgentRuntime) -------------------------------------------
 
@@ -341,60 +284,32 @@ class PiRuntime:
         # One spelling of the key everywhere: what the process is told, what the
         # tool server sees in a call, and what cancel()/human_wait() are given.
         session_id = safe_session_id(session_id)
-        fingerprint = spawn_fingerprint(pi_profile)
-        lock = self._locks.setdefault(session_id, asyncio.Lock())
-        async with lock:
-            managed = self._sessions.get(session_id)
-            if managed is not None and (managed.fingerprint != fingerprint or managed.cwd != (cwd or "")):
-                # The process was started with another profile — other tools,
-                # another system prompt, a reloaded agent — or in another
-                # directory. The runtime bakes those in at spawn, so the
-                # conversation gets a new process; its memory is on disk and
-                # the new one resumes it.
-                logger.info(
-                    "session %s: its profile or directory changed; restarting its process", session_id
-                )
-                await self._drop_session(session_id)
-                managed = None
-            if managed is None:
-                session = await self._create_session(
-                    pi_profile, session_id=session_id, cwd=cwd
-                )
-                managed = _ManagedSession(
-                    session=session, agent=pi_profile.name, created_at=self._now(),
-                    fingerprint=fingerprint, cwd=cwd or "",
-                )
-                self._sessions[session_id] = managed
 
-            try:
-                # Every turn uses `prompt` — the pi session keeps the running
-                # conversation. (pi's `follow_up` only queues a message while
-                # the agent is running; sent to an idle agent it never starts a
-                # turn and hangs until timeout.)
-                result = await managed.session.prompt(
-                    message, timeout=pi_profile.timeout, images=images, on_event=on_event,
-                    idle_timeout=pi_profile.idle_timeout, wrap_up_after=pi_profile.wrap_up_after,
-                    tokens_per_turn=pi_profile.tokens_per_turn,
-                )
-            except (PiTimeout, PiProcessError):
-                # A dead/stuck/poisoned session can't be reused; drop it so the
-                # next message spawns a fresh one (pi-side memory for this
-                # conversation resumes from disk under the same session id).
-                await self._drop_session(session_id)
-                raise
-
-            managed.last_used = self._now()
-            logger.info(
-                "pi turn: session=%s profile=%s %.1fs tools=%d text=%d chars stop=%s model=%s",
-                session_id,
-                pi_profile.name,
-                result.duration_s,
-                len(result.tool_calls),
-                len(result.text),
-                result.stop_reason,
-                result.model or "-",
+        async def turn(session: PiRpcSession) -> PiResult:
+            # Every turn uses `prompt` — the pi session keeps the running
+            # conversation. (pi's `follow_up` only queues a message while
+            # the agent is running; sent to an idle agent it never starts a
+            # turn and hangs until timeout.)
+            return await session.prompt(
+                message, limits=_limits(pi_profile), images=images, on_event=on_event,
             )
-            return result
+
+        result = await self._pool.run(
+            pi_profile.name, session_id,
+            fingerprint=spawn_fingerprint(pi_profile), cwd=cwd,
+            start=lambda: self._factory(pi_profile, session_id, cwd), turn=turn,
+        )
+        logger.info(
+            "pi turn: session=%s profile=%s %.1fs tools=%d text=%d chars stop=%s model=%s",
+            session_id,
+            pi_profile.name,
+            result.duration_s,
+            len(result.tool_calls),
+            len(result.text),
+            result.stop_reason,
+            result.model or "-",
+        )
+        return result
 
     async def run_stateless(
         self,
@@ -405,30 +320,23 @@ class PiRuntime:
         images: Sequence[PromptImage] = (),
     ) -> PiResult:
         pi_profile = require_pi_profile(profile)
-        session = await self._create_session(pi_profile, session_id=None, cwd=None)
-        try:
-            return await session.prompt(
-                message, timeout=pi_profile.timeout, images=images, on_event=on_event,
-                idle_timeout=pi_profile.idle_timeout, wrap_up_after=pi_profile.wrap_up_after,
-                tokens_per_turn=pi_profile.tokens_per_turn,
-            )
-        finally:
-            await self._close_session(session, pi_profile.name)
+        return await self._pool.run_once(
+            pi_profile.name,
+            start=lambda: self._factory(pi_profile, None, None),
+            turn=lambda session: session.prompt(
+                message, limits=_limits(pi_profile), images=images, on_event=on_event,
+            ),
+        )
 
     def start(self) -> None:
         """AgentRuntime lifecycle: begin background maintenance (the reaper)."""
         self.start_reaper()
 
     def start_reaper(self, interval: float = 60.0) -> None:
-        if self._reaper_task is None:
-            self._reaper_task = asyncio.ensure_future(self._reap_loop(interval))
+        self._pool.start_reaper(interval)
 
     async def close(self) -> None:
-        if self._reaper_task is not None:
-            self._reaper_task.cancel()
-            self._reaper_task = None
-        for key in list(self._sessions):
-            await self._drop_session(key)
+        await self._pool.close()
         await self._hosts.aclose()
 
     async def drop_agent_sessions(self, agent: str) -> int:
@@ -437,140 +345,13 @@ class PiRuntime:
         config at spawn, so a live process keeps the old config until it dies.
         A changed PROFILE restarts a process on its next turn anyway
         (``spawn_fingerprint``); this is for what the profile does not carry —
-        the system prompt file, the settings, the skills' contents.
-
-        Busy sessions (in-flight turn) are left alone — the reaper collects them
-        once they idle. On-disk pi memory survives a drop, so the respawn resumes
-        the same conversation. Returns how many sessions were dropped.
+        the system prompt file, the settings, the skills' contents. On-disk pi
+        memory survives a drop, so the respawn resumes the same conversation.
+        Returns how many sessions were dropped.
         """
-        # The runtime_session_id is "<agent>--<conversation>"; the "--" separator
-        # keeps the prefix from matching a different agent whose name is a prefix
-        # of this one.
-        prefix = f"{agent}--"
-        stale = [
-            key
-            for key, managed in self._sessions.items()
-            if key.startswith(prefix) and not managed.session.busy
-        ]
-        for key in stale:
-            logger.info("Dropping pi session %s for reload", key)
-            await self._drop_session(key)
-        return len(stale)
+        return await self._pool.drop_idle(agent)
 
     # -- internals ----------------------------------------------------------
-
-    async def _create_session(
-        self,
-        profile: PiProfile,
-        *,
-        session_id: str | None,
-        cwd: str | None = None,
-    ) -> PiRpcSession:
-        await self._acquire(profile.name)
-        try:
-            session = await self._factory(profile, session_id, cwd)
-            session.start()
-            return session
-        except Exception:
-            self._release_permits(profile.name)
-            raise
-
-    async def _acquire(self, agent: str) -> None:
-        """One permit from the agent's own bound, then one from the global one.
-
-        That order, not the other way round: holding a global slot while queueing
-        for an agent slot would let a busy agent occupy the whole machine's
-        allowance with turns that have not started.
-        """
-        deadline = self._acquire_timeout
-        agent_permit = self._agent_semaphore(agent)
-        self._waiting += 1
-        took_agent_permit = False
-        try:
-            if agent_permit is not None:
-                if agent_permit.locked():
-                    await self._make_room(agent)
-                await asyncio.wait_for(agent_permit.acquire(), deadline)
-                took_agent_permit = True
-            if self._semaphore.locked():
-                await self._make_room(None)
-            await asyncio.wait_for(self._semaphore.acquire(), deadline)
-        except TimeoutError as exc:
-            if agent_permit is not None and took_agent_permit:
-                # Only release what we actually took: the global wait is the one
-                # that timed out here, so the agent permit is ours.
-                agent_permit.release()
-            # Every slot is taken, most likely by sessions idling out their TTL.
-            # Still a timeout to the caller — nothing ran, try later — but its
-            # own kind, because "the engine is full" and "the model is
-            # unavailable" send a person to look in different places.
-            raise PiBusy(
-                f"no runtime slot for {agent} within {deadline:.0f}s "
-                f"({len(self._sessions)} session(s) alive)"
-            ) from exc
-        finally:
-            self._waiting -= 1
-
-    async def _make_room(self, agent: str | None) -> None:
-        """Every permit is taken: evict the least recently used idle session —
-        of ``agent`` when its own bound is the one exhausted, of anyone when the
-        global one is. A session is left alone while a turn runs on it, and
-        while a turn is about to (its lock is held: the window between taking
-        the lock and sending the prompt). Dropping it frees both its permits."""
-        if not self._evict_idle:
-            return
-        idle = [
-            (managed.last_used or managed.created_at, key)
-            for key, managed in self._sessions.items()
-            if (agent is None or managed.agent == agent)
-            and not managed.session.busy
-            and not ((held := self._locks.get(key)) is not None and held.locked())
-        ]
-        if not idle:
-            return
-        _, victim = min(idle)
-        logger.info(
-            "runtime full: dropping idle session %s to make room (%d alive)",
-            victim, len(self._sessions),
-        )
-        await self._drop_session(victim)
-
-    def _release_permits(self, agent: str) -> None:
-        self._semaphore.release()
-        agent_permit = self._agent_semaphore(agent)
-        if agent_permit is not None:
-            agent_permit.release()
-
-    def _agent_semaphore(self, agent: str) -> asyncio.Semaphore | None:
-        if self._per_agent <= 0:
-            return None
-        existing = self._agent_semaphores.get(agent)
-        if existing is None:
-            existing = asyncio.Semaphore(self._per_agent)
-            self._agent_semaphores[agent] = existing
-        return existing
-
-    async def _close_session(self, session: PiRpcSession, agent: str) -> None:
-        try:
-            await session.close()
-        finally:
-            try:
-                # A proof dies with its process — a memoryless run's included,
-                # which no session key names — and its paths go back to the
-                # application.
-                if self._proofs is not None and session.proof_session_id:
-                    self._proofs.revoke(session.proof_session_id)
-                if self._scopes is not None and session.process_scope is not None:
-                    self._scopes.release(agent, session.process_scope)
-            finally:
-                self._release_permits(agent)
-
-    async def _drop_session(self, key: str) -> None:
-        managed = self._sessions.pop(key, None)
-        if managed is not None:
-            if self._proofs is not None:
-                self._proofs.revoke(safe_session_id(key))
-            await self._close_session(managed.session, managed.agent)
 
     async def _spawn_session(
         self,
@@ -640,29 +421,3 @@ class PiRuntime:
             proof_session_id=proof_id,
             process_scope=scope,
         )
-
-    async def _reap_loop(self, interval: float) -> None:
-        try:
-            while True:
-                await asyncio.sleep(interval)
-                await self._reap_once()
-        except asyncio.CancelledError:
-            raise
-
-    async def _reap_once(self) -> None:
-        cutoff = self._now() - self._idle_ttl
-        stale = [
-            key
-            for key, managed in self._sessions.items()
-            # Never-used sessions age by created_at (last_used == 0 must not
-            # mean immortal); busy sessions are skipped mid-turn.
-            if not managed.session.busy
-            and (managed.last_used or managed.created_at) < cutoff
-        ]
-        for key in stale:
-            logger.info("Reaping idle pi session %s", key)
-            await self._drop_session(key)
-
-    @staticmethod
-    def _now() -> float:
-        return asyncio.get_running_loop().time()

@@ -4,7 +4,6 @@ These subclass the runtime-agnostic ``crucible.ports.agent`` errors so flows can
 ``AgentError``/``AgentTimeout`` without knowing the runtime is pi."""
 
 from crucible.ports.agent.errors import (
-    AgentBusy,
     AgentError,
     AgentOverBudget,
     AgentStalled,
@@ -37,11 +36,6 @@ class PiStalled(PiTimeout, AgentStalled):
 class PiOverBudget(PiTimeout, AgentOverBudget):
     """The turn spent more than its token budget and was aborted."""
 
-
-class PiBusy(PiTimeout, AgentBusy):
-    """No runtime slot free. Nothing ran and nothing is broken — the engine is
-    simply full, which is a different sentence to the person waiting than "the
-    model is unavailable"."""
 
 
 class PiHostError(PiError, AgentUnavailable):

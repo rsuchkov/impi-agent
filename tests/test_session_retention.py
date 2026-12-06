@@ -11,10 +11,11 @@ import pytest
 from crucible.attachments import AttachmentStore, IncomingFile
 from crucible.config import Settings
 from crucible.ports.chat.types import KIND_DM
-from crucible.runtime_storage import (
+from crucible.runtime_storage import prepare_runtime_storage
+from crucible.runtimes.pi.storage import (
     RUNTIME_AGENT_DIR_FILES,
     prepare_runtime_agent_dir,
-    prepare_runtime_storage,
+    provide_model_definitions,
 )
 from crucible.session_retention import purge_idle
 from crucible.store.base import SessionRecord, idle_before
@@ -103,8 +104,6 @@ async def test_the_engine_moves_old_memory_then_forgets_idle_conversations_at_st
         assert not Path(attachment.path).exists()  # the store was handed through: the files went too
         assert (agent_dir / "assistant--other" / kept.name).is_file()  # moved, kept
         assert await store.list("assistant") == []
-        # ...and the runtime's agent directory holds what a confined process reads.
-        assert all((tmp_path / "pi-agent" / name).is_file() for name in RUNTIME_AGENT_DIR_FILES)
     finally:
         await store.close()
 
@@ -172,8 +171,6 @@ async def test_a_forgotten_conversation_loses_its_own_tool_manifest_too(tmp_path
 def test_the_applications_model_definitions_reach_the_agent_directory_once(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from crucible.runtime_storage import provide_model_definitions
-
     agent_dir = tmp_path / "agent"
     agent_dir.mkdir()
     source = tmp_path / "image" / "models.json"
@@ -192,24 +189,6 @@ def test_the_applications_model_definitions_reach_the_agent_directory_once(
     with caplog.at_level(logging.WARNING):
         assert provide_model_definitions(tmp_path / "other", tmp_path / "nowhere.json") is False
     assert "no model definitions" in caplog.text
-
-
-async def test_prepare_runtime_storage_copies_the_model_definitions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi-agent"))
-    settings = ImpiSettings(
-        _env_file=None,  # pyright: ignore[reportCallIssue]
-        data_dir=str(tmp_path / "data"), session_retention_days=0,
-    )
-    source = tmp_path / "models.json"
-    source.write_text("{}")
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
-    try:
-        await prepare_runtime_storage(settings, store, models_from=source)
-        assert (tmp_path / "pi-agent" / "models.json").read_text() == "{}"
-    finally:
-        await store.close()
 
 
 async def test_deleting_a_conversation_by_hand_takes_its_manifest_too(tmp_path: Path, capsys) -> None:

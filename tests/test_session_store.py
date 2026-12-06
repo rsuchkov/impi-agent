@@ -11,7 +11,7 @@ import re
 import pytest
 
 from crucible.ports.chat.types import KIND_DM, KIND_THREAD
-from crucible.runtimes.pi.spawn import safe_session_id as _safe_session_id
+from crucible.runtimes.common.memory import safe_session_id as _safe_session_id
 from crucible.store import clock, derive_runtime_session_id
 from crucible.store.base import InteractionRecord, Store
 from tests.conftest import StoreBackend

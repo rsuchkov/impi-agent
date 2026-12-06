@@ -840,10 +840,9 @@ async def test_a_full_engine_does_not_blame_the_model(tmp_path: Path) -> None:
     """Running out of runtime slots used to answer "the model is temporarily
     unavailable". The model is fine; the engine is full, and the two send a
     person to look in different places."""
-    from crucible.ports.agent.errors import BUSY_MESSAGE
-    from crucible.runtimes.pi.errors import PiBusy
+    from crucible.ports.agent.errors import BUSY_MESSAGE, AgentBusy
 
-    flow, store = _flow(tmp_path, FakeRuntime(error=PiBusy("no runtime slot for x within 120s")))
+    flow, store = _flow(tmp_path, FakeRuntime(error=AgentBusy("no runtime slot for x within 120s")))
     chat = FakeChat()
 
     await flow.handle(_dm(), chat)

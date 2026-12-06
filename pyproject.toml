@@ -91,7 +91,7 @@ name = "ward runs no agents: no runtime, no gateways, no flows"
 type = "forbidden"
 source_modules = ["ward"]
 forbidden_modules = [
-    "crucible.runtimes.pi",
+    "crucible.runtimes",
     "crucible.flows",
     "crucible.tools",
     "crucible.profiles",
@@ -106,7 +106,7 @@ source_modules = [
     "crucible.ports.agent",
     "crucible.ports.chat",
     "crucible.flows",
-    "crucible.runtimes.pi",
+    "crucible.runtimes",
     "crucible.profiles",
     "crucible.store",
     "crucible.config",
@@ -115,11 +115,11 @@ source_modules = [
 forbidden_modules = ["mattermostautodriver", "slack_bolt"]
 
 [[tool.importlinter.contracts]]
-name = "Gateway is unaware of pi/flows/store/profiles (chat ports only)"
+name = "Gateway is unaware of runtimes/flows/store/profiles (chat ports only)"
 type = "forbidden"
 source_modules = ["crucible.gateways"]
 forbidden_modules = [
-    "crucible.runtimes.pi",
+    "crucible.runtimes",
     "crucible.flows",
     "crucible.store",
     "crucible.profiles",
@@ -129,7 +129,22 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "The pi driver depends only on the agent ports"
+name = "What the runtime drivers share depends only on the agent ports — and on no driver"
+type = "forbidden"
+source_modules = ["crucible.runtimes.common"]
+forbidden_modules = [
+    "crucible.ports.chat",
+    "crucible.flows",
+    "crucible.gateways",
+    "crucible.store",
+    "crucible.profiles",
+    "crucible.tools",
+    "crucible.config",
+    "crucible.runtimes.pi",
+]
+
+[[tool.importlinter.contracts]]
+name = "The pi driver depends only on the agent ports and what the drivers share"
 type = "forbidden"
 source_modules = ["crucible.runtimes.pi"]
 forbidden_modules = [
@@ -231,7 +246,7 @@ type = "forbidden"
 source_modules = ["crucible.ports.chat"]
 forbidden_modules = [
     "crucible.ports.agent",
-    "crucible.runtimes.pi",
+    "crucible.runtimes",
     "crucible.gateways",
     "crucible.flows",
     "crucible.store",
@@ -242,7 +257,7 @@ forbidden_modules = [
 name = "flows work only through ports (never concretes)"
 type = "forbidden"
 source_modules = ["crucible.flows"]
-forbidden_modules = ["crucible.gateways", "crucible.runtimes.pi", "crucible.profiles", "crucible.telemetry_otel"]
+forbidden_modules = ["crucible.gateways", "crucible.runtimes", "crucible.profiles", "crucible.telemetry_otel"]
 
 [[tool.importlinter.contracts]]
 name = "The tool layer depends only on ports, not on platform/engine concretes"
@@ -256,7 +271,7 @@ forbidden_modules = [
     # load it — the breach import-linter cannot see on its own.
     "crucible.connections",
     "crucible.gateways",
-    "crucible.runtimes.pi",
+    "crucible.runtimes",
     "crucible.flows",
     "crucible.store",
     "crucible.profiles",
@@ -265,13 +280,13 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "interactions (widgets/forms + receiver): chat ports + store, not pi/flows/tools/platform"
+name = "interactions (widgets/forms + receiver): chat ports + store, not runtimes/flows/tools/platform"
 type = "forbidden"
 source_modules = ["crucible.interactions"]
 forbidden_modules = [
     "crucible.telemetry_otel",
     "crucible.gateways",
-    "crucible.runtimes.pi",
+    "crucible.runtimes",
     "crucible.flows",
     "crucible.tools",
     "crucible.profiles",
@@ -280,10 +295,10 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "Profile loading is runtime-agnostic (produces neutral AgentSpec, not a pi profile)"
+name = "Profile loading is runtime-agnostic (produces neutral AgentSpec, not a driver's profile)"
 type = "forbidden"
 source_modules = ["crucible.profiles"]
-forbidden_modules = ["crucible.runtimes.pi", "crucible.mcp"]
+forbidden_modules = ["crucible.runtimes", "crucible.mcp"]
 
 [[tool.importlinter.contracts]]
 name = "The scheduler works through ports and the store, never through concretes"
@@ -291,7 +306,7 @@ type = "forbidden"
 source_modules = ["crucible.scheduler"]
 forbidden_modules = [
     "crucible.gateways",
-    "crucible.runtimes.pi",
+    "crucible.runtimes",
     "crucible.flows",
     "crucible.profiles",
     "crucible.interactions",
@@ -304,7 +319,7 @@ name = "Attachment storage is a plain file store — no runtime, gateway or engi
 type = "forbidden"
 source_modules = ["crucible.attachments"]
 forbidden_modules = [
-    "crucible.runtimes.pi",
+    "crucible.runtimes",
     "crucible.gateways",
     "crucible.flows",
     "crucible.tools",
@@ -318,7 +333,7 @@ name = "A turn's own data is a leaf — the flow and the tools both hold it, nei
 type = "forbidden"
 source_modules = ["crucible.turns", "crucible.ports.turn"]
 forbidden_modules = [
-    "crucible.runtimes.pi",
+    "crucible.runtimes",
     "crucible.gateways",
     "crucible.flows",
     "crucible.tools",
@@ -351,7 +366,7 @@ name = "Asking a human is a leaf primitive — it knows nobody"
 type = "forbidden"
 source_modules = ["crucible.approvals"]
 forbidden_modules = [
-    "crucible.runtimes.pi",
+    "crucible.runtimes",
     "crucible.gateways",
     "crucible.flows",
     "crucible.tools",
@@ -425,7 +440,7 @@ forbidden_modules = [
     "crucible.interactions",
     "crucible.ports",
     "crucible.profiles",
-    "crucible.runtimes.pi",
+    "crucible.runtimes",
     "crucible.scheduler",
     "crucible.skills",
     "crucible.store",
@@ -657,7 +672,7 @@ name = "The skill library is a plain file store — no runtime, chat or engine m
 type = "forbidden"
 source_modules = ["crucible.skills"]
 forbidden_modules = [
-    "crucible.runtimes.pi",
+    "crucible.runtimes",
     "crucible.gateways",
     "crucible.flows",
     "crucible.tools",

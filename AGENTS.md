@@ -101,12 +101,13 @@ duplicate architecture here.
   lint`), so a boundary breach fails the lint rather than surfacing at review.
 
 - **Runtime-neutral core.** Everything in `crucible` is neutral unless it is
-  the runtime's driver or one of the few modules whose job is the runtime's
-  files or settings: `runtimes/pi/`, the backend knobs in `config.py` (`pi_*`,
-  an explicit settings boundary), `sessions_cli.py` and
-  `session_retention.py`, which delete the runtime's own session files, and
-  `runtime_storage.py`, which prepares them and the runtime's agent directory.
-  A neutral module names no concrete runtime, and not only in imports:
+  a runtime's driver or the settings boundary: `runtimes/pi/`, and the one
+  knob in `config.py` that names the binary (`pi_bin`). What the drivers
+  share — the session pool, a turn's limits, where a conversation's memory
+  lives, a process's environment and scope — is `runtimes/common/`, neutral
+  like the rest; the modules that delete or move memory (`sessions_cli.py`,
+  `session_retention.py`, `runtime_storage.py`) go through it and name no
+  runtime. A neutral module names no concrete runtime, and not only in imports:
   comments, docstrings, identifiers and strings use neutral terms ("the
   runtime", "the runtime's tool extension / session / UI request"), never
   "pi's …" and never the driver's prefix (`Pi…`). A new module is neutral
@@ -114,7 +115,13 @@ duplicate architecture here.
   driver and a neutral layer is split, the driver's half behind a port in
   `runtimes/pi/` (`ProfileNarrowing` / `narrow_pi_profile`) and the neutral
   half over the port. `scripts/check_names.py` enforces the words; the list of
-  runtime-aware modules lives there.
+  runtime-aware modules lives there. The other direction is a rule too: code
+  inside a driver that reads nothing of the driver's — a function that would
+  run unchanged under another runtime — belongs in `runtimes/common/`.
+  `scripts/check_runtimes.py` flags a whole module of that kind (it imports no
+  sibling and never names its runtime) and keeps drivers from importing each
+  other; a function of that kind inside a mixed module is for review: ask it of
+  every function a change adds to a driver.
 
 - **The library names no application.** `crucible` is reusable, so nothing under
   it says "impi" — not in a message it emits, a file it writes, or a path it
@@ -169,8 +176,9 @@ duplicate architecture here.
   before calling it done.
 
 - **Boundaries are enforced.** `make lint` runs ruff (incl. import sorting),
-  import-linter (the layer contracts), `check_names` and `check_facades` (the
-  text rules above), and pyright (basic). Keep it green.
+  import-linter (the layer contracts), `check_names`, `check_runtimes` and
+  `check_facades` (the layout and text rules above), and pyright (basic). Keep
+  it green.
 
 ## Testing
 

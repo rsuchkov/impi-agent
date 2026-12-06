@@ -5,22 +5,22 @@ that builds a command line, because the flags name paths on THIS filesystem — 
 host elsewhere is handed the request and builds its own.
 """
 
-import fnmatch
 import logging
-import os
-import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
-from crucible.confinement import ProcessScope, confined_command, landlock_abi, url_port
+from crucible.confinement import ProcessScope, confined_command, landlock_abi
 from crucible.private_files import private_dir
+from crucible.runtimes.common.environment import process_environment
+from crucible.runtimes.common.memory import conversation_memory_dir
+from crucible.runtimes.common.scope import runtime_scope
 from crucible.runtimes.pi.auth_file import (
     auth_file_path,
     executable_entries,
     runtime_agent_dir,
 )
 from crucible.runtimes.pi.errors import PiHostError
-from crucible.runtimes.pi.spawn import SpawnRequest, conversation_memory_dir
+from crucible.runtimes.pi.spawn import SpawnRequest
 from crucible.runtimes.pi.transport import PiTransport, SubprocessTransport
 
 logger = logging.getLogger(__name__)
@@ -151,100 +151,42 @@ def _profile_args(request: SpawnRequest) -> list[str]:
     return args
 
 
-# What a child process gets from this one without asking: where programs are,
-# who it runs as, locale and time zone, how to reach the network, which
-# certificates to trust, and the runtime's own knobs. Everything else in the
-# engine's environment — every token it holds — stays here unless a name is
-# granted.
-INHERITED_ALWAYS = (
-    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP",
-    "LANG", "LANGUAGE", "LC_*", "TZ", "TERM", "COLORTERM",
-    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
-    "http_proxy", "https_proxy", "no_proxy", "all_proxy",
-    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED",
-    "PI_*",
-)
+# The runtime's own knobs, inherited beside the base set every process gets.
+RUNTIME_OWN_ENV = ("PI_*",)
 
 
 def _environment(request: SpawnRequest) -> dict[str, str]:
-    """What the child is started with: the base set and the names the request
-    inherits, taken from this process's environment, then what the request
-    grants. The whole environment only for a process that is part of the
-    engine (``inherit_all``)."""
-    granted = {name: str(path) for name, path in request.env_files.items()}
-    if request.inherit_all:
-        return {**os.environ, **request.env, **granted}
-    patterns = (*INHERITED_ALWAYS, *request.inherit)
-    inherited = {
-        name: value
-        for name, value in os.environ.items()
-        if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
-    }
-    return {**inherited, **request.env, **granted}
-
-
-# What every process of this runtime reads, wherever its agent's files are: the
-# system, the device nodes, the process table (another process's private
-# entries stay out of reach — the kernel refuses them outside the domain).
-SYSTEM_READABLE = ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt", "/proc", "/dev")
-# Device nodes a shell writes to: discarding output, a terminal, randomness.
-DEVICE_WRITABLE = ("/dev/null", "/dev/zero", "/dev/full", "/dev/tty", "/dev/ptmx")
+    """What the child is started with (``runtimes.common.environment``), the
+    runtime's own variables included."""
+    return process_environment(
+        env=request.env, inherit=request.inherit, inherit_all=request.inherit_all,
+        env_files=request.env_files, also=RUNTIME_OWN_ENV,
+    )
 
 
 def runtime_process_scope(
     request: SpawnRequest, session_dir: Path | None, *, program: str, env: Mapping[str, str] | None = None,
 ) -> ProcessScope:
-    """The application's scope for this process, plus what the runtime itself
-    needs: its program and node, the system, its memory for this session, the
-    files it is handed (skills, extensions, the tool manifest) and its account
-    — read, with room for the lock it takes beside the credential and nothing
-    else creatable there. Not written: a process that could rewrite the
-    credential could plant a command every other process would run
-    (auth_file.py); the application keeps the login fresh instead
-    (auth_refresh.py). Where the application restricts the network, the
-    services the process is pointed at by a URL in its environment (``env``,
-    what it is started with) are services it was meant to reach — the tool
-    server the bridge calls, a browser, a broker, a proxy — and their ports
-    are added, as the files it is pointed at are made readable."""
+    """The application's scope for this process plus what the runtime needs
+    (``runtimes.common.scope``): here, the files pi is handed — the profile,
+    its skills, the extensions, the tool manifest — its memory for this
+    session, and its account directory — read, with room for the lock it takes
+    beside the credential and nothing else creatable there. Not written: a
+    process that could rewrite the credential could plant a command every
+    other process would run (auth_file.py); the application keeps the login
+    fresh instead (auth_refresh.py)."""
     assert request.process_scope is not None
-    readable = [Path(p) for p in SYSTEM_READABLE]
-    readable += install_roots(program)
-    readable += [request.profile_dir, *(Path(s) for s in request.skills)]
+    agent_dir = runtime_agent_dir()
+    readable = [request.profile_dir, *(Path(s) for s in request.skills)]
     readable += [Path(e) for e in request.extensions]
     readable += list(request.env_files.values())
-    # A file the process is pointed at in the environment it was granted is a
-    # file it was meant to read — a manifest passed as a plain variable, a
-    # certificate bundle. Without this it would fail to open it, quietly.
-    readable += [Path(v) for v in request.env.values() if v.startswith("/") and Path(v).is_file()]
-    agent_dir = runtime_agent_dir()
     readable.append(agent_dir)
-    writable = [session_dir] if session_dir is not None else []
-    ports = list(request.process_scope.tcp_ports)
-    if ports:
-        for value in (env if env is not None else _environment(request)).values():
-            port = url_port(value)
-            if port is not None and port not in ports:
-                ports.append(port)
-    return ProcessScope(
-        readable=(*request.process_scope.readable, *readable),
-        writable=(*request.process_scope.writable, *writable),
-        writable_files=(*request.process_scope.writable_files, *(Path(p) for p in DEVICE_WRITABLE)),
-        mkdir_only=(*request.process_scope.mkdir_only, agent_dir),
-        tcp_ports=tuple(ports),
-        env=dict(request.process_scope.env),
+    return runtime_scope(
+        request.process_scope,
+        program=program,
+        readable=readable,
+        writable=[session_dir] if session_dir is not None else [],
+        mkdir_only=[agent_dir],
+        granted=request.env,
+        env=env if env is not None else _environment(request),
     )
-
-
-def install_roots(program: str) -> list[Path]:
-    """Where the runtime and node live when that is outside the system paths —
-    a developer's own install under their home, say. The directory holding the
-    package tree the program resolves into, and node's prefix."""
-    roots: list[Path] = []
-    for name in (program, "node"):
-        found = shutil.which(name)
-        if not found:
-            continue
-        real = Path(found).resolve()
-        package_root = next((p.parent for p in real.parents if p.name == "node_modules"), real.parent)
-        roots += [package_root, real.parent.parent]
-    return roots

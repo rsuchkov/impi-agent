@@ -175,17 +175,34 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   capability to address one person inside a conversation. Without a source
   every turn is admitted.
 
-## The `pi` runtime driver
+## Runtime drivers
 
-`crucible.runtimes.pi` is the concrete `AgentRuntime`. It is layered:
-`protocol` (pure JSON encode/decode) → `transport` (subprocess bytes) →
-`session` (one turn at a time) → `runtime` (a pool of sessions).
+`crucible.runtimes` holds a driver per runtime and, in `runtimes/common`, what
+every driver shares and none owns: `SessionPool` (the live sessions of every
+agent — one turn at a time on a conversation, a bound on how many are alive and
+how many one agent may hold, a process restarted when its profile or directory
+changed, a session dropped when its turn left it unusable, idle sessions
+reaped or evicted when the pool is full, a turn cancelled with a grace period,
+a message joined to a turn in flight, the clock paused while a person is
+waited on); `TurnLimits` and `limit_turn` (the ceiling, the idle watchdog, the
+wrap-up note and the token budget, over active time); `memory` (where a
+conversation's memory lives: a directory per agent and, in it, one per
+conversation); `environment` and `scope` (what a process is started with and
+what a confined one may touch). A driver supplies what the pool cannot know:
+how its process is started, what a turn on it is, and the fingerprint of what
+the process was started with.
+
+`crucible.runtimes.pi` is the `pi` driver, the concrete `AgentRuntime`. It is
+layered: `protocol` (pure JSON encode/decode) → `transport` (subprocess bytes)
+→ `session` (one turn at a time, held to its limits by the shared loop) →
+`runtime` (what a `pi` process is started with and what `pi` keeps on disk,
+over the shared pool).
 
 - A conversation maps to a **session id** `"<agent>--<conversation_id>"` (chosen
-  by the session store). `PiRuntime.run_stateful` takes or creates the
-  per-conversation `PiRpcSession` under a per-session lock; concurrency is bounded
-  by a semaphore, and idle sessions are reaped (the on-disk `pi` memory survives,
-  so the next message resumes the same session).
+  by the session store). `PiRuntime.run_stateful` has the pool take or create
+  the per-conversation `PiRpcSession` under a per-session lock; concurrency is
+  bounded by a semaphore, and idle sessions are reaped (the on-disk `pi` memory
+  survives, so the next message resumes the same session).
 - `build_pi_profile(spec)` maps a neutral `AgentSpec` onto `pi`'s own profile
   (config dir, tools, skills, provider/model). The argv the driver assembles
   (highlights):

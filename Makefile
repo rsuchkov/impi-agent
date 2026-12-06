@@ -69,6 +69,7 @@ lint:
 	uv run ruff check packages tests scripts
 	uv run lint-imports
 	uv run python scripts/check_names.py
+	uv run python scripts/check_runtimes.py
 	uv run python scripts/check_facades.py
 	uv run pyright
 

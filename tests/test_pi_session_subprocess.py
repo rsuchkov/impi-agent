@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from crucible.runtimes.common.limits import TurnLimits
 from crucible.runtimes.pi.errors import PiProcessError
 from crucible.runtimes.pi.session import PiRpcSession
 from crucible.runtimes.pi.transport import SubprocessTransport
@@ -18,7 +19,7 @@ async def test_real_subprocess_round_trip() -> None:
     session = PiRpcSession(transport)
     session.start()
     try:
-        result = await session.prompt("ping", timeout=5.0)
+        result = await session.prompt("ping", limits=TurnLimits(timeout=5.0))
         assert result.text == "echo: ping"
     finally:
         await session.close()
@@ -32,7 +33,7 @@ async def test_process_death_error_carries_exit_code_and_stderr() -> None:
     session.start()
     try:
         with pytest.raises(PiProcessError) as excinfo:
-            await session.prompt("ping", timeout=5.0)
+            await session.prompt("ping", limits=TurnLimits(timeout=5.0))
         message = str(excinfo.value)
         assert "exit code 7" in message
         assert "Invalid URL: $LLM_BASE_URL" in message

@@ -1,4 +1,5 @@
-"""The vocabulary this driver speaks to a runtime host that runs elsewhere.
+"""The vocabulary the pi driver speaks to a runtime host that runs elsewhere:
+the pieces of a pi command line, as keys, and the lines pi then exchanges.
 
 One WebSocket per session. Control travels as TEXT frames — JSON objects with a
 ``type`` — and the line-delimited byte stream travels as BINARY frames, one line

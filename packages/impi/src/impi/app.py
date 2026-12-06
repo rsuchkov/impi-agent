@@ -121,11 +121,12 @@ from crucible.runtimes.pi import (
     narrow_pi_profile,
     with_tool_env,
 )
-from crucible.runtimes.pi.auth_file import configured_providers
+from crucible.runtimes.pi.auth_file import configured_providers, runtime_agent_dir
 from crucible.runtimes.pi.auth_refresh import AuthRefresher
 from crucible.runtimes.pi.captions import PiBuiltinCaptions
 from crucible.runtimes.pi.runtime import PiRuntime
 from crucible.runtimes.pi.settings import request_idle_timeout_s
+from crucible.runtimes.pi.storage import prepare_runtime_agent_dir
 from crucible.scheduler.admin import TaskAdmin
 from crucible.scheduler.service import Scheduler
 from crucible.skills import SkillLibrary
@@ -1224,6 +1225,7 @@ async def run(settings: ImpiSettings) -> None:
         if forgotten:
             logger.info("forgot %d answered message(s) older than %d days", forgotten,
                         settings.processed_posts_retention_days)
+    prepare_runtime_agent_dir(runtime_agent_dir())
     await prepare_runtime_storage(settings, app.sessions, attachments=app.attachments)
     app.runtime.start()
     if app.mcp_servers is not None and app.tools is not None:

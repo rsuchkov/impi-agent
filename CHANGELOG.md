@@ -6,7 +6,33 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **What the runtime drivers share lives in `crucible.runtimes.common`.** The
+  pool of live sessions (`SessionPool`: one turn at a time on a conversation,
+  the global and per-agent bounds, a process restarted when its profile or
+  directory changed, a session dropped when its turn left it unusable, the
+  reaper and the eviction, cancel with a grace period, a message joined to a
+  turn, the clock paused for a person), the limits a turn is held to
+  (`TurnLimits`, `limit_turn`, `ActiveClock`: the ceiling, the idle watchdog,
+  the wrap-up note and the token budget over active time), where a
+  conversation's memory lives (`memory`), what a process is started with
+  (`environment`) and what a confined one may touch (`scope`) come out of the
+  `pi` driver, which keeps only what is `pi`'s: how its process is started and
+  what it keeps on disk. The neutral layers that move or delete memory
+  (`runtime_storage`, `session_retention`, `sessions_cli`) depend on the shared
+  core alone; the import contracts forbid `crucible.runtimes` wherever they
+  forbade the `pi` driver, `check_names` holds `runtimes/common` to the
+  neutral vocabulary, and a new `check_runtimes` in `make lint` keeps drivers
+  from importing each other and flags a module inside a driver that imports no
+  sibling and never names its runtime — neutral code in the wrong place, which
+  is how the shared core had hidden in the driver. No behaviour changes. **Breaks:** a full pool raises the
+  port's `AgentBusy` (there is no `PiBusy`); `PiRpcSession.prompt` and
+  `follow_up` take `limits=TurnLimits(...)` in place of the four limit
+  keywords; `safe_session_id`, `conversation_memory_dir`, `session_files`,
+  `forget_conversation_memory` and `migrate_session_layout` are imported from
+  `crucible.runtimes.common.memory`; `prepare_runtime_storage` no longer
+  prepares the runtime's agent directory and takes no `models_from` — an
+  application calls `prepare_runtime_agent_dir` and `provide_model_definitions`
+  from `crucible.runtimes.pi.storage` beside it (impi does).
 
 ## v0.61.0 — 2026-12-03
 

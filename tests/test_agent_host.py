@@ -18,6 +18,7 @@ import aiohttp
 import pytest
 from aiohttp import web
 
+from crucible.runtimes.common.memory import safe_session_id
 from crucible.runtimes.pi.errors import PiHostError
 from crucible.runtimes.pi.hosts import wire as engine_wire
 from crucible.runtimes.pi.hosts.local import (
@@ -27,7 +28,7 @@ from crucible.runtimes.pi.hosts.local import (
     interactive_args,
 )
 from crucible.runtimes.pi.hosts.remote import RemoteHost, RemoteTransport
-from crucible.runtimes.pi.spawn import SpawnRequest, safe_session_id
+from crucible.runtimes.pi.spawn import SpawnRequest
 from runtime_relay import wire as host_wire
 from runtime_relay.config import HostConfig
 from runtime_relay.server import RelayServer
@@ -788,12 +789,12 @@ def test_the_host_confines_a_process_to_the_same_system_paths_as_the_engine() ->
     """Two copies of one security rule — the host may not import the library —
     held equal here, so one side cannot quietly grant more than the other."""
     from crucible.confinement import launcher
-    from crucible.runtimes.pi.hosts import local
+    from crucible.runtimes.common import scope
     from runtime_relay import confinement as relay
 
-    assert relay.SYSTEM_READABLE == local.SYSTEM_READABLE
-    assert relay.DEVICE_WRITABLE == local.DEVICE_WRITABLE
-    assert relay.install_roots("pi") == local.install_roots("pi")
+    assert relay.SYSTEM_READABLE == scope.SYSTEM_READABLE
+    assert relay.DEVICE_WRITABLE == scope.DEVICE_WRITABLE
+    assert relay.install_roots("pi") == scope.install_roots("pi")
     options = (relay.READABLE, relay.WRITABLE, relay.WRITABLE_FILE, relay.MKDIR_ONLY)
     assert options == (launcher.READABLE, launcher.WRITABLE, launcher.WRITABLE_FILE, launcher.MKDIR_ONLY)
 

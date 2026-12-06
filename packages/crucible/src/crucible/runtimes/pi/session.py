@@ -1,9 +1,9 @@
 """PiRpcSession: one conversation backed by a single pi RPC process."""
 
 import asyncio
-import contextlib
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 
 from crucible.confinement import ProcessScope
@@ -16,13 +16,18 @@ from crucible.ports.agent.events import (
     ToolStarted,
 )
 from crucible.ports.agent.runtime import (
-    BUDGET_NOTE,
-    WRAP_UP_NOTE,
     AgentEvent,
     PromptImage,
     TokenUsage,
 )
 from crucible.ports.agent.ui import UiBridge, UiOutcome, UiRequest
+from crucible.runtimes.common.limits import (
+    ActiveClock,
+    TurnLimits,
+    TurnOverBudget,
+    TurnStalled,
+    limit_turn,
+)
 from crucible.runtimes.pi import protocol
 from crucible.runtimes.pi.errors import (
     PiOverBudget,
@@ -42,25 +47,8 @@ EventCallback = Callable[[AgentEvent], Awaitable[None] | None]
 
 # extension_ui_request methods that expect a response; the rest are fire-and-forget.
 _INTERACTIVE_UI_METHODS = frozenset({"select", "confirm", "input", "editor"})
-# How often the turn-wait loop re-checks the deadline (also how fast it notices a
-# UI wait starting/ending). Small enough to be responsive, large enough to be cheap.
-_TURN_POLL_INTERVAL = 0.5
 # The runtime's stop reason for a run that hit the model's output limit.
 STOP_LENGTH = "length"
-
-
-# How far past its token budget a turn may go once told to round off: room
-# for the answer the note asked for, not for more calls.
-BUDGET_STOP_FACTOR = 1.25
-
-
-class _OverBudget(Exception):
-    """The turn spent past its budget and the room to round off."""
-
-
-class _Stalled(Exception):
-    """Raised inside ``_await_turn`` when the idle watchdog fires; becomes a
-    ``PiStalled`` once the turn has been aborted."""
 
 
 @dataclass
@@ -88,7 +76,8 @@ class PiResult:
 
 
 class _Turn:
-    """Mutable accumulator for one in-flight prompt turn."""
+    """Mutable accumulator for one in-flight prompt turn — and what the shared
+    limits loop reads of it (``TurnProgress``)."""
 
     def __init__(self, command_id: str, on_event: EventCallback | None = None) -> None:
         self.command_id = command_id
@@ -137,6 +126,10 @@ class _Turn:
         self.steers: list[str] = []
         self.answered_before = False
 
+    @property
+    def tool_running(self) -> bool:
+        return bool(self.tool_started)
+
 
 class PiRpcSession:
     """Owns a pi process and exchanges JSONL prompts/events with it.
@@ -180,36 +173,27 @@ class PiRpcSession:
         self._reader_task: asyncio.Task[None] | None = None
         self._closed = False
         self._poisoned = False
-        # Wall-clock spent waiting on a human this turn; the turn timeout excludes
-        # it so a slow approver never poisons the session. _ui_wait_started is the
-        # start of the outermost in-flight wait (None when nobody is waiting);
-        # _ui_wait_depth counts the waits nested inside it, since the bridge and
-        # the tool server may both be holding for a person at once.
-        self._ui_wait_started: float | None = None
-        self._ui_wait_depth = 0
-        self._ui_wait_total = 0.0
+        # A turn failed on the process itself — it died, or refused the
+        # prompt: the session is not reused.
+        self._failed = False
+        # The turn's active time: the time a human is being waited on is
+        # excluded from its limits, so a slow approver never poisons the session.
+        self._clock = ActiveClock()
 
     @property
     def busy(self) -> bool:
         """True while a turn is in flight (the reaper must not close us)."""
         return self._turn is not None
 
-    @contextlib.asynccontextmanager
-    async def pause_clock(self) -> AsyncGenerator[None]:
-        """Exclude the time inside from the turn's timeout: a human is being
-        waited on. Reentrant — overlapping waits are counted once, for as long
-        as any of them is open."""
-        loop = asyncio.get_running_loop()
-        if self._ui_wait_depth == 0:
-            self._ui_wait_started = loop.time()
-        self._ui_wait_depth += 1
-        try:
-            yield
-        finally:
-            self._ui_wait_depth -= 1
-            if self._ui_wait_depth == 0 and self._ui_wait_started is not None:
-                self._ui_wait_total += loop.time() - self._ui_wait_started
-                self._ui_wait_started = None
+    @property
+    def usable(self) -> bool:
+        """Another turn may run here (``RuntimeSession``)."""
+        return not (self._closed or self._poisoned or self._failed)
+
+    def pause_clock(self) -> AbstractAsyncContextManager[None]:
+        """Exclude the time inside from the turn's limits: a human is being
+        waited on. Reentrant — overlapping waits are counted once."""
+        return self._clock.pause()
 
     def start(self) -> None:
         """Begin draining stdout. Call once, before the first prompt."""
@@ -217,25 +201,19 @@ class PiRpcSession:
             self._reader_task = asyncio.ensure_future(self._read_loop())
 
     async def prompt(
-        self, message: str, *, timeout: float, images: Sequence[PromptImage] = (),
-        on_event: EventCallback | None = None, idle_timeout: float = 0.0,
-        wrap_up_after: float = 0.0, tokens_per_turn: int = 0,
+        self, message: str, *, limits: TurnLimits, images: Sequence[PromptImage] = (),
+        on_event: EventCallback | None = None,
     ) -> PiResult:
         return await self._run_turn(
-            protocol.encode_prompt, message, timeout=timeout, images=images,
-            on_event=on_event, idle_timeout=idle_timeout, wrap_up_after=wrap_up_after,
-            tokens_per_turn=tokens_per_turn,
+            protocol.encode_prompt, message, limits=limits, images=images, on_event=on_event,
         )
 
     async def follow_up(
-        self, message: str, *, timeout: float, images: Sequence[PromptImage] = (),
-        on_event: EventCallback | None = None, idle_timeout: float = 0.0,
-        wrap_up_after: float = 0.0, tokens_per_turn: int = 0,
+        self, message: str, *, limits: TurnLimits, images: Sequence[PromptImage] = (),
+        on_event: EventCallback | None = None,
     ) -> PiResult:
         return await self._run_turn(
-            protocol.encode_follow_up, message, timeout=timeout, images=images,
-            on_event=on_event, idle_timeout=idle_timeout, wrap_up_after=wrap_up_after,
-            tokens_per_turn=tokens_per_turn,
+            protocol.encode_follow_up, message, limits=limits, images=images, on_event=on_event,
         )
 
     async def steer(self, text: str) -> bool:
@@ -296,12 +274,9 @@ class PiRpcSession:
         encoder: Callable[..., str],
         message: str,
         *,
-        timeout: float,
+        limits: TurnLimits,
         images: Sequence[PromptImage] = (),
         on_event: EventCallback | None = None,
-        idle_timeout: float = 0.0,
-        wrap_up_after: float = 0.0,
-        tokens_per_turn: int = 0,
     ) -> PiResult:
         if self._closed:
             raise PiProcessError("Session is closed")
@@ -313,98 +288,50 @@ class PiRpcSession:
             raise RuntimeError("A turn is already in flight on this session")
         if self._reader_task is None:
             self.start()
-
         command_id = protocol.new_command_id()
         turn = _Turn(command_id, on_event)
         self._turn = turn
         # This turn's accounting starts now. A wait already open (a gate holding
         # from just before the turn began) keeps holding — it just counts from here.
-        self._ui_wait_total = 0.0
-        self._ui_wait_started = (
-            asyncio.get_running_loop().time() if self._ui_wait_depth > 0 else None
-        )
+        self._clock.begin_turn()
         started = asyncio.get_running_loop().time()
-
         try:
             await self._transport.send(
                 encoder(message, command_id=command_id, images=images)
             )
-            result = await self._await_turn(
-                turn, timeout=timeout, idle_timeout=idle_timeout, wrap_up_after=wrap_up_after,
-                tokens_per_turn=tokens_per_turn,
-            )
+            # The shared loop holds the turn to its limits, PAUSING them while a
+            # human is answering a UI request; its notes go as steers — a
+            # follow-up waits for the agent to stop, which is exactly too late,
+            # while a steer is read after the current calls and before the next
+            # model call.
+            result = await limit_turn(turn.future, turn, limits, clock=self._clock, say=self._say)
             result.duration_s = asyncio.get_running_loop().time() - started
             return result
         except asyncio.TimeoutError:
-            logger.warning("pi turn timed out after %.1fs; aborting", timeout)
+            logger.warning("pi turn timed out after %.1fs; aborting", limits.timeout)
             self._poisoned = True
             await self._safe_abort()
-            raise PiTimeout(f"pi did not finish within {timeout:.0f}s") from None
-        except _Stalled:
-            logger.warning("pi reported nothing for %.1fs; aborting the stalled turn", idle_timeout)
+            raise PiTimeout(f"pi did not finish within {limits.timeout:.0f}s") from None
+        except TurnStalled:
+            logger.warning("pi reported nothing for %.1fs; aborting the stalled turn", limits.idle_timeout)
             self._poisoned = True
             await self._safe_abort()
-            raise PiStalled(f"pi reported nothing for {idle_timeout:.0f}s") from None
-        except _OverBudget:
-            logger.warning("pi turn spent %d tokens against a budget of %d; aborting", turn.tokens_used, tokens_per_turn)
+            raise PiStalled(f"pi reported nothing for {limits.idle_timeout:.0f}s") from None
+        except TurnOverBudget:
+            logger.warning(
+                "pi turn spent %d tokens against a budget of %d; aborting", turn.tokens_used, limits.tokens_per_turn,
+            )
             self._poisoned = True
             await self._safe_abort()
-            raise PiOverBudget(f"the turn spent {turn.tokens_used} tokens against a budget of {tokens_per_turn}") from None
+            raise PiOverBudget(
+                f"the turn spent {turn.tokens_used} tokens against a budget of {limits.tokens_per_turn}"
+            ) from None
         finally:
             self._turn = None
 
-    async def _await_turn(
-        self, turn: _Turn, *, timeout: float, idle_timeout: float = 0.0, wrap_up_after: float = 0.0,
-        tokens_per_turn: int = 0,
-    ) -> PiResult:
-        """Await the turn result, PAUSING the timeout while a human is answering a
-        UI request (``_ui_wait_started`` set). Polls so it notices a UI wait
-        starting or ending; a genuinely stuck turn still times out on active time
-        (wall-clock minus time spent waiting on people).
-
-        Two more clocks run beside the ceiling. The idle watchdog: a process
-        that has said nothing for ``idle_timeout`` — no text, no reasoning, no
-        tool activity — while no tool is running and nobody is waited on has
-        hung, and the turn is stopped as stalled rather than left to run out
-        the ceiling. The wrap-up: at ``wrap_up_after`` active seconds the model
-        is told once, by a steering message read before its next call, to stop
-        calling tools and say where things stand, so a long-working turn rounds
-        off instead of being cut off. The token budget, the same way: at
-        ``tokens_per_turn`` spent the model is told once to round off, and a
-        quarter past it the turn is stopped as over budget."""
-        loop = asyncio.get_running_loop()
-        started = loop.time()
-        while True:
-            if turn.future.done():
-                return turn.future.result()
-            if self._ui_wait_started is None:
-                now = loop.time()
-                active = (now - started) - self._ui_wait_total
-                if active >= timeout:
-                    raise asyncio.TimeoutError
-                if idle_timeout and not turn.tool_started and now - turn.last_event_at >= idle_timeout:
-                    raise _Stalled
-                if wrap_up_after and not turn.wrapped_up and active >= wrap_up_after:
-                    turn.wrapped_up = True
-                    # Steered, not followed up: a follow-up waits for the agent to
-                    # stop, which is exactly too late; a steer is read after the
-                    # current calls and before the next model call.
-                    await self._transport.send(
-                        protocol.encode_steer(WRAP_UP_NOTE, command_id=protocol.new_command_id())
-                    )
-                if tokens_per_turn and turn.tokens_used >= tokens_per_turn * BUDGET_STOP_FACTOR:
-                    raise _OverBudget
-                if tokens_per_turn and not turn.budget_told and turn.tokens_used >= tokens_per_turn:
-                    turn.budget_told = True
-                    await self._transport.send(
-                        protocol.encode_steer(BUDGET_NOTE, command_id=protocol.new_command_id())
-                    )
-            try:
-                return await asyncio.wait_for(
-                    asyncio.shield(turn.future), timeout=_TURN_POLL_INTERVAL
-                )
-            except asyncio.TimeoutError:
-                continue  # re-evaluate: a UI wait may have started/ended
+    async def _say(self, text: str) -> None:
+        """A note of the limits loop's, put to the turn in flight."""
+        await self._transport.send(protocol.encode_steer(text, command_id=protocol.new_command_id()))
 
     async def _safe_abort(self) -> None:
         try:
@@ -463,6 +390,8 @@ class PiRpcSession:
             self._fail_turn(exc)
 
     def _fail_turn(self, exc: Exception) -> None:
+        if isinstance(exc, PiProcessError):
+            self._failed = True
         turn = self._turn
         if turn is not None and not turn.future.done():
             turn.future.set_exception(exc)

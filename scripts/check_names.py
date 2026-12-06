@@ -14,11 +14,11 @@ by review alone, and review had already let a few through.
    `runtimes/pi/` and the composition root; everything else in the library says
    "the runtime", and that applies to comments, docstrings and identifiers as
    much as to imports. The modules that legitimately know the runtime are
-   listed below — its driver, the settings boundary whose knobs are spelled
-   `pi_*`, the few that prepare or delete its files — and every other module is
-   neutral by default, a new one included: the first version of this rule
-   listed the neutral layers instead, and a new module at the package root
-   fell outside the list and named the runtime in a class name.
+   listed below — its driver and the settings boundary that names its binary —
+   and every other module is neutral by default, a new one included: the first
+   version of this rule listed the neutral layers instead, and a new module at
+   the package root fell outside the list and named the runtime in a class
+   name. What the drivers share (`runtimes/common/`) is neutral like the rest.
 
 Run by `make lint`. A finding prints the file, the line and the rule; if a
 violation is genuinely too expensive to fix right now, it goes in ALLOWED below
@@ -36,18 +36,14 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 LIBRARY = ROOT / "packages" / "crucible" / "src" / "crucible"
 
-# The modules that may name the runtime: its driver, and the ones whose job is
-# the runtime's files or its settings. Everything else in the library is
-# neutral, so a module added anywhere is covered without editing this file.
-# The import contracts in pyproject.toml forbid `crucible.runtimes.pi` to the
-# same set, so the two halves of the rule — imports and words — agree.
+# The modules that may name the runtime: its driver, and the settings
+# boundary. Everything else in the library is neutral, so a module added
+# anywhere is covered without editing this file. The import contracts in
+# pyproject.toml forbid `crucible.runtimes` to the same set, so the two halves
+# of the rule — imports and words — agree.
 RUNTIME_AWARE = (
-    "__init__.py",  # the package docstring says what the library is built over
-    "config.py",  # the settings boundary: knobs spelled `pi_*`
-    "runtimes",
-    "runtime_storage.py",  # prepares the runtime's files before it starts
-    "session_retention.py",  # deletes the runtime's memory with the record
-    "sessions_cli.py",  # the same, by hand
+    "config.py",  # the settings boundary: the one knob naming the binary, `pi_bin`
+    "runtimes/pi",
 )
 
 # Escape hatch for a violation that is genuinely not worth the change it would
@@ -72,7 +68,8 @@ def sources() -> list[Path]:
 
 
 def is_neutral(path: Path) -> bool:
-    return path.relative_to(LIBRARY).parts[0] not in RUNTIME_AWARE
+    relative = path.relative_to(LIBRARY).as_posix()
+    return not any(relative == aware or relative.startswith(aware + "/") for aware in RUNTIME_AWARE)
 
 
 def violations() -> dict[str, str]:
