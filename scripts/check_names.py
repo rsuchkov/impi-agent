@@ -44,6 +44,7 @@ LIBRARY = ROOT / "packages" / "crucible" / "src" / "crucible"
 RUNTIME_AWARE = (
     "config.py",  # the settings boundary: the one knob naming the binary, `pi_bin`
     "runtimes/pi",
+    "runtimes/acp",
 )
 
 # Escape hatch for a violation that is genuinely not worth the change it would
@@ -89,9 +90,14 @@ def violations() -> dict[str, str]:
     )
     # Word-boundary, case-sensitive: `pi` the runtime, not "pip", "api" or
     # "mapping". Also catches the possessive, which is how it usually shows up,
-    # and an identifier that carries the driver's prefix (`PiProfile`,
-    # `PiSomething`) into a layer that should not know whose profile it is.
-    runtime_pattern = re.compile(r"\bpi\b|\bpi's\b|\bPi[A-Z]\w*")
+    # and an identifier that carries a driver's prefix (`PiProfile`,
+    # `AcpSession`, `ClaudeAdapter`) into a layer that should not know whose
+    # profile it is. The protocol's name and the other runtimes' go the same
+    # way, in any case ("ACP", "Codex"); "claude" the bare word stays, since a
+    # model id and the skill format's origin are called that in neutral text.
+    runtime_pattern = re.compile(
+        r"\bpi\b|\bpi's\b|\bPi[A-Z]\w*|\b[Aa][Cc][Pp]\b|\b[Cc]odex\b|\bAcp[A-Z]\w*|\bClaude[A-Z]\w*|\bCodex[A-Z]\w*"
+    )
 
     found: dict[str, str] = {}
     for path in sources():
@@ -105,8 +111,8 @@ def violations() -> dict[str, str]:
                 )
             elif neutral and runtime_pattern.search(line):
                 found[f"{relative}:{number}"] = (
-                    'a neutral layer names the runtime — say "the runtime" here; '
-                    f"`pi` belongs in runtimes/pi\n    {line.strip()}"
+                    'a neutral layer names a runtime — say "the runtime" here; '
+                    f"the name belongs in its driver under runtimes/\n    {line.strip()}"
                 )
     return found
 

@@ -1,0 +1,12 @@
+"""The programs this driver speaks ACP to, one per runtime.
+
+ACP's own word: an *adapter* wraps a runtime's agent loop and speaks the
+protocol on its stdio. What the protocol leaves to each — the executable, the
+environment its account and settings live in, the names of its built-in tools,
+the options a session takes — is an ``Adapter`` here; the driver itself knows
+only the protocol."""
+
+from crucible.runtimes.acp.adapters.base import Adapter
+from crucible.runtimes.acp.adapters.claude import ClaudeAdapter
+
+__all__ = ["Adapter", "ClaudeAdapter"]

@@ -141,6 +141,7 @@ forbidden_modules = [
     "crucible.tools",
     "crucible.config",
     "crucible.runtimes.pi",
+    "crucible.runtimes.acp",
 ]
 
 [[tool.importlinter.contracts]]
@@ -156,6 +157,23 @@ forbidden_modules = [
     # The manifest's variable name comes from the tool_manifests leaf, never
     # from the tool layer itself.
     "crucible.tools",
+]
+
+[[tool.importlinter.contracts]]
+name = "The acp driver depends only on the agent ports and what the drivers share"
+type = "forbidden"
+source_modules = ["crucible.runtimes.acp"]
+forbidden_modules = [
+    "crucible.ports.chat",
+    "crucible.flows",
+    "crucible.gateways",
+    "crucible.store",
+    "crucible.profiles",
+    # The engine's tools reach the driver through the ToolService port alone.
+    "crucible.tools",
+    # The driver serves MCP over its own connection and speaks the spec's
+    # words itself; the MCP client package is the engine's other half.
+    "crucible.mcp",
 ]
 
 [[tool.importlinter.contracts]]

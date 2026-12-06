@@ -1,15 +1,15 @@
-"""ToolWiring: an application's per-agent tool bookkeeping and the tool server,
-assembled from a ``ToolSettings`` config.
+"""ToolWiring: an application's per-agent tool bookkeeping, the tool runner and
+the tool server, assembled from a ``ToolSettings`` config.
 
 ``enroll`` mints each agent's auth token, records its admin client and capability
 set, gates its declared tools, and stores its stable tool env. ``profile_env``
 (re)writes an agent's manifest and returns its profile env — called at boot and on
 every hot-reload, so ``caps`` and ``envs`` stay live. ``session_env`` does the
 same for one conversation entitled to less than its agent: a manifest of its
-own and an allowlist of its own that the server checks beside the agent's. A
+own and an allowlist of its own that the runner checks beside the agent's. A
 no-op shell when tools are disabled (``registry`` is None).
 
-A convenience for composition roots; an app may wire the registry/server by hand.
+A convenience for composition roots; an app may wire the registry, runner and server by hand.
 """
 
 import logging
@@ -48,6 +48,7 @@ from crucible.tools.base import (
 )
 from crucible.tools.proofs import SessionProofBook
 from crucible.tools.registry import ToolRegistry
+from crucible.tools.runner import ToolRunner
 from crucible.tools.server import ToolServer
 
 logger = logging.getLogger(__name__)
@@ -140,7 +141,7 @@ class ToolWiring:
         self._token_of: dict[str, str] = {}  # agent -> its one tool token
         self.allowlists: dict[str, frozenset[str]] = {}  # agent -> tools it may call
         # A conversation entitled to less than its agent: runtime session id ->
-        # the tools it may call, out of the agent's. The server checks it as a
+        # the tools it may call, out of the agent's. The runner checks it as a
         # second door behind the agent's; a session with no entry has the
         # agent's whole allowlist.
         self.session_allowlists: dict[str, frozenset[str]] = {}
@@ -190,7 +191,7 @@ class ToolWiring:
         token and the env are the agent's, minted on the first call; the admin
         client and the capability set are the gateway's, kept by its name, and
         the agent's allowlist is what ANY of its gateways can serve — the
-        server checks the conversation's own gateway when a call comes."""
+        runner checks the conversation's own gateway when a call comes."""
         # Its own name, whether or not it has typed tools: any program an agent
         # runs may need to know which agent it is running as — to pick a
         # per-agent file, to say so in a log, to present the right identity to
@@ -296,8 +297,8 @@ class ToolWiring:
 
     def _advertise(self, spec: AgentSpec) -> Path:
         """Write what the agent is shown — its allowlist and manifest — from its
-        profile as the registry stands now; returns the manifest's path. The server's gate must move with the manifest: the tool
-        server holds the mapping by reference, so a tool added to a profile and
+        profile as the registry stands now; returns the manifest's path. The runner's gate must move with the manifest: the tool
+        runner holds the mapping by reference, so a tool added to a profile and
         hot-reloaded is advertised AND callable, instead of being answered with
         403 until the next restart."""
         assert self.registry is not None
@@ -343,7 +344,7 @@ class ToolWiring:
         )
         return {**self.envs[agent], MANIFEST_ENV: str(path)}
 
-    def build_server(
+    def build_runner(
         self,
         *,
         directory: AgentDirectory,
@@ -358,56 +359,47 @@ class ToolWiring:
         tool_gate: ToolApproving | None = None,
         clock: TurnClock | None = None,
         turns: TurnScopes | None = None,
-        session_proofs: SessionProofBook | None = None,
         telemetry: Telemetry | None = None,
         telemetry_content: str = CONTENT_NONE,
-        model_proxy: ModelProxy | None = None,
-    ) -> ToolServer | None:
+    ) -> ToolRunner | None:
+        """The engine's tool service over this wiring's registry and live
+        allowlists; None when tools are disabled. Every door (``build_server``,
+        a runtime driver's own) is built over the one runner."""
         if self.registry is None:
             return None
-        if self._tools.model_proxy_enabled != (model_proxy is not None):
-            raise ValueError(
-                "ToolSettings(model_proxy_enabled=…) and build_server(model_proxy=…) disagree: a conversation "
-                "is entitled to a model on a person's account exactly when the server can proxy the call"
-            )
-        if model_proxy is not None and connections is None:
-            raise ValueError("build_server(model_proxy=…) needs connections= to take the person's token from")
         # The capability advertised the tools; the gate is what answers for them.
         # Promising one without the other is a composition error, and an error
         # at startup beats a tool that is advertised and refused on every call.
         if self._confirmations_on and tool_gate is None:
             raise ValueError(
                 "ToolWiring(confirmations_on=True) advertised confirmed tools, "
-                "but build_server() was given no tool_gate to confirm them with"
+                "but build_runner() was given no tool_gate to confirm them with"
             )
         if tool_gate is not None and not self._confirmations_on:
             raise ValueError(
-                "build_server() was given a tool_gate, but ToolWiring was built "
+                "build_runner() was given a tool_gate, but ToolWiring was built "
                 "with confirmations_on=False, so no confirmed tool is advertised"
             )
         if self._connections_on != (connections is not None):
             raise ValueError(
-                "ToolWiring(connections_on=…) and build_server(connections=…) disagree: "
-                "tools that act as the person are advertised exactly when the server "
+                "ToolWiring(connections_on=…) and build_runner(connections=…) disagree: "
+                "tools that act as the person are advertised exactly when the runner "
                 "can hand them the person's connections"
             )
         if self._delegation_on != (delegation_svc is not None):
             raise ValueError(
-                "ToolWiring(delegation_on=…) and build_server(delegation_svc=…) disagree: "
+                "ToolWiring(delegation_on=…) and build_runner(delegation_svc=…) disagree: "
                 "a tool that hands a task to another agent is advertised exactly when "
-                "the server can post it"
+                "the runner can post it"
             )
-        return ToolServer(
+        return ToolRunner(
             self.registry,
             directory=directory,
             admins=self.admins,
             gateway_admins=self.gateway_admins,
             gateway_caps=self.gateway_caps,
-            tokens=self.tokens,
             allowlists=self.allowlists,
             session_allowlists=self.session_allowlists,
-            host=self._tools.server_host,
-            port=self._tools.server_port,
             tool_configs=self.registry.load_configs(env_file=dotenv_path),
             interaction_svc=interaction_svc,
             file_svc=file_svc,
@@ -416,11 +408,42 @@ class ToolWiring:
             conversation_resolver=conversation_resolver,
             received_files_for=received_files_for,
             connections=connections,
-            model_proxy=model_proxy,
             tool_gate=tool_gate,
             clock=clock,
             turns=turns,
             telemetry=telemetry,
             telemetry_content=telemetry_content,
+        )
+
+    def build_server(
+        self,
+        runner: ToolRunner,
+        *,
+        session_proofs: SessionProofBook | None = None,
+        model_proxy: ModelProxy | None = None,
+        turns: TurnScopes | None = None,
+        conversation_resolver: ConversationResolver | None = None,
+        connections: ConnectionAccessFactory | None = None,
+    ) -> ToolServer:
+        """The HTTP door over ``runner`` at the settings' host and port, with
+        the agents' tokens. ``turns``, ``conversation_resolver`` and
+        ``connections`` are the model proxy's doors (the runner holds the same
+        objects for a tool call's)."""
+        if self._tools.model_proxy_enabled != (model_proxy is not None):
+            raise ValueError(
+                "ToolSettings(model_proxy_enabled=…) and build_server(model_proxy=…) disagree: a conversation "
+                "is entitled to a model on a person's account exactly when the server can proxy the call"
+            )
+        if model_proxy is not None and connections is None:
+            raise ValueError("build_server(model_proxy=…) needs connections= to take the person's token from")
+        return ToolServer(
+            runner,
+            tokens=self.tokens,
+            host=self._tools.server_host,
+            port=self._tools.server_port,
             session_proofs=session_proofs,
+            model_proxy=model_proxy,
+            turns=turns,
+            conversation_resolver=conversation_resolver,
+            connections=connections,
         )

@@ -23,6 +23,7 @@ from crucible.ports.conversation import SessionConversation
 from crucible.ports.turn import TurnScope
 from crucible.tools.proofs import SessionProofBook
 from crucible.tools.registry import ToolRegistry
+from crucible.tools.runner import ToolRunner
 from crucible.tools.server import ToolServer
 from crucible.turns import TurnRegistry
 from tests.test_tools import AGENTS, FakeDirectory
@@ -97,9 +98,22 @@ async def _server(port: int, proxy: ModelProxy, access: _Access, *, turns: TurnR
         return SessionConversation("C1", "u-7" if rsid == "assistant--conv" else "", kind="dm", direct=True, gateway="mattermost")
 
     server = ToolServer(
-        ToolRegistry(()), directory=FakeDirectory(AGENTS), admins={}, tokens={"tok": "assistant"}, allowlists={},
-        port=port, conversation_resolver=resolver, connections=lambda a, u, g, t: access if u else None,  # type: ignore[arg-type]
-        turns=turns, session_proofs=proofs, model_proxy=proxy,
+        ToolRunner(
+            ToolRegistry(()),
+            directory=FakeDirectory(AGENTS),
+            admins={},
+            allowlists={},
+            conversation_resolver=resolver,  # type: ignore[arg-type]
+            connections=lambda a, u, g, t: access if u else None,  # type: ignore[arg-type]
+            turns=turns,
+        ),
+        tokens={"tok": "assistant"},
+        port=port,  # type: ignore[arg-type]
+        conversation_resolver=resolver,  # type: ignore[arg-type]
+        connections=lambda a, u, g, t: access if u else None,  # type: ignore[arg-type]
+        turns=turns,
+        session_proofs=proofs,
+        model_proxy=proxy,
     )
     await server.start()
     return server
@@ -218,13 +232,18 @@ def test_the_server_with_a_proxy_needs_connections_and_the_settings_to_agree(tmp
         registry=ToolRegistry(()), data_dir=str(tmp_path), interactivity_on=False, connections_on=True,
     )
     build = {"directory": FakeDirectory(AGENTS), "interaction_svc": None, "dotenv_path": str(tmp_path / "none.env")}
+    access = lambda a, u, g, t: None  # noqa: E731
+    runner = on.build_runner(**build, connections=access)  # type: ignore[arg-type]
+    assert runner is not None
     with pytest.raises(ValueError, match="disagree"):
-        on.build_server(**build, connections=lambda a, u, g, t: None)  # type: ignore[arg-type]
+        on.build_server(runner, connections=access)
+    with pytest.raises(ValueError, match="needs connections"):
+        on.build_server(runner, model_proxy=ModelProxy({}))
     off = ToolWiring(
         ToolSettings(enabled=True, server_host="127.0.0.1", server_port=8422, max_grant_s=900),
         registry=ToolRegistry(()), data_dir=str(tmp_path), interactivity_on=False, connections_on=True,
     )
     with pytest.raises(ValueError, match="disagree"):
-        off.build_server(**build, connections=lambda a, u, g, t: None, model_proxy=ModelProxy({}))  # type: ignore[arg-type]
+        off.build_server(runner, connections=access, model_proxy=ModelProxy({}))
     assert off.model_proxy_route("openai", "openai") is None
     assert on.model_proxy_route("openai", "openai") == model_proxy_env("http://127.0.0.1:8422", "openai", "openai")

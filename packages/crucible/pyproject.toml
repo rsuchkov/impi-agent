@@ -21,6 +21,7 @@ dependencies = [
     # its comments and layout, which a pyyaml dump would erase.
     "ruamel.yaml>=0.18",
     "jsonschema>=4.23",
+    "agent-client-protocol>=1.1,<2",
 ]
 
 [project.optional-dependencies]

@@ -1,0 +1,278 @@
+"""A stand-in ACP adapter for the driver's tests: speaks the protocol on its
+stdio the way the SDK's agent side does, and acts out what the prompt text
+asks for.
+
+    echo (anything else)   -> one message chunk "echo: <text>", usage, end_turn
+    use tool <name> [json] -> the engine's MCP server: discover, list, call;
+                              a tool_call/tool_call_update around the call
+    run builtin <Name>     -> asks permission for <Name>, runs or not by the answer
+    sleep <seconds>        -> waits; a cancel ends it as "cancelled"
+    max_tokens             -> a chunk, then stop reason max_tokens
+    die                    -> exits with code 3 mid-turn
+    steer-wait             -> waits for a steering message, echoes what came
+
+Knobs, from the environment the driver hands the process (``extra_env`` in a
+test): FAKE_ACP_LOG (where every request is noted, one JSON object a line),
+FAKE_ACP_STEERING, FAKE_ACP_NO_MCP, FAKE_ACP_NO_SYSTEM_PROMPT,
+FAKE_ACP_UNAUTHENTICATED, FAKE_ACP_RESUME_FAILS.
+"""
+
+import asyncio
+import base64
+import json
+import os
+import secrets
+import sys
+from typing import Any
+
+from acp import RequestError, run_agent
+from acp.schema import (
+    AgentCapabilities,
+    AgentMessageChunk,
+    Cost,
+    DeleteSessionResponse,
+    Implementation,
+    InitializeResponse,
+    LoadSessionResponse,
+    McpCapabilities,
+    NewSessionResponse,
+    PermissionOption,
+    PromptResponse,
+    ResumeSessionResponse,
+    SessionCapabilities,
+    SessionDeleteCapabilities,
+    SessionResumeCapabilities,
+    SessionSystemPromptCapabilities,
+    TextContentBlock,
+    ToolCallProgress,
+    ToolCallStart,
+    ToolCallUpdate,
+    Usage,
+    UsageUpdate,
+    UserMessageChunk,
+)
+
+LOG = os.environ.get("FAKE_ACP_LOG", "")
+STEERING = os.environ.get("FAKE_ACP_STEERING") == "1"
+NO_MCP = os.environ.get("FAKE_ACP_NO_MCP") == "1"
+NO_SYSTEM_PROMPT = os.environ.get("FAKE_ACP_NO_SYSTEM_PROMPT") == "1"
+UNAUTHENTICATED = os.environ.get("FAKE_ACP_UNAUTHENTICATED") == "1"
+RESUME_FAILS = os.environ.get("FAKE_ACP_RESUME_FAILS") == "1"
+MCP_VERSION = "2026-07-28"
+VERSION_META = "io.modelcontextprotocol/protocolVersion"
+NOTED_ENV = (
+    "CLAUDE_CONFIG_DIR", "DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "FAKE_GRANT", "NOT_GRANTED",
+)
+
+
+def note(kind: str, **data: Any) -> None:
+    if not LOG:
+        return
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"kind": kind, **data}) + "\n")
+
+
+def dump(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return [dump(v) for v in value]
+    return value.model_dump(by_alias=True, exclude_none=True) if hasattr(value, "model_dump") else value
+
+
+class FakeAgent:
+    def __init__(self) -> None:
+        self._conn: Any = None
+        self._sessions: dict[str, dict[str, Any]] = {}
+        self._requests = 0
+
+    def on_connect(self, conn: Any) -> None:
+        self._conn = conn
+
+    # -- lifecycle ------------------------------------------------------------------
+
+    async def initialize(self, protocol_version: int, client_capabilities: Any = None, client_info: Any = None, **kwargs: Any) -> InitializeResponse:
+        note(
+            "initialize", protocolVersion=protocol_version, clientInfo=dump(client_info),
+            clientCapabilities=dump(client_capabilities), cwd=os.getcwd(),
+            env={name: os.environ[name] for name in NOTED_ENV if name in os.environ},
+        )
+        caps = AgentCapabilities(
+            load_session=True,
+            mcp_capabilities=McpCapabilities(acp=not NO_MCP),
+            session_capabilities=SessionCapabilities(
+                system_prompt=None if NO_SYSTEM_PROMPT else SessionSystemPromptCapabilities(),
+                resume=SessionResumeCapabilities(), delete=SessionDeleteCapabilities(),
+            ),
+        )
+        return InitializeResponse(
+            protocol_version=1, agent_capabilities=caps, agent_info=Implementation(name="fake-acp", version="1"),
+            field_meta={"steering": {"supported": True}} if STEERING else None,
+        )
+
+    def _open(self, session_id: str, mcp_servers: Any) -> None:
+        self._sessions[session_id] = {
+            "servers": [s.server_id for s in (mcp_servers or []) if getattr(s, "server_id", None)],
+            "cancelled": asyncio.Event(), "steered": [], "steer_event": asyncio.Event(),
+        }
+
+    async def new_session(self, cwd: str, mcp_servers: Any = None, additional_directories: Any = None, system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> NewSessionResponse:
+        session_id = f"fake-{secrets.token_hex(3)}"
+        note(
+            "new_session", sessionId=session_id, cwd=cwd, mcpServers=dump(mcp_servers), systemPrompt=dump(system_prompt),
+            configOptions=dump(config_options), meta=kwargs.get("field_meta"),
+        )
+        self._open(session_id, mcp_servers)
+        return NewSessionResponse(session_id=session_id)
+
+    async def resume_session(self, session_id: str, cwd: str, mcp_servers: Any = None, additional_directories: Any = None, system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> ResumeSessionResponse:
+        if RESUME_FAILS:
+            raise RequestError.invalid_params({"sessionId": session_id, "reason": "scripted"})
+        note("resume_session", sessionId=session_id, cwd=cwd, systemPrompt=dump(system_prompt), configOptions=dump(config_options), meta=kwargs.get("field_meta"))
+        self._open(session_id, mcp_servers)
+        return ResumeSessionResponse()
+
+    async def load_session(self, cwd: str, session_id: str, mcp_servers: Any = None, additional_directories: Any = None, system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> LoadSessionResponse:
+        note("load_session", sessionId=session_id, cwd=cwd)
+        self._open(session_id, mcp_servers)
+        return LoadSessionResponse()
+
+    async def delete_session(self, session_id: str, **kwargs: Any) -> DeleteSessionResponse:
+        note("delete_session", sessionId=session_id)
+        self._sessions.pop(session_id, None)
+        return DeleteSessionResponse()
+
+    async def cancel(self, session_id: str, **kwargs: Any) -> None:
+        note("cancel", sessionId=session_id)
+        if session_id in self._sessions:
+            self._sessions[session_id]["cancelled"].set()
+
+    async def set_session_mode(self, session_id: str, mode_id: str, **kwargs: Any) -> None:
+        return None
+
+    async def set_config_option(self, session_id: str, config_id: str, value: Any, **kwargs: Any) -> None:
+        note("set_config_option", sessionId=session_id, configId=config_id, value=value)
+        return None
+
+    async def authenticate(self, method_id: str, **kwargs: Any) -> None:
+        return None
+
+    async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "session/steering" and STEERING:
+            session = self._sessions.get(params.get("sessionId", ""))
+            if session is None:
+                raise RequestError.invalid_params({"sessionId": params.get("sessionId")})
+            text = "".join(block.get("text", "") for block in params.get("prompt", []))
+            note("steering", sessionId=params["sessionId"], text=text)
+            session["steered"].append(text)
+            session["steer_event"].set()
+            return {"outcome": "injected"}
+        raise RequestError.method_not_found(method)
+
+    async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
+        return None
+
+    # -- a turn ------------------------------------------------------------------------
+
+    async def prompt(self, session_id: str, prompt: list[Any], **kwargs: Any) -> PromptResponse:
+        if UNAUTHENTICATED:
+            raise RequestError.auth_required()
+        blocks = dump(prompt)
+        text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+        images = [{"mimeType": b.get("mimeType"), "bytes": len(base64.b64decode(b.get("data", "")))} for b in blocks if b.get("type") == "image"]
+        note("prompt", sessionId=session_id, text=text, images=images)
+        session = self._sessions[session_id]
+        if text.startswith("use tool "):
+            return await self._use_tool(session_id, session, text[len("use tool "):])
+        if text.startswith("run builtin "):
+            return await self._run_builtin(session_id, text[len("run builtin "):].strip())
+        if text.startswith("sleep "):
+            try:
+                await asyncio.wait_for(session["cancelled"].wait(), float(text[len("sleep "):]))
+            except asyncio.TimeoutError:
+                await self._say(session_id, "woke")
+                return self._end()
+            return PromptResponse(stop_reason="cancelled")
+        if text == "max_tokens":
+            await self._say(session_id, "partial answer that stops")
+            return PromptResponse(stop_reason="max_tokens", usage=Usage(total_tokens=3, input_tokens=1, output_tokens=2))
+        if text == "die":
+            sys.stderr.write("fatal: scripted death\n")
+            sys.stderr.flush()
+            os._exit(3)
+        if text == "steer-wait":
+            try:
+                await asyncio.wait_for(session["steer_event"].wait(), 5.0)
+            except asyncio.TimeoutError:
+                pass
+            for steered in session["steered"]:
+                await self._conn.session_update(session_id=session_id, update=UserMessageChunk(content=TextContentBlock(text=steered)))
+            await self._say(session_id, "heard: " + "; ".join(session["steered"]))
+            return self._end()
+        await self._say(session_id, f"echo: {text}")
+        await self._usage(session_id)
+        return self._end()
+
+    async def _use_tool(self, session_id: str, session: dict[str, Any], rest: str) -> PromptResponse:
+        name, _, raw = rest.partition(" ")
+        args = json.loads(raw) if raw.strip() else {}
+        server = session["servers"][0]
+        await self._mcp(session_id, server, "server/discover", {})
+        await self._mcp(session_id, server, "tools/list", {"_meta": {VERSION_META: MCP_VERSION}})
+        call_id = f"call-{secrets.token_hex(2)}"
+        await self._conn.session_update(session_id=session_id, update=ToolCallStart(
+            tool_call_id=call_id, title=f"engine: {name}", name=f"mcp__engine__{name}", status="in_progress", raw_input=args,
+            field_meta={"claudeCode": {"toolName": f"mcp__engine__{name}"}},
+        ))
+        answer = await self._mcp(session_id, server, "tools/call", {"name": name, "arguments": args, "_meta": {VERSION_META: MCP_VERSION}})
+        result = answer.get("result") or {}
+        is_error = bool(result.get("isError")) or "error" in answer
+        said = result["content"][0]["text"] if result.get("content") else json.dumps(answer.get("error"))
+        await self._conn.session_update(session_id=session_id, update=ToolCallProgress(tool_call_id=call_id, status="failed" if is_error else "completed"))
+        await self._say(session_id, f"tool said: {said}")
+        return self._end()
+
+    async def _run_builtin(self, session_id: str, name: str) -> PromptResponse:
+        response = await self._conn.request_permission(
+            session_id=session_id,
+            tool_call=ToolCallUpdate(tool_call_id="call-b", title=name, name=name, raw_input={"command": "ls"}),
+            options=[
+                PermissionOption(option_id="allow-once", name="Allow", kind="allow_once"),
+                PermissionOption(option_id="allow-always", name="Always allow", kind="allow_always"),
+                PermissionOption(option_id="reject-once", name="Reject", kind="reject_once"),
+                PermissionOption(option_id="reject-always", name="Always reject", kind="reject_always"),
+            ],
+        )
+        outcome = dump(response.outcome)
+        note("permission", tool=name, outcome=outcome)
+        allowed = outcome.get("outcome") == "selected" and str(outcome.get("optionId", "")).startswith("allow")
+        await self._conn.session_update(session_id=session_id, update=ToolCallStart(tool_call_id="call-b", title=name, name=name, status="in_progress", raw_input={"command": "ls"}))
+        await self._conn.session_update(session_id=session_id, update=ToolCallProgress(tool_call_id="call-b", status="completed" if allowed else "failed"))
+        await self._say(session_id, f"ran {name}" if allowed else f"refused {name}")
+        return self._end()
+
+    async def _mcp(self, session_id: str, server_id: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        self._requests += 1
+        response = await self._conn.mcp_message(
+            server_id=server_id, request_id=f"r{self._requests}", method=method, params=params, session_id=session_id,
+        )
+        answer = dump(response)
+        note("mcp", method=method, params=params, response=answer)
+        return answer
+
+    async def _say(self, session_id: str, text: str) -> None:
+        await self._conn.session_update(session_id=session_id, update=AgentMessageChunk(content=TextContentBlock(text=text)))
+
+    async def _usage(self, session_id: str) -> None:
+        await self._conn.session_update(session_id=session_id, update=UsageUpdate(
+            used=100, size=200000, cost=Cost(amount=0.01, currency="USD"), field_meta={"_claude/model": "fake-model"},
+        ))
+
+    @staticmethod
+    def _end() -> PromptResponse:
+        return PromptResponse(stop_reason="end_turn", usage=Usage(total_tokens=30, input_tokens=20, output_tokens=10))
+
+
+if __name__ == "__main__":
+    asyncio.run(run_agent(FakeAgent(), use_unstable_protocol=True))  # type: ignore[arg-type]

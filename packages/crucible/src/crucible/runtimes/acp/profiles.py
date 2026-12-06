@@ -1,0 +1,177 @@
+"""AcpProfile: the ACP-side runtime configuration of one agent.
+
+A profile is the agent's own directory (``SYSTEM.md``, handed to the adapter as
+the session's system prompt, and the process's working directory) plus what the
+driver bakes into a session — the adapter that runs it, the tools it may use,
+the model — and what it reads per turn. Building profiles from ``agent.yaml``
+is the job of ``crucible.profiles``; this module only defines the shape the
+ACP driver consumes, and refuses at build time what this runtime cannot do.
+"""
+
+import dataclasses
+import hashlib
+import json
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from crucible.ports.agent import AgentProfile, AgentSpec
+from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S
+
+# How the agent's SYSTEM.md meets the adapter's own system prompt: in its
+# place (the personality is the whole prompt, as on every runtime by default)
+# or after it (the adapter's prompt, which knows its own tools, then ours).
+SYSTEM_PROMPT_OVERRIDE = "override"
+SYSTEM_PROMPT_APPEND = "append"
+SYSTEM_PROMPT_MODES = (SYSTEM_PROMPT_OVERRIDE, SYSTEM_PROMPT_APPEND)
+
+# The one model provider this runtime calls. ``runtime.provider`` may name it
+# or say nothing; anything else is another runtime's.
+PROVIDER = "anthropic"
+
+# Thinking levels the port names that this runtime has no setting for: its
+# effort starts at low, and "off" would promise what the model does not do.
+THINKING_UNSUPPORTED = ("off", "minimal")
+
+
+@dataclass(frozen=True)
+class AcpProfile:
+    name: str
+    config_dir: Path  # the agent's own directory: SYSTEM.md, skills/, the process's cwd
+    adapter: str  # which adapter runs it (``Adapter.kind``)
+    timeout: float
+    # The unified capability allowlist in the port's words: built-in tool
+    # names (read/bash/edit/write/...) the adapter translates into its own,
+    # and typed tool names the engine serves. Empty = no tools at all.
+    tools: tuple[str, ...] = ()
+    # Skill directories (absolute) this agent gets; the runtime is pointed at
+    # exactly these, nothing is discovered.
+    skills: tuple[str, ...] = ()
+    model: str | None = None
+    # Per-agent env for this profile's processes (merged on top of the
+    # runtime's shared env). Carries per-agent secrets, which must NOT be
+    # shared across agents.
+    env: Mapping[str, str] = field(default_factory=dict)
+    # Names (globs allowed) of the engine's environment variables this agent's
+    # processes inherit beside the base set; ``inherit_all`` hands over the
+    # whole environment instead — for an agent that is part of the engine.
+    inherit: tuple[str, ...] = ()
+    inherit_all: bool = False
+    system_prompt_mode: str = SYSTEM_PROMPT_OVERRIDE
+    # Extra text after the agent's system prompt, e.g. gateway-specific
+    # response-formatting rules. "" = nothing appended.
+    append_system_prompt: str = ""
+    # Whether the system prompt also explains the envelope the flow wraps each
+    # prompt in (ports/agent/envelope.py), ahead of ``append_system_prompt``.
+    envelope_note: bool = True
+    # The port's thinking level; "" = the adapter's default.
+    thinking: str = ""
+    # Read per turn like ``timeout``, so neither is part of the spawn
+    # fingerprint: seconds without an event before the turn is called stalled
+    # (0 = never), and active seconds after which the model is told to wrap up
+    # (0 = never).
+    idle_timeout: float = DEFAULT_IDLE_TIMEOUT_S
+    wrap_up_after: float = 0.0
+
+
+def build_acp_profile(
+    spec: AgentSpec, *, adapter: str, system_prompt_mode: str = SYSTEM_PROMPT_OVERRIDE,
+) -> AcpProfile:
+    """Map a neutral ``AgentSpec`` onto this driver's profile, or raise
+    ValueError naming what the spec asks for that this runtime has not: a
+    setting silently dropped would run the agent other than its profile says.
+    Per-agent env (tool token) is layered on at the composition root."""
+    refused = refusals(spec)
+    if refused:
+        raise ValueError(f"agent {spec.name}: " + "; ".join(refused))
+    if system_prompt_mode not in SYSTEM_PROMPT_MODES:
+        raise ValueError(
+            f"agent {spec.name}: system prompt mode {system_prompt_mode!r} is not one of {', '.join(SYSTEM_PROMPT_MODES)}"
+        )
+    return AcpProfile(
+        name=spec.name,
+        config_dir=spec.profile_dir,
+        adapter=adapter,
+        timeout=spec.timeout,
+        tools=spec.tools,
+        skills=spec.skills,
+        model=spec.model,
+        inherit=spec.inherit,
+        system_prompt_mode=system_prompt_mode,
+        thinking=spec.thinking,
+        idle_timeout=spec.idle_timeout,
+        wrap_up_after=spec.wrap_up_after,
+    )
+
+
+def refusals(spec: AgentSpec) -> list[str]:
+    """What of ``spec`` this runtime cannot honour, each in a sentence the
+    profile's author acts on. Empty when the spec fits."""
+    found: list[str] = []
+    if spec.provider and spec.provider != PROVIDER:
+        found.append(f"runtime.provider {spec.provider!r}: this runtime calls {PROVIDER} alone (leave it out, or name it)")
+    if spec.loop_guard is not None:
+        found.append("runtime.loop_guard is not available on this runtime")
+    if spec.fallback_models:
+        found.append("runtime.fallback_models is not available on this runtime")
+    if spec.budget.tokens_per_turn:
+        found.append("runtime.budget.tokens_per_turn is not available on this runtime (the daily budgets are)")
+    if spec.thinking in THINKING_UNSUPPORTED:
+        found.append(f"runtime.thinking {spec.thinking!r} is not available on this runtime (low and above are)")
+    if spec.models:
+        found.append("runtime.models is not available on this runtime")
+    return found
+
+
+def require_acp_profile(profile: AgentProfile) -> AcpProfile:
+    """Narrow the opaque port profile at the driver boundary (no cast upstream)."""
+    if not isinstance(profile, AcpProfile):
+        raise TypeError(f"AcpRuntime needs an AcpProfile, got {type(profile).__name__}")
+    return profile
+
+
+def narrow_acp_profile(
+    profile: AgentProfile,
+    *,
+    tools: Collection[str] | None,
+    instructions: str,
+    env: Mapping[str, str] | None,
+) -> AcpProfile:
+    """This driver's ``ProfileNarrowing``: the agent's profile as one
+    conversation's process gets it — the tools kept to the names allowed
+    (built-ins included: one list), the instructions after the profile's own
+    appended prompt, the env the conversation's. Each is part of what a
+    process is started with, so a change restarts it."""
+    base = require_acp_profile(profile)
+    if tools is not None:
+        allowed = set(tools)
+        base = dataclasses.replace(base, tools=tuple(t for t in base.tools if t in allowed))
+    if instructions:
+        appended = "\n\n".join(part for part in (base.append_system_prompt, instructions) if part)
+        base = dataclasses.replace(base, append_system_prompt=appended)
+    if env is not None:
+        base = dataclasses.replace(base, env=dict(env))
+    return base
+
+
+def spawn_fingerprint(profile: AcpProfile) -> str:
+    """What a session was started with, as one string: everything the driver
+    bakes into the adapter's session — its tools, skills, model, environment,
+    system prompt additions — and nothing it reads per turn (the timeout). A
+    session whose profile stops matching is restarted. A digest, so the
+    environment's secrets never appear in a log that names it."""
+    baked = {
+        "config_dir": str(profile.config_dir),
+        "adapter": profile.adapter,
+        "tools": list(profile.tools),
+        "skills": list(profile.skills),
+        "model": profile.model,
+        "env": sorted(profile.env.items()),
+        "inherit": list(profile.inherit),
+        "inherit_all": profile.inherit_all,
+        "system_prompt_mode": profile.system_prompt_mode,
+        "append_system_prompt": profile.append_system_prompt,
+        "envelope_note": profile.envelope_note,
+        "thinking": profile.thinking,
+    }
+    return hashlib.sha256(json.dumps(baked, sort_keys=True).encode()).hexdigest()

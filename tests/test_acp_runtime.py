@@ -1,0 +1,406 @@
+"""The ACP driver against a real adapter process: ``tests/fakes/acp_agent.py``
+speaks the protocol on its stdio as the SDK's agent side does, and acts out
+what the prompt asks for. The runtime, the session, the engine's MCP server
+and the permission answers are exercised as they would be with the real
+adapter; what the fake notes of each request is read back from its log."""
+
+import asyncio
+import json
+import stat
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from crucible.ports.agent.envelope import ENVELOPE_NOTE
+from crucible.ports.agent.events import (
+    MessageRead,
+    ModelCallEnded,
+    TextProgress,
+    ToolFinished,
+    ToolStarted,
+)
+from crucible.ports.agent.runtime import PromptImage
+from crucible.ports.tool_service import OUTCOME_UNKNOWN_TOOL, DeclaredTool, ToolAnswer
+from crucible.runtimes.acp import (
+    SESSION_MAP_FILE,
+    AcpProcessError,
+    AcpProfile,
+    AcpRuntime,
+    AcpTimeout,
+    AcpUnavailable,
+    ClaudeAdapter,
+)
+from crucible.runtimes.acp.runtime import SKILLS_DIR
+from crucible.runtimes.common.homes import HOME_MODE
+
+FAKE = Path(__file__).parent / "fakes" / "acp_agent.py"
+
+
+class FakeTools:
+    """A ``ToolService`` with one tool, remembering what it was asked."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str, dict[str, Any]]] = []
+        self.declared_for: list[tuple[str, str]] = []
+
+    def declared(self, agent: str, runtime_session_id: str) -> Sequence[DeclaredTool]:
+        self.declared_for.append((agent, runtime_session_id))
+        return (DeclaredTool(name="whoami", description="Says who called.", parameters={"type": "object", "properties": {"q": {"type": "integer"}}}, destructive=False),)
+
+    async def call(self, agent: str, runtime_session_id: str, name: str, args: Mapping[str, Any]) -> ToolAnswer:
+        self.calls.append((agent, runtime_session_id, name, dict(args)))
+        if name != "whoami":
+            return ToolAnswer(error="unknown tool", outcome=OUTCOME_UNKNOWN_TOOL)
+        return ToolAnswer(result={"you": agent, "session": runtime_session_id, "args": dict(args)}, note="")
+
+
+def _wrapper(tmp_path: Path) -> Path:
+    """The adapter's program: a script that runs the fake under this Python."""
+    program = tmp_path / "bin" / "claude-agent-acp"
+    program.parent.mkdir(exist_ok=True)
+    program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n', encoding="utf-8")
+    program.chmod(program.stat().st_mode | stat.S_IXUSR)
+    return program
+
+
+def _runtime(tmp_path: Path, *, tools: FakeTools | None = None, env: dict[str, str] | None = None, **kwargs: Any) -> tuple[AcpRuntime, Path]:
+    log = tmp_path / "fake.log"
+    runtime = AcpRuntime(
+        ClaudeAdapter(program=str(_wrapper(tmp_path))),
+        session_dir=str(tmp_path / "sessions"), homes_dir=str(tmp_path / "homes"), tools=tools,
+        extra_env={"FAKE_ACP_LOG": str(log), "LLM_API_KEY": "k-123", "LLM_BASE_URL": "http://llm.local/v1", **(env or {})},
+        acquire_timeout=5.0, cancel_grace=2.0, version="test", **kwargs,
+    )
+    return runtime, log
+
+
+def _profile(tmp_path: Path, **kwargs: Any) -> AcpProfile:
+    config_dir = tmp_path / "agents" / "assistant"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "SYSTEM.md").write_text("You are the assistant.\n", encoding="utf-8")
+    skill = tmp_path / "skills" / "greeting"
+    skill.mkdir(parents=True, exist_ok=True)
+    (skill / "SKILL.md").write_text("---\nname: greeting\n---\nSay hi.\n", encoding="utf-8")
+    fields: dict[str, Any] = dict(
+        name="assistant", config_dir=config_dir, adapter="claude", timeout=10.0,
+        tools=("read", "bash", "whoami"), skills=(str(skill),), model="sonnet", thinking="high",
+        append_system_prompt="Answer briefly.",
+    )
+    fields.update(kwargs)
+    return AcpProfile(**fields)
+
+
+def _noted(log: Path, kind: str | None = None) -> list[dict[str, Any]]:
+    if not log.exists():
+        return []
+    entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [e for e in entries if kind is None or e["kind"] == kind]
+
+
+async def _wait_for(log: Path, kind: str, *, timeout: float = 5.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not _noted(log, kind):
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError(f"the fake never noted {kind}")
+        await asyncio.sleep(0.05)
+
+
+async def test_a_turn_runs_in_the_agents_home_with_the_profile_baked_into_the_session(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path, tools=FakeTools())
+    profile = _profile(tmp_path)
+    events: list[Any] = []
+    try:
+        result = await runtime.run_stateful(profile, "assistant--c1", "hello there", on_event=events.append)
+    finally:
+        await runtime.close()
+    assert result.text == "echo: hello there" and result.stop_reason == "end_turn" and not result.truncated
+    assert result.usage is not None and (result.usage.total, result.usage.input, result.usage.output, result.usage.cost_usd) == (30, 20, 10, 0.01)
+    assert result.model == "fake-model" and result.tool_calls == [] and result.unread == ()
+    ended = [e for e in events if isinstance(e, ModelCallEnded)]
+    assert len(ended) == 1 and ended[0].model == "fake-model" and ended[0].usage == result.usage
+    # The process ran in the agent's home, pointed at by the adapter's own
+    # variable, quiet, with the engine's key under the adapter's name.
+    [init] = _noted(log, "initialize")
+    home = tmp_path / "homes" / "assistant" / "claude"
+    assert init["env"]["CLAUDE_CONFIG_DIR"] == str(home) and init["cwd"] == str(profile.config_dir)
+    assert init["env"]["DISABLE_TELEMETRY"] == "1" and init["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+    assert (init["env"]["ANTHROPIC_API_KEY"], init["env"]["ANTHROPIC_BASE_URL"]) == ("k-123", "http://llm.local/v1")
+    assert init["clientInfo"] == {"name": "crucible", "version": "test"} and init["clientCapabilities"]["terminal"] is False
+    assert stat.S_IMODE(home.stat().st_mode) == HOME_MODE
+    link = home / SKILLS_DIR / "greeting"
+    assert link.is_symlink() and link.readlink() == tmp_path / "skills" / "greeting"
+    # The session: SYSTEM.md as the whole prompt with the envelope note and the
+    # profile's addition after it, the built-ins translated, the options set.
+    [opened] = _noted(log, "new_session")
+    assert opened["cwd"] == str(profile.config_dir)
+    assert opened["systemPrompt"]["mode"] == "override"
+    assert opened["systemPrompt"]["content"][0]["text"] == f"You are the assistant.\n\n{ENVELOPE_NOTE}\n\nAnswer briefly."
+    assert opened["meta"] == {"claudeCode": {"options": {"tools": ["Bash", "Read", "Skill"]}}}
+    assert {o["configId"]: o["value"] for o in opened["configOptions"]} == {"mode": "default", "model": "sonnet", "effort": "high"}
+    assert [s["name"] for s in opened["mcpServers"]] == ["engine"] and opened["mcpServers"][0]["type"] == "acp"
+    # The engine noted which session the conversation is.
+    noted = json.loads((tmp_path / "sessions" / "assistant" / "assistant--c1" / SESSION_MAP_FILE).read_text())
+    assert noted["sessionId"] == opened["sessionId"] and noted["cwd"] == str(profile.config_dir)
+
+
+async def test_a_fresh_process_resumes_the_remembered_session(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path)
+    profile = _profile(tmp_path)
+    try:
+        await runtime.run_stateful(profile, "assistant--c1", "one")
+        assert runtime.has_memory("assistant", "assistant--c1") and runtime.memory_updated_at("assistant", "assistant--c1") is not None
+        assert await runtime.drop_agent_sessions("assistant") == 1
+        result = await runtime.run_stateful(profile, "assistant--c1", "two")
+    finally:
+        await runtime.close()
+    assert result.text == "echo: two"
+    [opened] = _noted(log, "new_session")
+    [resumed] = _noted(log, "resume_session")
+    assert resumed["sessionId"] == opened["sessionId"] and resumed["systemPrompt"]["mode"] == "override"
+    assert not runtime.has_memory("assistant", "assistant--other")
+
+
+async def test_a_session_that_cannot_be_resumed_starts_afresh(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path, env={"FAKE_ACP_RESUME_FAILS": "1"})
+    profile = _profile(tmp_path)
+    try:
+        await runtime.run_stateful(profile, "assistant--c1", "one")
+        await runtime.drop_agent_sessions("assistant")
+        result = await runtime.run_stateful(profile, "assistant--c1", "two")
+    finally:
+        await runtime.close()
+    assert result.text == "echo: two"
+    first, second = _noted(log, "new_session")
+    assert first["sessionId"] != second["sessionId"]
+    noted = json.loads((tmp_path / "sessions" / "assistant" / "assistant--c1" / SESSION_MAP_FILE).read_text())
+    assert noted["sessionId"] == second["sessionId"]
+
+
+async def test_an_engine_tool_is_served_on_the_connection(tmp_path: Path) -> None:
+    tools = FakeTools()
+    runtime, log = _runtime(tmp_path, tools=tools)
+    profile = _profile(tmp_path)
+    events: list[Any] = []
+    try:
+        result = await runtime.run_stateful(profile, "assistant--c1", 'use tool whoami {"q": 7}', on_event=events.append)
+        refused = await runtime.run_stateful(profile, "assistant--c1", "use tool nothing")
+    finally:
+        await runtime.close()
+    assert tools.calls == [("assistant", "assistant--c1", "whoami", {"q": 7}), ("assistant", "assistant--c1", "nothing", {})]
+    assert result.text == 'tool said: {"you": "assistant", "session": "assistant--c1", "args": {"q": 7}}'
+    assert result.tool_calls == ["whoami"]
+    started = [e for e in events if isinstance(e, ToolStarted)]
+    finished = [e for e in events if isinstance(e, ToolFinished)]
+    assert [(e.tool, e.args) for e in started] == [("whoami", {"q": 7})]
+    assert [(e.tool, e.is_error) for e in finished] == [("whoami", False)] and finished[0].call_id == started[0].call_id
+    assert refused.text == "tool said: tool error: unknown tool" and refused.tool_calls == ["nothing"]
+    discover, listed, called = _noted(log, "mcp")[:3]
+    assert discover["response"]["result"]["supportedVersions"] == ["2026-07-28"]
+    assert discover["response"]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "engine"
+    assert listed["response"]["result"]["tools"] == [
+        {"name": "whoami", "description": "Says who called.", "inputSchema": {"type": "object", "properties": {"q": {"type": "integer"}}}}
+    ]
+    assert called["response"]["result"]["isError"] is False and "structuredContent" not in called["response"]["result"]
+    assert ("assistant", "assistant--c1") in tools.declared_for
+
+
+async def test_permissions_are_answered_from_the_allowlist(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path, tools=FakeTools())
+    profile = _profile(tmp_path, tools=("bash", "whoami"))
+    events: list[Any] = []
+    try:
+        ran = await runtime.run_stateful(profile, "assistant--c1", "run builtin Bash", on_event=events.append)
+        refused = await runtime.run_stateful(profile, "assistant--c1", "run builtin Edit")
+    finally:
+        await runtime.close()
+    assert ran.text == "ran Bash" and refused.text == "refused Edit"
+    answers = {e["tool"]: e["outcome"] for e in _noted(log, "permission")}
+    assert answers == {"Bash": {"outcome": "selected", "optionId": "allow-once"}, "Edit": {"outcome": "selected", "optionId": "reject-once"}}
+    assert [e.tool for e in events if isinstance(e, ToolStarted)] == ["Bash"] and ran.tool_calls == ["Bash"]
+
+
+async def test_a_turn_past_its_timeout_is_cancelled_and_the_session_kept(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path)
+    profile = _profile(tmp_path, timeout=0.5)
+    try:
+        with pytest.raises(AcpTimeout):
+            await runtime.run_stateful(profile, "assistant--c1", "sleep 30")
+        assert _noted(log, "cancel")
+        # The adapter ended the prompt as cancelled, so the session goes on.
+        result = await runtime.run_stateful(profile, "assistant--c1", "after")
+        assert result.text == "echo: after" and runtime.stats().alive == 1
+    finally:
+        await runtime.close()
+    assert len(_noted(log, "new_session")) == 1
+
+
+async def test_a_cancelled_turn_ends_with_what_it_had(tmp_path: Path) -> None:
+    runtime, _ = _runtime(tmp_path)
+    profile = _profile(tmp_path)
+    try:
+        turn = asyncio.create_task(runtime.run_stateful(profile, "assistant--c1", "sleep 30"))
+        await asyncio.sleep(0.5)
+        assert await runtime.cancel("assistant--c1") is True
+        result = await turn
+        assert result.stop_reason == "cancelled" and result.text == ""
+        assert await runtime.cancel("assistant--c1") is False
+    finally:
+        await runtime.close()
+
+
+async def test_a_dying_adapter_fails_the_turn_with_its_exit_detail(tmp_path: Path) -> None:
+    runtime, _ = _runtime(tmp_path)
+    profile = _profile(tmp_path)
+    try:
+        with pytest.raises(AcpProcessError, match="exit code 3") as failed:
+            await runtime.run_stateful(profile, "assistant--c1", "die")
+        assert "scripted death" in str(failed.value)
+        # The next turn gets a fresh process; the dead one was dropped.
+        result = await runtime.run_stateful(profile, "assistant--c1", "again")
+        assert result.text == "echo: again" and runtime.stats().alive == 1
+    finally:
+        await runtime.close()
+
+
+async def test_a_message_joins_the_running_turn_where_the_adapter_takes_steering(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path, env={"FAKE_ACP_STEERING": "1"})
+    profile = _profile(tmp_path)
+    events: list[Any] = []
+    try:
+        turn = asyncio.create_task(runtime.run_stateful(profile, "assistant--c1", "steer-wait", on_event=events.append))
+        await _wait_for(log, "prompt")
+        assert await runtime.join_turn("assistant--c1", "and this too") is True
+        result = await turn
+        assert await runtime.join_turn("assistant--c1", "late") is False
+    finally:
+        await runtime.close()
+    assert result.text == "heard: and this too" and result.unread == ()
+    assert [e.text for e in events if isinstance(e, MessageRead)] == ["and this too"]
+    assert _noted(log, "steering")[0]["text"] == "and this too"
+
+
+async def test_without_steering_a_message_cannot_join(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path)
+    profile = _profile(tmp_path)
+    try:
+        turn = asyncio.create_task(runtime.run_stateful(profile, "assistant--c1", "sleep 1"))
+        await _wait_for(log, "prompt")
+        assert await runtime.join_turn("assistant--c1", "and this too") is False
+        result = await turn
+    finally:
+        await runtime.close()
+    assert result.text == "woke" and not _noted(log, "steering")
+
+
+async def test_reset_deletes_the_session_on_the_adapters_side_and_the_note(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path)
+    profile = _profile(tmp_path)
+    try:
+        await runtime.run_stateful(profile, "assistant--c1", "one")
+        [opened] = _noted(log, "new_session")
+        await runtime.reset("assistant", "assistant--c1")
+        assert _noted(log, "delete_session") == [{"kind": "delete_session", "sessionId": opened["sessionId"]}]
+        assert not runtime.has_memory("assistant", "assistant--c1") and runtime.stats().alive == 0
+        # Forgotten: the next turn is a new session.
+        await runtime.run_stateful(profile, "assistant--c1", "two")
+    finally:
+        await runtime.close()
+    first, second = _noted(log, "new_session")
+    assert first["sessionId"] != second["sessionId"] and not _noted(log, "resume_session")
+
+
+async def test_reset_of_a_conversation_whose_session_is_not_live_opens_one_to_delete_it(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path)
+    profile = _profile(tmp_path)
+    try:
+        await runtime.run_stateful(profile, "assistant--c1", "one")
+        await runtime.drop_agent_sessions("assistant")
+        await runtime.reset("assistant", "assistant--c1")
+    finally:
+        await runtime.close()
+    [opened] = _noted(log, "new_session")
+    assert [e["sessionId"] for e in _noted(log, "resume_session")] == [opened["sessionId"]]
+    assert [e["sessionId"] for e in _noted(log, "delete_session")] == [opened["sessionId"]]
+    assert not (tmp_path / "sessions" / "assistant" / "assistant--c1" / SESSION_MAP_FILE).exists()
+
+
+async def test_an_adapter_without_a_login_is_unavailable(tmp_path: Path) -> None:
+    runtime, _ = _runtime(tmp_path, env={"FAKE_ACP_UNAUTHENTICATED": "1"})
+    try:
+        with pytest.raises(AcpUnavailable, match="not logged in"):
+            await runtime.run_stateful(_profile(tmp_path), "assistant--c1", "hi")
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize(("knob", "said"), [("FAKE_ACP_NO_MCP", "no MCP over ACP"), ("FAKE_ACP_NO_SYSTEM_PROMPT", "no system prompt")])
+async def test_an_adapter_short_of_what_the_engine_needs_is_refused_at_the_handshake(tmp_path: Path, knob: str, said: str) -> None:
+    runtime, _ = _runtime(tmp_path, tools=FakeTools(), env={knob: "1"})
+    try:
+        with pytest.raises(AcpUnavailable, match=said):
+            await runtime.run_stateful(_profile(tmp_path), "assistant--c1", "hi")
+        assert runtime.stats().alive == 0
+    finally:
+        await runtime.close()
+
+
+async def test_a_missing_program_is_unavailable_not_a_crash(tmp_path: Path) -> None:
+    runtime = AcpRuntime(
+        ClaudeAdapter(program=str(tmp_path / "nowhere" / "claude-agent-acp")),
+        session_dir=str(tmp_path / "sessions"), homes_dir=str(tmp_path / "homes"),
+    )
+    try:
+        with pytest.raises(AcpUnavailable, match="not installed"):
+            await runtime.run_stateful(_profile(tmp_path), "assistant--c1", "hi")
+    finally:
+        await runtime.close()
+
+
+async def test_a_memoryless_run_opens_a_session_of_its_own_and_notes_nothing(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path)
+    try:
+        result = await runtime.run_stateless(_profile(tmp_path), "once")
+    finally:
+        await runtime.close()
+    assert result.text == "echo: once" and _noted(log, "new_session")
+    assert not list((tmp_path / "sessions").rglob(SESSION_MAP_FILE))
+
+
+async def test_the_length_limit_marks_the_result_truncated(tmp_path: Path) -> None:
+    runtime, _ = _runtime(tmp_path)
+    try:
+        result = await runtime.run_stateful(_profile(tmp_path), "assistant--c1", "max_tokens")
+    finally:
+        await runtime.close()
+    assert result.truncated and result.stop_reason == "max_tokens" and result.text == "partial answer that stops"
+
+
+async def test_images_go_with_the_prompt(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path)
+    try:
+        await runtime.run_stateful(_profile(tmp_path), "assistant--c1", "look", images=[PromptImage(data=b"\x89PNG", mime="image/png")])
+    finally:
+        await runtime.close()
+    [prompted] = _noted(log, "prompt")
+    assert prompted["text"] == "look" and prompted["images"] == [{"mimeType": "image/png", "bytes": 4}]
+
+
+async def test_text_before_a_tool_call_is_progress_not_the_answer(tmp_path: Path) -> None:
+    """The fake says nothing before its call, so this holds the rule on the
+    accumulator directly: a remark before a call goes out as progress and the
+    answer is what follows the last call."""
+    from crucible.runtimes.acp.events import PromptTurn
+
+    events: list[Any] = []
+    turn = PromptTurn(events.append)
+    await turn.take({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Let me check."}})
+    await turn.take({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "engine: whoami", "rawInput": {}})
+    await turn.take({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"})
+    await turn.take({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "It is you."}})
+    result = turn.finish({"stopReason": "end_turn"})
+    assert result.text == "It is you." and result.tool_calls == ["whoami"] and result.usage is None
+    assert [e.text for e in events if isinstance(e, TextProgress)] == ["Let me check."]
+

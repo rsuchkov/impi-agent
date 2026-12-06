@@ -6,7 +6,36 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **The engine's tools behind one service, whichever door a call comes
+  through.** `ToolRunner` (`crucible.tools.runner`) is what every tool call
+  goes through — the agent's allowlist, the conversation's, the gateway's
+  capabilities, the confirmation, the tool, the notes beside its result, the
+  telemetry — and `ToolServer` is now the HTTP door alone: a token, a session
+  proof, the model proxy, and the runner for the rest. A runtime driver that
+  serves the tools on its own connection takes the runner through the neutral
+  `ToolService` port (`crucible.ports.tool_service`: `declared`, `call`,
+  `DeclaredTool`, `ToolAnswer` and the closed set of `OUTCOME_*` words every
+  door files a call under). No behaviour changes for a deployment.
+  **Breaks:** for an application built on crucible, `ToolWiring.build_server`
+  is in two: `build_runner(directory=, interaction_svc=, …, tool_gate=,
+  clock=, turns=, telemetry=)` for the service and `build_server(runner,
+  session_proofs=, model_proxy=, turns=, conversation_resolver=,
+  connections=)` for the door; `ToolServer(registry, …)` is
+  `ToolServer(runner, tokens=, …)`.
+- **A second runtime driver, not yet wired: ACP.** `crucible.runtimes.acp`
+  runs an agent on any program speaking the Agent Client Protocol over its
+  stdio — Claude Code through `claude-agent-acp` first (`ClaudeAdapter`): the
+  profile's `SYSTEM.md` as the whole system prompt, the engine's tools served
+  to the model as an MCP server on the ACP connection itself, every permission
+  the adapter asks answered from the agent's allowlist, a conversation's
+  session resumed by the id the engine keeps under `{DATA_DIR}/sessions`, a
+  runtime's own files in a per-agent home. What the pi driver has and this
+  runtime has not — `runtime.provider` other than `anthropic`, `loop_guard`,
+  `fallback_models`, `models`, `budget.tokens_per_turn`, thinking `off` and
+  `minimal` — refuses the profile at build. The engine still runs every agent
+  on pi; choosing a runtime per agent comes next. The shared core gained the
+  child process (`runtimes/common/process`) and the per-agent home
+  (`runtimes/common/homes`); `agent-client-protocol` is a dependency.
 
 ## v0.62.0 — 2026-12-06
 

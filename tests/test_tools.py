@@ -16,6 +16,7 @@ from crucible.tools.base import (
     ToolError,
 )
 from crucible.tools.registry import build_registry
+from crucible.tools.runner import ToolRunner
 from crucible.tools.server import ToolServer
 from impi.agent_tools import CreateAgent
 from impi.chat_tools import (
@@ -185,11 +186,13 @@ async def _server(port: int) -> tuple[ToolServer, FakeAdmin]:
     admin = FakeAdmin()
     reg = engine_tool_registry()
     server = ToolServer(
-        reg,
-        directory=FakeDirectory(AGENTS),
-        admins={"assistant": admin},
+        ToolRunner(
+            reg,
+            directory=FakeDirectory(AGENTS),
+            admins={"assistant": admin},
+            allowlists={"assistant": frozenset(reg.names())},  # assistant may call all
+        ),
         tokens={"secret-tok": "assistant"},
-        allowlists={"assistant": frozenset(reg.names())},  # assistant may call all
         port=port,
     )
     await server.start()
@@ -246,11 +249,13 @@ async def test_server_forbids_tool_outside_agent_allowlist() -> None:
     # agent doesn't allowlist is 403, not run (server-side enforcement).
     admin = FakeAdmin()
     server = ToolServer(
-        engine_tool_registry(),
-        directory=FakeDirectory(AGENTS),
-        admins={"assistant": admin},
+        ToolRunner(
+            engine_tool_registry(),
+            directory=FakeDirectory(AGENTS),
+            admins={"assistant": admin},
+            allowlists={"assistant": frozenset({"list_agents"})},  # NOT create_channel
+        ),
         tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"list_agents"})},  # NOT create_channel
         port=8466,
     )
     await server.start()
@@ -383,13 +388,15 @@ def test_registry_knows_all_default_tools() -> None:
 async def test_server_injects_per_tool_config() -> None:
     admin = FakeAdmin()
     server = ToolServer(
-        engine_tool_registry(),
-        directory=FakeDirectory(AGENTS),
-        admins={"assistant": admin},
+        ToolRunner(
+            engine_tool_registry(),
+            directory=FakeDirectory(AGENTS),
+            admins={"assistant": admin},
+            allowlists={"assistant": frozenset({"create_channel"})},
+            tool_configs={"create_channel": CreateChannelSettings(auto_invite_owner=True, owner_username="r42x")},
+        ),
         tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"create_channel"})},
         port=8465,
-        tool_configs={"create_channel": CreateChannelSettings(auto_invite_owner=True, owner_username="r42x")},
     )
     await server.start()
     try:
@@ -433,11 +440,13 @@ async def test_tool_runs_without_an_admin_client() -> None:
     # a tool that doesn't need one must still run — not 500 on a missing admin.
     reg = engine_tool_registry()
     server = ToolServer(
-        reg,
-        directory=FakeDirectory(AGENTS),
-        admins={},  # no admin client for this agent
+        ToolRunner(
+            reg,
+            directory=FakeDirectory(AGENTS),
+            admins={},  # no admin client for this agent
+            allowlists={"assistant": frozenset({"list_agents"})},
+        ),
         tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"list_agents"})},
         port=8469,
     )
     await server.start()
@@ -927,16 +936,18 @@ async def test_server_resolves_conversation_into_context() -> None:
     turns = TurnRegistry()
     telemetry = _Telemetry()
     server = ToolServer(
-        reg,
-        directory=FakeDirectory(AGENTS),
-        admins={},
+        ToolRunner(
+            reg,
+            directory=FakeDirectory(AGENTS),
+            admins={},
+            allowlists={"assistant": frozenset({"echo_ctx"})},
+            conversation_resolver=resolver,
+            received_files_for=_Received,
+            telemetry=telemetry,
+            turns=turns,
+        ),
         tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"echo_ctx"})},
         port=8470,
-        conversation_resolver=resolver,
-        received_files_for=_Received,
-        telemetry=telemetry,
-        turns=turns,
     )
     await server.start()
     try:
@@ -983,9 +994,19 @@ async def test_server_resolves_conversation_into_context() -> None:
 
     telling = _Telemetry()
     server = ToolServer(
-        reg, directory=FakeDirectory(AGENTS), admins={}, tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"echo_ctx"})}, port=8470, conversation_resolver=resolver,
-        received_files_for=_Received, telemetry=telling, turns=turns, telemetry_content=CONTENT_TEXT,
+        ToolRunner(
+            reg,
+            directory=FakeDirectory(AGENTS),
+            admins={},
+            allowlists={"assistant": frozenset({"echo_ctx"})},
+            conversation_resolver=resolver,
+            received_files_for=_Received,
+            telemetry=telling,
+            turns=turns,
+            telemetry_content=CONTENT_TEXT,
+        ),
+        tokens={"tok": "assistant"},
+        port=8470,
     )
     await server.start()
     try:
@@ -1000,7 +1021,17 @@ async def test_server_resolves_conversation_into_context() -> None:
     finally:
         await server.stop()
     with pytest.raises(ValueError, match="telemetry_content must be one of"):
-        ToolServer(reg, directory=FakeDirectory(AGENTS), admins={}, tokens={}, allowlists={}, port=8470, telemetry_content="loud")
+        ToolServer(
+            ToolRunner(
+                reg,
+                directory=FakeDirectory(AGENTS),
+                admins={},
+                allowlists={},
+                telemetry_content="loud",
+            ),
+            tokens={},
+            port=8470,
+        )
 
 
 # --- send_file ----------------------------------------------------------------
@@ -1186,11 +1217,13 @@ async def test_the_server_returns_the_speech_note_beside_a_speaking_tools_result
             return {"status": "posted"}
 
     server = ToolServer(
-        ToolRegistry((_Speaks(), _Plain())),  # type: ignore[arg-type]
-        directory=FakeDirectory(AGENTS),
-        admins={},
+        ToolRunner(
+            ToolRegistry((_Speaks(), _Plain())),  # type: ignore[arg-type]
+            directory=FakeDirectory(AGENTS),
+            admins={},
+            allowlists={"assistant": frozenset({"speaks", "plain"})},
+        ),
         tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"speaks", "plain"})},
         port=8471,
     )
     await server.start()
@@ -1262,11 +1295,13 @@ async def test_the_server_wraps_an_untrusted_result_in_its_envelope() -> None:
             return {"status": "ok"}
 
     server = ToolServer(
-        ToolRegistry((_Quotes(), _Plain())),  # type: ignore[arg-type]
-        directory=FakeDirectory(AGENTS),
-        admins={},
+        ToolRunner(
+            ToolRegistry((_Quotes(), _Plain())),  # type: ignore[arg-type]
+            directory=FakeDirectory(AGENTS),
+            admins={},
+            allowlists={"assistant": frozenset({"quotes", "plain"})},
+        ),
         tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"quotes", "plain"})},
         port=8472,
     )
     await server.start()
@@ -1327,7 +1362,7 @@ async def test_create_agent_describes_the_agent_it_would_create(tmp_path) -> Non
 async def test_a_tool_sees_the_scope_of_the_turn_it_runs_in(caplog: pytest.LogCaptureFixture) -> None:
     from typing import ClassVar
 
-    caplog.set_level(logging.INFO, logger="crucible.tools.server")
+    caplog.set_level(logging.INFO, logger="crucible.tools.runner")
 
     from crucible.ports.turn import TurnScope, TurnSecrets
     from crucible.tools.base import Tool
@@ -1345,13 +1380,15 @@ async def test_a_tool_sees_the_scope_of_the_turn_it_runs_in(caplog: pytest.LogCa
 
     turns = TurnRegistry()
     server = ToolServer(
-        ToolRegistry((_ActsAsTheUser(),)),  # type: ignore[arg-type]
-        directory=FakeDirectory(AGENTS),
-        admins={},
+        ToolRunner(
+            ToolRegistry((_ActsAsTheUser(),)),  # type: ignore[arg-type]
+            directory=FakeDirectory(AGENTS),
+            admins={},
+            allowlists={"assistant": frozenset({"acts"})},
+            turns=turns,
+        ),
         tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"acts"})},
         port=8473,
-        turns=turns,
     )
     await server.start()
     headers = {"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--c1"}
@@ -1398,11 +1435,13 @@ async def test_a_session_id_without_its_proof_is_refused() -> None:
     proof_a = book.issue("assistant--a")
     book.issue("assistant--b")
     server = ToolServer(
-        ToolRegistry((_Whoami(),)),  # type: ignore[arg-type]
-        directory=FakeDirectory(AGENTS),
-        admins={},
+        ToolRunner(
+            ToolRegistry((_Whoami(),)),  # type: ignore[arg-type]
+            directory=FakeDirectory(AGENTS),
+            admins={},
+            allowlists={"assistant": frozenset({"whoami"})},
+        ),
         tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"whoami"})},
         port=8474,
         session_proofs=book,
     )
@@ -1487,10 +1526,16 @@ async def test_a_tool_is_handed_the_connections_of_the_person_its_turn_acts_for(
         return SessionConversation("C1", user, kind="dm", direct=True)
 
     server = ToolServer(
-        ToolRegistry((_Uses(),)),  # type: ignore[arg-type]
-        directory=FakeDirectory(AGENTS), admins={}, tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"uses_connection"})}, port=8604,
-        conversation_resolver=resolver, connections=factory,  # type: ignore[arg-type]
+        ToolRunner(
+            ToolRegistry((_Uses(),)),  # type: ignore[arg-type]
+            directory=FakeDirectory(AGENTS),
+            admins={},
+            allowlists={"assistant": frozenset({"uses_connection"})},
+            conversation_resolver=resolver,  # type: ignore[arg-type]
+            connections=factory,  # type: ignore[arg-type]
+        ),
+        tokens={"tok": "assistant"},
+        port=8604,
     )
     await server.start()
     try:
@@ -1525,25 +1570,27 @@ def test_connections_are_promised_exactly_when_they_are_handed_over(tmp_path) ->
     promised = wiring(connections_on=True)
     assert CAP_CONNECTIONS in promised.base_caps and CAP_CONNECTIONS not in wiring().base_caps
     with pytest.raises(ValueError, match="disagree"):
-        promised.build_server(**build)  # type: ignore[arg-type]
+        promised.build_runner(**build)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="disagree"):
-        wiring().build_server(**build, connections=lambda a, u, g, t: None)  # type: ignore[arg-type]
-    assert promised.build_server(**build, connections=lambda a, u, g, t: None) is not None  # type: ignore[arg-type]
+        wiring().build_runner(**build, connections=lambda a, u, g, t: None)  # type: ignore[arg-type]
+    assert promised.build_runner(**build, connections=lambda a, u, g, t: None) is not None  # type: ignore[arg-type]
 
 
 async def test_the_server_refuses_a_tool_outside_the_conversations_set() -> None:
     # The second door: the agent has the tool, this conversation was not given
     # it. Another conversation of the same agent, with no entry, has them all.
-    from crucible.tools.server import NOT_IN_CONVERSATION_ERROR
+    from crucible.tools.runner import NOT_IN_CONVERSATION_ERROR
 
     admin = FakeAdmin()
     server = ToolServer(
-        engine_tool_registry(),
-        directory=FakeDirectory(AGENTS),
-        admins={"assistant": admin},
+        ToolRunner(
+            engine_tool_registry(),
+            directory=FakeDirectory(AGENTS),
+            admins={"assistant": admin},
+            allowlists={"assistant": frozenset({"list_agents", "create_channel"})},
+            session_allowlists={"assistant--narrow": frozenset({"list_agents"})},
+        ),
         tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"list_agents", "create_channel"})},
-        session_allowlists={"assistant--narrow": frozenset({"list_agents"})},
         port=8467,
     )
     await server.start()
@@ -1608,16 +1655,18 @@ def test_session_env_writes_the_conversations_manifest_within_the_agents(tmp_pat
 async def test_the_servers_session_door_is_the_mapping_it_was_built_with_even_when_empty() -> None:
     # The wiring's mapping is empty when the server is built and filled as
     # conversations start; a server that copied it would never see an entry.
-    from crucible.tools.server import NOT_IN_CONVERSATION_ERROR
+    from crucible.tools.runner import NOT_IN_CONVERSATION_ERROR
 
     door: dict[str, frozenset[str]] = {}
     server = ToolServer(
-        engine_tool_registry(),
-        directory=FakeDirectory(AGENTS),
-        admins={"assistant": FakeAdmin()},
+        ToolRunner(
+            engine_tool_registry(),
+            directory=FakeDirectory(AGENTS),
+            admins={"assistant": FakeAdmin()},
+            allowlists={"assistant": frozenset({"list_agents", "create_channel"})},
+            session_allowlists=door,
+        ),
         tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"list_agents", "create_channel"})},
-        session_allowlists=door,
         port=8468,
     )
     await server.start()
@@ -1759,7 +1808,7 @@ async def test_a_call_is_served_within_the_gateway_the_conversation_is_in() -> N
 
     from crucible.ports.conversation import SessionConversation
     from crucible.tools.base import CAP_CHAT_ADMIN, Tool, ToolContext
-    from crucible.tools.server import NOT_THROUGH_GATEWAY_ERROR
+    from crucible.tools.runner import NOT_THROUGH_GATEWAY_ERROR
 
     class _Admin:
         def __init__(self, name: str) -> None:
@@ -1790,15 +1839,17 @@ async def test_a_call_is_served_within_the_gateway_the_conversation_is_in() -> N
 
     mm_admin = _Admin("mm")
     server = ToolServer(
-        build_registry([_NeedsAdmin, _SeesAdmin]),
-        directory=FakeDirectory(AGENTS),
-        admins={"assistant": mm_admin},  # type: ignore[arg-type]
-        gateway_admins={"assistant": {"mattermost": mm_admin, "slack": None}},  # type: ignore[arg-type]
-        gateway_caps={"assistant": {"mattermost": frozenset({CAP_CHAT_ADMIN}), "slack": frozenset()}},
+        ToolRunner(
+            build_registry([_NeedsAdmin, _SeesAdmin]),
+            directory=FakeDirectory(AGENTS),
+            admins={"assistant": mm_admin},  # type: ignore[arg-type]
+            gateway_admins={"assistant": {"mattermost": mm_admin, "slack": None}},  # type: ignore[arg-type]
+            gateway_caps={"assistant": {"mattermost": frozenset({CAP_CHAT_ADMIN}), "slack": frozenset()}},
+            allowlists={"assistant": frozenset({"needs_admin", "sees_admin"})},  # advertised: one gateway can serve it
+            conversation_resolver=resolver,
+        ),
         tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"needs_admin", "sees_admin"})},  # advertised: one gateway can serve it
         port=8471,
-        conversation_resolver=resolver,
     )
     await server.start()
     try:
@@ -1834,7 +1885,7 @@ async def test_a_tool_that_finds_the_call_impossible_stops_the_question_before_t
     from crucible.ports.chat.types import CallPreview, CannotRun
     from crucible.ports.telemetry import ToolCalled
     from crucible.tools.registry import ToolRegistry
-    from crucible.tools.server import CANNOT_RUN_ERROR
+    from crucible.tools.runner import CANNOT_RUN_ERROR
 
     class _Edit(Tool):
         name: ClassVar[str] = "edit_doc"
@@ -1871,8 +1922,16 @@ async def test_a_tool_that_finds_the_call_impossible_stops_the_question_before_t
 
     gate, telemetry = _Gate(), _Telemetry()
     server = ToolServer(
-        ToolRegistry((_Edit(),)), directory=FakeDirectory(AGENTS), admins={}, tokens={"tok": "assistant"},  # type: ignore[arg-type]
-        allowlists={"assistant": frozenset({"edit_doc"})}, tool_gate=gate, telemetry=telemetry, port=8499,
+        ToolRunner(
+            ToolRegistry((_Edit(),)),  # type: ignore[arg-type]
+            directory=FakeDirectory(AGENTS),  # type: ignore[arg-type]
+            admins={},  # type: ignore[arg-type]
+            allowlists={"assistant": frozenset({"edit_doc"})},
+            tool_gate=gate,
+            telemetry=telemetry,
+        ),
+        tokens={"tok": "assistant"},  # type: ignore[arg-type]
+        port=8499,
     )
     await server.start()
     try:
@@ -1909,10 +1968,10 @@ def test_delegation_is_promised_exactly_when_the_server_can_post_it(tmp_path) ->
     promised = wiring(delegation_on=True)
     assert CAP_DELEGATION in promised.base_caps and CAP_DELEGATION not in wiring().base_caps
     with pytest.raises(ValueError, match="disagree"):
-        promised.build_server(**build)  # type: ignore[arg-type]
+        promised.build_runner(**build)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="disagree"):
-        wiring().build_server(**build, delegation_svc=_Delegation())  # type: ignore[arg-type]
-    assert promised.build_server(**build, delegation_svc=_Delegation()) is not None  # type: ignore[arg-type]
+        wiring().build_runner(**build, delegation_svc=_Delegation())  # type: ignore[arg-type]
+    assert promised.build_runner(**build, delegation_svc=_Delegation()) is not None  # type: ignore[arg-type]
 
 
 def test_every_enrolled_agent_has_the_engines_own_door_with_a_tasks_turns_capabilities(tmp_path) -> None:
@@ -1962,7 +2021,7 @@ async def test_a_confirmed_tool_is_refused_at_the_door_of_a_conversation_whose_g
 
     from crucible.ports.conversation import SessionConversation
     from crucible.tools.base import CAP_CONFIRMATION
-    from crucible.tools.server import NOT_THROUGH_GATEWAY_ERROR
+    from crucible.tools.runner import NOT_THROUGH_GATEWAY_ERROR
 
     class _Confirmed(Tool):
         name: ClassVar[str] = "confirmed_thing"
@@ -1986,15 +2045,17 @@ async def test_a_confirmed_tool_is_refused_at_the_door_of_a_conversation_whose_g
         return SessionConversation("delegated:abc", "u1", kind="dm", gateway="delegation", gateways=("delegation",))
 
     server = ToolServer(
-        build_registry([_Confirmed]),
-        directory=FakeDirectory(AGENTS),
-        admins={},
-        gateway_caps={"assistant": {"delegation": frozenset(), "slack": frozenset({CAP_CONFIRMATION})}},
+        ToolRunner(
+            build_registry([_Confirmed]),
+            directory=FakeDirectory(AGENTS),
+            admins={},
+            gateway_caps={"assistant": {"delegation": frozenset(), "slack": frozenset({CAP_CONFIRMATION})}},
+            allowlists={"assistant": frozenset({"confirmed_thing"})},
+            conversation_resolver=resolver,
+            tool_gate=gate,  # type: ignore[arg-type]
+        ),
         tokens={"tok": "assistant"},
-        allowlists={"assistant": frozenset({"confirmed_thing"})},
         port=8472,
-        conversation_resolver=resolver,
-        tool_gate=gate,  # type: ignore[arg-type]
     )
     await server.start()
     try:

@@ -21,6 +21,7 @@ from crucible.runtimes.pi.testing import (
 from crucible.tools.base import Tool, ToolContext
 from crucible.tools.proofs import SessionProofBook
 from crucible.tools.registry import ToolRegistry
+from crucible.tools.runner import ToolRunner
 from crucible.tools.server import ToolServer
 
 PORT = 8615
@@ -53,10 +54,15 @@ async def test_a_scripted_turn_calls_a_real_tool_server_as_the_runtime_would() -
     server's allowlist and proof check are what the test exercises."""
     proofs = SessionProofBook()
     server = ToolServer(
-        ToolRegistry((_Whoami(), _Elsewhere())),  # type: ignore[arg-type]
-        directory=_Directory(),  # type: ignore[arg-type]
-        admins={}, tokens={"tok": "assistant"}, allowlists={"assistant": frozenset({"whoami"})},
-        port=PORT, session_proofs=proofs,
+        ToolRunner(
+            ToolRegistry((_Whoami(), _Elsewhere())),  # type: ignore[arg-type]
+            directory=_Directory(),  # type: ignore[arg-type]
+            admins={},
+            allowlists={"assistant": frozenset({"whoami"})},
+        ),
+        tokens={"tok": "assistant"},
+        port=PORT,
+        session_proofs=proofs,
     )
     asked: list[tuple[SpawnRequest, str]] = []
 
@@ -94,10 +100,15 @@ async def test_a_script_that_takes_the_tools_decides_the_turn_on_what_they_answe
     sees the real process's."""
     proofs = SessionProofBook()
     server = ToolServer(
-        ToolRegistry((_Whoami(),)),  # type: ignore[arg-type]
-        directory=_Directory(),  # type: ignore[arg-type]
-        admins={}, tokens={"tok": "assistant"}, allowlists={"assistant": frozenset({"whoami"})},
-        port=PORT, session_proofs=proofs,
+        ToolRunner(
+            ToolRegistry((_Whoami(),)),  # type: ignore[arg-type]
+            directory=_Directory(),  # type: ignore[arg-type]
+            admins={},
+            allowlists={"assistant": frozenset({"whoami"})},
+        ),
+        tokens={"tok": "assistant"},
+        port=PORT,
+        session_proofs=proofs,
     )
 
     async def script(request: SpawnRequest, message: str, tools: ToolCaller) -> ScriptedTurn:
@@ -137,10 +148,15 @@ async def test_a_call_with_headers_of_its_own_meets_the_server_as_a_stranger_wou
     refused by the server — the test an application writes for its door."""
     proofs = SessionProofBook()
     server = ToolServer(
-        ToolRegistry((_Whoami(),)),  # type: ignore[arg-type]
-        directory=_Directory(),  # type: ignore[arg-type]
-        admins={}, tokens={"tok": "assistant"}, allowlists={"assistant": frozenset({"whoami"})},
-        port=PORT, session_proofs=proofs,
+        ToolRunner(
+            ToolRegistry((_Whoami(),)),  # type: ignore[arg-type]
+            directory=_Directory(),  # type: ignore[arg-type]
+            admins={},
+            allowlists={"assistant": frozenset({"whoami"})},
+        ),
+        tokens={"tok": "assistant"},
+        port=PORT,
+        session_proofs=proofs,
     )
     host = ScriptedHost(lambda request, message: ScriptedTurn(text="ok", tool_calls=(
         ToolCall("whoami", headers={"X-Runtime-Session": "assistant--other"}),

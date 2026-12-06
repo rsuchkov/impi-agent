@@ -42,6 +42,7 @@ from crucible.store.base import KIND_TOOL
 from crucible.store.sqlite import SqliteSessionStore
 from crucible.tools.base import CAP_CONFIRMATION, Tool, ToolContext
 from crucible.tools.registry import ToolRegistry
+from crucible.tools.runner import ToolRunner
 from crucible.tools.server import ToolServer
 from crucible.tools.wiring import ToolWiring, _gate_tools
 from impi.engine_tools import engine_tool_registry
@@ -216,14 +217,16 @@ async def _rig(tmp_path: Path, port: int, *, gated: bool = True, **over) -> Rig:
     clock = FakeClock()
     registry = ToolRegistry((dangerous, plain))  # type: ignore[arg-type]
     server = ToolServer(
-        registry,
-        directory=FakeDirectory(),  # type: ignore[arg-type]
-        admins={},
+        ToolRunner(
+            registry,
+            directory=FakeDirectory(),  # type: ignore[arg-type]
+            admins={},
+            allowlists={"assistant": frozenset({"dangerous", "harmless"})},
+            tool_gate=gate if gated else None,  # type: ignore[arg-type]
+            clock=clock,
+        ),
         tokens={"secret-tok": "assistant"},
-        allowlists={"assistant": frozenset({"dangerous", "harmless"})},
         port=port,
-        tool_gate=gate if gated else None,  # type: ignore[arg-type]
-        clock=clock,
     )
     await server.start()
     return Rig(
@@ -601,21 +604,22 @@ def test_promising_a_gate_and_not_wiring_one_is_a_composition_error(tmp_path: Pa
     gate = object()  # any ToolApproving; never consulted here
     promised = _wiring(tmp_path, confirmations_on=True)
     with pytest.raises(ValueError, match="no tool_gate"):
-        promised.build_server(
+        promised.build_runner(
             directory=FakeDirectory(), interaction_svc=None, dotenv_path=str(tmp_path / ".env"),  # type: ignore[arg-type]
         )
     unpromised = _wiring(tmp_path)
     with pytest.raises(ValueError, match="confirmations_on=False"):
-        unpromised.build_server(
+        unpromised.build_runner(
             directory=FakeDirectory(), interaction_svc=None,  # type: ignore[arg-type]
             dotenv_path=str(tmp_path / ".env"), tool_gate=gate,  # type: ignore[arg-type]
         )
-    # Both halves present: a server.
-    server = promised.build_server(
+    # Both halves present: a runner, and a server over it.
+    runner = promised.build_runner(
         directory=FakeDirectory(), interaction_svc=None,  # type: ignore[arg-type]
         dotenv_path=str(tmp_path / ".env"), tool_gate=gate,  # type: ignore[arg-type]
     )
-    assert server is not None
+    assert runner is not None
+    assert promised.build_server(runner) is not None
 
 
 async def test_a_refusal_for_want_of_anyone_to_ask_is_filed_under_the_same_scope(
@@ -804,7 +808,7 @@ async def test_a_gate_that_never_asked_says_why_and_the_model_does_not_retry(tmp
             return NotAsked("third write this turn without a question in between")
 
     rig = await _rig(tmp_path, 8559)
-    rig.server._tool_gate = Budget()  # the composition's choice of gate
+    rig.server._runner._tool_gate = Budget()  # the composition's choice of gate
     try:
         status, told = await _call_told(rig, "dangerous")
         assert status == 403

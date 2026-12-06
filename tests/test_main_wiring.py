@@ -853,8 +853,8 @@ def test_tool_approvers_reach_the_gate(tmp_path: Path) -> None:
     )
     app = build_app(settings)
     try:
-        assert app.tool_server is not None
-        gate = app.tool_server._tool_gate
+        assert app.tool_runner is not None
+        gate = app.tool_runner._tool_gate
         assert isinstance(gate, ToolGate) and gate._approvers == frozenset({"U1", "U2"})
     finally:
         assert isinstance(app.sessions, SqliteSessionStore)
@@ -1254,9 +1254,9 @@ def test_a_collector_named_gets_the_traces_beside_the_log(tmp_path: Path) -> Non
     assert alone.telemetry is alone.trace_exporter and isinstance(alone.trace_exporter, OtelTelemetry)
     alone.trace_exporter.close()
     # TELEMETRY_CONTENT reaches the flow and the tool server; the default carries nothing.
-    assert app.units[0].flow._telemetry_content == "none" and app.tool_server is not None and app.tool_server._telemetry_content == "none"  # noqa: SLF001
+    assert app.units[0].flow._telemetry_content == "none" and app.tool_runner is not None and app.tool_runner._telemetry_content == "none"  # noqa: SLF001
     telling = build_app(base.model_copy(update={"telemetry_content": "text"}))
-    assert telling.units[0].flow._telemetry_content == "text" and telling.tool_server is not None and telling.tool_server._telemetry_content == "text"  # noqa: SLF001
+    assert telling.units[0].flow._telemetry_content == "text" and telling.tool_runner is not None and telling.tool_runner._telemetry_content == "text"  # noqa: SLF001
     assert build_app(base).trace_exporter is None
 
 
@@ -1301,8 +1301,8 @@ def test_impi_hands_one_telemetry_to_every_producer(tmp_path: Path) -> None:
     telemetry = app.units[0].flow._telemetry
     assert isinstance(telemetry, LogTelemetry)
     assert app.telemetry is telemetry  # the state loop reads it from here
-    assert app.tool_server is not None and app.tool_server._telemetry is telemetry
-    gate = app.tool_server._tool_gate
+    assert app.tool_runner is not None and app.tool_runner._telemetry is telemetry
+    gate = app.tool_runner._tool_gate
     assert gate is None or getattr(gate, "_telemetry", None) is telemetry  # the gate, when confirmations are on
     assert app.mcp_servers is None or app.mcp_servers._telemetry is telemetry
     if app.scheduler is not None:

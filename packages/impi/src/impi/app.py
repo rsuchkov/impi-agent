@@ -119,7 +119,7 @@ from crucible.scheduler.service import Scheduler
 from crucible.skills import SkillLibrary
 from crucible.store import open_store
 from crucible.store.base import Store, TaskRecord
-from crucible.tools import SessionProofBook, ToolServer, ToolWiring
+from crucible.tools import SessionProofBook, ToolRunner, ToolServer, ToolWiring
 from crucible.turns import TurnRegistry
 from crucible.unit import AgentUnit
 from impi.config import ImpiSettings
@@ -204,6 +204,9 @@ class App:
     sessions: Store  # the one store, every facet: sessions, traces, cards, forms...
     registry: RegistryService
     units: list[AgentUnit]
+    # The engine's tools (None when disabled) and the HTTP door the runtimes'
+    # extensions reach them through.
+    tool_runner: ToolRunner | None
     tool_server: ToolServer | None
     integrations: InteractionsServer | None
     reloader: ProfileReloader
@@ -950,25 +953,32 @@ def build_app(settings: ImpiSettings) -> App:
         if not upstreams:
             logger.warning("MODEL_PROXY_ENABLED, but no MODEL_PROXY_URL__<PROVIDER> names where an account's model is called")
         model_proxy = ModelProxy(upstreams)
-    tool_server = tools.build_server(
+    # Tools get the turn's channel and last speaker (an ephemeral reply,
+    # say) and its files directory, in one read of the session record.
+    conversation_resolver = conversation_lookup(attachments, sessions)
+    tool_access = connections.tool_access() if connections is not None else None
+    tool_runner = tools.build_runner(
         directory=registry,
         interaction_svc=interactions.interaction_svc,
         file_svc=file_svc,
         task_svc=task_admin,
         delegation_svc=delegation_svc,
         dotenv_path=settings.dotenv_path,
-        # Tools get the turn's channel and last speaker (an ephemeral reply,
-        # say) and its files directory, in one read of the session record.
-        conversation_resolver=conversation_lookup(attachments, sessions),
+        conversation_resolver=conversation_resolver,
         received_files_for=attachments.received_files_for if attachments is not None else None,
         telemetry=telemetry, telemetry_content=settings.telemetry_content,
-        connections=connections.tool_access() if connections is not None else None,
+        connections=tool_access,
         tool_gate=interactions.tool_gate,
         # While the gate waits for a person, the turn's timeout waits too.
         clock=runtime,
-        session_proofs=session_proofs,
         turns=turns,
-        model_proxy=model_proxy,
+    )
+    tool_server = (
+        tools.build_server(
+            tool_runner, session_proofs=session_proofs, model_proxy=model_proxy,
+            turns=turns, conversation_resolver=conversation_resolver, connections=tool_access,
+        )
+        if tool_runner is not None else None
     )
     # Scheduled work. Built after the units, because its dispatcher reads the
     # live {agent: AgentSink} map and its prompt runner the units' profiles.
@@ -1036,6 +1046,7 @@ def build_app(settings: ImpiSettings) -> App:
         sessions=sessions,
         registry=registry,
         units=units,
+        tool_runner=tool_runner,
         tool_server=tool_server,
         integrations=interactions.receiver,
         reloader=reloader,

@@ -1,0 +1,230 @@
+"""The ACP driver's parts without a process: the profile built from the neutral
+spec and what it refuses, the Claude adapter's translation of the port's words,
+the permission rule, and the engine's MCP server over the ToolService port."""
+
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from crucible.ports.agent import AgentSpec
+from crucible.ports.agent.spec import Budget, ModelOption
+from crucible.ports.tool_service import OUTCOME_ERROR, DeclaredTool, ToolAnswer
+from crucible.runtimes.acp import (
+    AcpProfile,
+    ClaudeAdapter,
+    build_acp_profile,
+    narrow_acp_profile,
+    refusals,
+    require_acp_profile,
+    spawn_fingerprint,
+)
+from crucible.runtimes.acp.engine_server import (
+    ENGINE_SERVER_NAME,
+    MCP_VERSION,
+    EngineServer,
+)
+from crucible.runtimes.acp.permissions import (
+    choose_permission,
+    is_engine_tool,
+    tool_name,
+)
+from crucible.runtimes.common.homes import HOME_MODE, runtime_home
+
+
+def _spec(**kwargs: Any) -> AgentSpec:
+    fields: dict[str, Any] = dict(
+        name="assistant", display_name="Assistant", role="helper", description="helps", profile_dir=Path("agents/assistant"),
+        tools=("read", "bash", "whoami"), skills=("/skills/greeting",), model="sonnet", timeout=90.0, thinking="high",
+    )
+    fields.update(kwargs)
+    return AgentSpec(**fields)
+
+
+# --- the profile ---------------------------------------------------------------
+
+
+def test_the_profile_carries_what_the_spec_says_and_the_adapter_that_runs_it() -> None:
+    profile = build_acp_profile(_spec(), adapter="claude")
+    assert (profile.name, profile.config_dir, profile.adapter, profile.timeout) == ("assistant", Path("agents/assistant"), "claude", 90.0)
+    assert (profile.tools, profile.skills, profile.model, profile.thinking) == (("read", "bash", "whoami"), ("/skills/greeting",), "sonnet", "high")
+    assert profile.system_prompt_mode == "override" and profile.envelope_note and profile.append_system_prompt == ""
+    assert build_acp_profile(_spec(), adapter="claude", system_prompt_mode="append").system_prompt_mode == "append"
+    with pytest.raises(ValueError, match="system prompt mode"):
+        build_acp_profile(_spec(), adapter="claude", system_prompt_mode="replace")
+    assert require_acp_profile(profile) is profile
+    with pytest.raises(TypeError):
+        require_acp_profile(object())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"provider": "openai"}, "runtime.provider"),
+        ({"loop_guard": True}, "loop_guard"),
+        ({"fallback_models": ("anthropic/haiku",)}, "fallback_models"),
+        ({"budget": Budget(tokens_per_turn=1000)}, "tokens_per_turn"),
+        ({"thinking": "off"}, "thinking 'off'"),
+        ({"thinking": "minimal"}, "thinking 'minimal'"),
+        ({"models": (ModelOption(ref="anthropic/opus"),)}, "runtime.models"),
+    ],
+)
+def test_what_this_runtime_has_not_is_refused_at_build(change: dict[str, Any], said: str) -> None:
+    spec = _spec(**change)
+    assert any(said in line for line in refusals(spec))
+    with pytest.raises(ValueError, match="agent assistant") as refused:
+        build_acp_profile(spec, adapter="claude")
+    assert said in str(refused.value)
+
+
+def test_the_one_provider_may_be_named_or_left_out_and_a_daily_budget_is_fine() -> None:
+    assert refusals(_spec(provider="anthropic")) == [] and refusals(_spec(provider=None)) == []
+    assert refusals(_spec(budget=Budget(tokens_per_day=100000, usd_per_day=5.0))) == []
+
+
+def test_narrowing_keeps_allowed_tools_adds_instructions_and_takes_the_env() -> None:
+    base = build_acp_profile(_spec(), adapter="claude")
+    narrowed = narrow_acp_profile(base, tools={"bash", "whoami", "elsewhere"}, instructions="Be brief.", env={"TOKEN": "t"})
+    assert narrowed.tools == ("bash", "whoami") and narrowed.append_system_prompt == "Be brief." and narrowed.env == {"TOKEN": "t"}
+    again = narrow_acp_profile(narrowed, tools=None, instructions="And kind.", env=None)
+    assert again.append_system_prompt == "Be brief.\n\nAnd kind." and again.tools == ("bash", "whoami") and again.env == {"TOKEN": "t"}
+
+
+def test_the_fingerprint_follows_what_is_baked_in_and_not_the_timeout() -> None:
+    base = build_acp_profile(_spec(), adapter="claude")
+    assert spawn_fingerprint(base) == spawn_fingerprint(build_acp_profile(_spec(timeout=5.0), adapter="claude"))
+    for other in (
+        build_acp_profile(_spec(tools=("read",)), adapter="claude"),
+        build_acp_profile(_spec(model="opus"), adapter="claude"),
+        build_acp_profile(_spec(), adapter="claude", system_prompt_mode="append"),
+        narrow_acp_profile(base, tools=None, instructions="x", env=None),
+        narrow_acp_profile(base, tools=None, instructions="", env={"A": "1"}),
+    ):
+        assert spawn_fingerprint(other) != spawn_fingerprint(base)
+    assert "sonnet" not in spawn_fingerprint(base)  # a digest, not the values
+
+
+# --- the Claude adapter ------------------------------------------------------------
+
+
+def test_the_ports_words_become_the_sdks_tool_names_once_each_with_skill_when_there_are_skills() -> None:
+    adapter = ClaudeAdapter()
+    assert adapter.builtin_tools(("read", "find", "ls", "whoami", "bash"), skills=False) == ("Read", "Glob", "Bash")
+    assert adapter.builtin_tools(("web_search", "web_fetch", "edit", "write", "grep"), skills=True) == ("WebSearch", "WebFetch", "Edit", "Write", "Grep", "Skill")
+    assert adapter.builtin_tools((), skills=False) == ()
+    assert adapter.is_builtin("read") and not adapter.is_builtin("whoami") and not adapter.is_builtin("Read")
+
+
+def test_the_adapters_environment_points_at_the_home_and_carries_the_engines_key_by_its_own_name(tmp_path: Path) -> None:
+    adapter = ClaudeAdapter(program="/opt/acp/bin/claude-agent-acp")
+    assert adapter.command() == ["/opt/acp/bin/claude-agent-acp"] and adapter.kind == "claude"
+    env = adapter.environment(tmp_path / "home", {"LLM_API_KEY": "k", "LLM_BASE_URL": "http://p/v1", "OTHER": "x"})
+    assert env == {
+        "CLAUDE_CONFIG_DIR": str(tmp_path / "home"), "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "ANTHROPIC_API_KEY": "k", "ANTHROPIC_BASE_URL": "http://p/v1",
+    }
+    assert "ANTHROPIC_API_KEY" not in adapter.environment(tmp_path / "home", {})
+
+
+def test_the_session_is_opened_asking_about_every_tool_with_the_model_and_effort_given() -> None:
+    adapter = ClaudeAdapter()
+    options = [o.model_dump(by_alias=True, exclude_none=True) for o in adapter.session_options(model="opus", thinking="xhigh")]
+    assert options == [{"configId": "mode", "value": "default"}, {"configId": "model", "value": "opus"}, {"configId": "effort", "value": "xhigh"}]
+    assert [o.config_id for o in adapter.session_options(model=None, thinking="")] == ["mode"]
+    assert adapter.session_meta(("Bash", "Read")) == {"claudeCode": {"options": {"tools": ["Bash", "Read"]}}}
+
+
+def test_a_home_is_made_for_the_owner_alone(tmp_path: Path) -> None:
+    import stat
+
+    home = runtime_home(tmp_path / "homes", "assistant", "claude")
+    assert home == tmp_path / "homes" / "assistant" / "claude" and home.is_dir()
+    assert stat.S_IMODE(home.stat().st_mode) == HOME_MODE
+    assert runtime_home(tmp_path / "homes", "assistant", "claude") == home  # idempotent
+
+
+# --- permissions ---------------------------------------------------------------------
+
+
+def test_a_call_is_named_as_the_engine_knows_the_tool() -> None:
+    assert tool_name({"name": "mcp__engine__whoami"}) == "whoami"
+    assert tool_name({"title": "engine: whoami"}) == "whoami"
+    assert tool_name({"rawInput": {"server": "engine", "tool": "whoami"}, "name": "mcp"}) == "whoami"
+    assert tool_name({"_meta": {"claudeCode": {"toolName": "Bash"}}, "title": "ls -la"}) == "Bash"
+    assert tool_name({"name": "Edit", "title": "Edit file"}) == "Edit"
+    assert tool_name({"title": "mcp__jira__search"}) == "mcp__jira__search"
+    assert tool_name({}) == ""
+    assert is_engine_tool({"name": f"mcp__{ENGINE_SERVER_NAME}__x"}) and not is_engine_tool({"name": "mcp__jira__x"}) and not is_engine_tool({"name": "Bash"})
+
+
+_OPTIONS = [
+    {"optionId": "a1", "kind": "allow_once"}, {"optionId": "a2", "kind": "allow_always"},
+    {"optionId": "r1", "kind": "reject_once"}, {"optionId": "r2", "kind": "reject_always"},
+]
+
+
+def test_the_allowlist_answers_once_either_way() -> None:
+    assert choose_permission({"name": "Bash"}, _OPTIONS, allowed={"Bash", "Read"}) == "a1"
+    assert choose_permission({"name": "Edit"}, _OPTIONS, allowed={"Bash", "Read"}) == "r1"
+    assert choose_permission({"name": "mcp__engine__anything"}, _OPTIONS, allowed=set()) == "a1"
+    assert choose_permission({"name": "mcp__jira__search"}, _OPTIONS, allowed={"Bash"}) == "r1"
+    # Only "always" offered: the engine still answers, with what there is.
+    assert choose_permission({"name": "Bash"}, _OPTIONS[1:], allowed={"Bash"}) == "a2"
+    assert choose_permission({"name": "Edit"}, _OPTIONS[:2] + _OPTIONS[3:], allowed={"Bash"}) == "r2"
+    # Nothing of the kind to answer with.
+    assert choose_permission({"name": "Edit"}, _OPTIONS[:2], allowed={"Bash"}) is None
+    assert choose_permission({"name": "Bash"}, [], allowed={"Bash"}) is None
+
+
+# --- the engine's MCP server -----------------------------------------------------------
+
+
+class _Tools:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str, dict[str, Any]]] = []
+
+    def declared(self, agent: str, runtime_session_id: str) -> Sequence[DeclaredTool]:
+        return (DeclaredTool(name="whoami", description="Who.", parameters={"type": "object"}, destructive=False),)
+
+    async def call(self, agent: str, runtime_session_id: str, name: str, args: Mapping[str, Any]) -> ToolAnswer:
+        self.calls.append((agent, runtime_session_id, name, dict(args)))
+        if name == "fails":
+            return ToolAnswer(error="no such channel", outcome=OUTCOME_ERROR)
+        return ToolAnswer(result={"ok": True}, note="You already spoke.")
+
+
+def _versioned(**params: Any) -> dict[str, Any]:
+    return {**params, "_meta": {"io.metacontextprotocol/protocolVersion".replace("meta", "model"): MCP_VERSION}}
+
+
+async def test_the_server_discovers_lists_and_calls_over_the_port() -> None:
+    tools = _Tools()
+    server = EngineServer(tools, agent="assistant", runtime_session_id="assistant--c1", server_id="engine-1", version="0.63")
+    found = (await server.serve("server/discover", {})).model_dump(by_alias=True, exclude_none=True)["result"]
+    assert found["supportedVersions"] == [MCP_VERSION] and found["resultType"] == "complete" and found["capabilities"] == {"tools": {}}
+    assert found["_meta"]["io.modelcontextprotocol/serverInfo"] == {"name": "engine", "version": "0.63"}
+    listed = (await server.serve("tools/list", _versioned())).model_dump(by_alias=True, exclude_none=True)["result"]
+    assert listed["tools"] == [{"name": "whoami", "description": "Who.", "inputSchema": {"type": "object"}}]
+    called = (await server.serve("tools/call", _versioned(name="whoami", arguments={"q": 1}))).model_dump(by_alias=True, exclude_none=True)["result"]
+    assert called == {"resultType": "complete", "content": [{"type": "text", "text": '{"ok": true}\n\nYou already spoke.'}], "isError": False}
+    failed = (await server.serve("tools/call", _versioned(name="fails"))).model_dump(by_alias=True, exclude_none=True)["result"]
+    assert failed["isError"] is True and failed["content"][0]["text"] == "tool error: no such channel"
+    assert tools.calls == [("assistant", "assistant--c1", "whoami", {"q": 1}), ("assistant", "assistant--c1", "fails", {})]
+
+
+async def test_the_server_refuses_another_revision_a_nameless_call_and_an_unknown_method() -> None:
+    server = EngineServer(_Tools(), agent="assistant", runtime_session_id="", server_id="engine-1")
+    old = (await server.serve("tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": "2025-11-25"}})).model_dump(by_alias=True, exclude_none=True)
+    assert old["error"]["code"] == -32022 and old["error"]["data"] == {"supported": [MCP_VERSION], "requested": "2025-11-25"}
+    unversioned = (await server.serve("tools/list", {})).model_dump(by_alias=True, exclude_none=True)
+    assert unversioned["error"]["code"] == -32022
+    nameless = (await server.serve("tools/call", _versioned(arguments={}))).model_dump(by_alias=True, exclude_none=True)
+    assert nameless["error"]["code"] == -32602
+    unknown = (await server.serve("resources/list", _versioned())).model_dump(by_alias=True, exclude_none=True)
+    assert unknown["error"]["code"] == -32601
+
+
+def test_a_profile_is_a_plain_record(tmp_path: Path) -> None:
+    profile = AcpProfile(name="a", config_dir=tmp_path, adapter="claude", timeout=1.0)
+    assert profile.tools == () and profile.model is None and profile.idle_timeout == 120.0

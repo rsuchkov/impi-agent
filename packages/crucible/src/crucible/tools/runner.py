@@ -1,0 +1,463 @@
+"""ToolRunner: a tool call, from "this agent, this conversation, this tool"
+to the answer the model reads — behind every door there is.
+
+The doors differ in how they learn who is calling: the HTTP tool server reads
+a token and a session proof, a runtime driver serving the engine's tools on the
+runtime's own connection knows the conversation the connection belongs to.
+What comes after is the same, and lives here once: the agent's allowlist, the
+conversation's own set, the capabilities of the gateway the conversation is
+in, the confirmation a tool declares (asked through the one gate the
+composition wired, with the turn's clock paused), the tool's run shielded from
+a caller that hangs up, the notes the engine puts beside a result, and the
+``ToolCalled`` the telemetry gets. The port is ``crucible.ports.tool_service``.
+"""
+
+import asyncio
+import contextlib
+import json
+import logging
+import time
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from crucible.approvals.ports import ConfirmOutcome, NotAsked, ToolApproving
+from crucible.ports.agent.runtime import TurnClock
+from crucible.ports.attachments import ReceivedFiles
+from crucible.ports.chat.admin import ChatAdmin
+from crucible.ports.chat.directory import AgentDirectory, EntitledDirectory
+from crucible.ports.chat.files import FileService
+from crucible.ports.chat.interactions import InteractionService
+from crucible.ports.chat.types import CallPreview, CannotRun
+from crucible.ports.connections import ConnectionAccessFactory
+from crucible.ports.conversation import ConversationResolver, SessionConversation
+from crucible.ports.delegation import DelegationService, parent_turn_of
+from crucible.ports.tasks import TaskService
+from crucible.ports.telemetry import (
+    CONTENT_LEVELS,
+    CONTENT_NONE,
+    CONTENT_TEXT,
+    Telemetry,
+    ToolCalled,
+    content_text,
+)
+from crucible.ports.tool_service import (
+    OUTCOME_ABANDONED,
+    OUTCOME_CANNOT_RUN,
+    OUTCOME_CRASHED,
+    OUTCOME_DENIED,
+    OUTCOME_ERROR,
+    OUTCOME_NO_APPROVER,
+    OUTCOME_NOT_ALLOWED,
+    OUTCOME_NOT_ASKED,
+    OUTCOME_NOT_IN_CONVERSATION,
+    OUTCOME_NOT_THROUGH_GATEWAY,
+    OUTCOME_OK,
+    OUTCOME_UNANSWERED,
+    OUTCOME_UNCONFIRMABLE,
+    OUTCOME_UNKNOWN_TOOL,
+    DeclaredTool,
+    ToolAnswer,
+)
+from crucible.ports.turn import TurnScopes
+from crucible.tools.base import (
+    CAP_CONFIRMATION,
+    SPEAKS_TO_USER_NOTE,
+    UNTRUSTED_NOTE,
+    Describing,
+    Tool,
+    ToolContext,
+    ToolError,
+)
+from crucible.tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
+
+# What the model is told when a confirmation does not end in a yes. Three
+# sentences rather than one, because they call for different next steps: a
+# person's no is final for this call; a person's silence is not a no — the
+# model may raise it when they are back, or carry on with what needs no
+# approval; nobody to ask is a fact about where the agent runs. A gate that
+# cannot tell these apart teaches the model to read every absence as a refusal.
+DECLINED_ERROR = "declined by the user"
+UNANSWERED_ERROR = (
+    "nobody answered the confirmation in time, so the call did not run. That is "
+    "not a refusal: do not retry it now, but either tell the user you need their "
+    "approval and ask them to say so when they are back, or go on with what "
+    "does not need it"
+)
+NO_APPROVER_ERROR = (
+    "cannot be confirmed here: there is nobody to ask. Tell the user, and do not retry"
+)
+_REFUSALS = {
+    ConfirmOutcome.DENIED: (OUTCOME_DENIED, DECLINED_ERROR),
+    ConfirmOutcome.UNANSWERED: (OUTCOME_UNANSWERED, UNANSWERED_ERROR),
+    ConfirmOutcome.NO_APPROVER: (OUTCOME_NO_APPROVER, NO_APPROVER_ERROR),
+}
+# The gate's own refusal, with its reason: nobody was asked, so there is no
+# person to come back to — the model tells the user and stops.
+NOT_ASKED_ERROR = "not asked: {reason}. Tell the user, and do not retry"
+# The tool itself found the call impossible as asked (``Describing`` answered
+# ``CannotRun``): nobody was shown a card; the model hears what is missing.
+CANNOT_RUN_ERROR = "cannot run: {reason}. Tell the user what is missing; do not retry the same call"
+# A tool the agent has and this conversation does not: said so, because the
+# model may have read the tool's name somewhere and there is nothing to retry.
+NOT_IN_CONVERSATION_ERROR = "not available in this conversation"
+# The agent has the tool, but not through the gateway this conversation is in: a
+# channel-admin tool asked for from a chat without channel administration.
+NOT_THROUGH_GATEWAY_ERROR = "not available through this gateway"
+UNKNOWN_TOOL_ERROR = "unknown tool"
+FORBIDDEN_ERROR = "forbidden"
+UNCONFIRMABLE_ERROR = "cannot be confirmed here"
+ABANDONED_ERROR = "abandoned by the caller"
+INTERNAL_TOOL_ERROR = "internal tool error"
+
+
+class _CallFacts:
+    """What a call leaves for the telemetry as it is served: the agent, the
+    tool, the conversation it resolved to and how it ended."""
+
+    def __init__(self, agent: str) -> None:
+        self.agent = agent
+        self.tool: Tool | None = None
+        self.conversation: SessionConversation | None = None
+        self.turn_id = ""
+        self.parent_turn_id = ""
+        self.args = ""  # the call's arguments, when the telemetry carries content
+
+
+def _log_if_orphaned(task: "asyncio.Future[Any]") -> None:
+    """A tool that failed after its caller hung up has nobody to tell; say so
+    in the log rather than let asyncio complain about an unread exception."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None and not isinstance(exc, ToolError):
+        logger.warning("a tool failed after its caller had gone: %r", exc)
+
+
+def _refused(outcome: str, error: str) -> ToolAnswer:
+    return ToolAnswer(error=error, outcome=outcome)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class ToolRunner:
+    """``ToolService`` over the deployment's registry and the live engine state
+    a tool runs against. One for the whole engine; every door hands its calls
+    here."""
+
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        *,
+        directory: AgentDirectory,
+        admins: Mapping[str, ChatAdmin],
+        allowlists: Mapping[str, frozenset[str]],  # agent name -> allowed tool names
+        gateway_admins: Mapping[str, Mapping[str, ChatAdmin | None]] | None = None,
+        gateway_caps: Mapping[str, Mapping[str, frozenset[str]]] | None = None,
+        session_allowlists: Mapping[str, frozenset[str]] | None = None,
+        tool_configs: Mapping[str, Any] | None = None,  # tool name -> its config
+        interaction_svc: InteractionService | None = None,
+        file_svc: FileService | None = None,
+        task_svc: TaskService | None = None,
+        delegation_svc: DelegationService | None = None,
+        conversation_resolver: ConversationResolver | None = None,
+        received_files_for: Callable[[Path], ReceivedFiles] | None = None,
+        connections: ConnectionAccessFactory | None = None,
+        tool_gate: ToolApproving | None = None,
+        clock: TurnClock | None = None,
+        turns: TurnScopes | None = None,
+        telemetry: Telemetry | None = None,
+        telemetry_content: str = CONTENT_NONE,
+    ) -> None:
+        self._registry = registry
+        self._directory = directory
+        self._admins = admins
+        # By gateway, when the agent has several: a call is served with the
+        # admin client and within the capabilities of the gateway the
+        # conversation is in, not the best of the agent's.
+        self._gateway_admins = gateway_admins or {}
+        self._gateway_caps = gateway_caps or {}
+        self._allowlists = allowlists
+        # The second door, behind the agent's: a conversation entitled to fewer
+        # tools than its agent has an entry here (runtime session id -> its
+        # tools), kept current by whoever builds the conversation's profile.
+        # Checked once the session id is believed, so a process cannot step
+        # out of its conversation's set by naming another conversation. Held
+        # by reference, like `allowlists`: the mapping is empty when the runner
+        # is built and filled as conversations start, so `or {}` here would
+        # quietly swap it for one nobody writes to.
+        self._session_allowlists: Mapping[str, frozenset[str]] = (
+            session_allowlists if session_allowlists is not None else {}
+        )
+        self._tool_configs = tool_configs or {}
+        self._interaction_svc = interaction_svc
+        self._file_svc = file_svc
+        self._task_svc = task_svc
+        self._delegation_svc = delegation_svc
+        # Which conversation a call runs inside, asked once per call with the
+        # calling agent and its proven session (ports/conversation.py): a plain
+        # callable, so the tool layer never imports the store.
+        self._conversation_resolver = conversation_resolver
+        self._telemetry = telemetry  # where a call's ToolCalled goes (None = nobody listens)
+        if telemetry_content not in CONTENT_LEVELS:
+            raise ValueError(f"telemetry_content must be one of {', '.join(CONTENT_LEVELS)}, not {telemetry_content!r}")
+        self._telemetry_content = telemetry_content
+        # The files a conversation received, by its files directory (the
+        # attachment store's record); None when nothing keeps attachments.
+        self._received_files_for = received_files_for
+        # The connected accounts of the person a call's turn acts for.
+        self._connections = connections
+        # Asks a human before a tool that declares it runs — the only gate there
+        # is; see interactions/toolgate.py for why it has to live here.
+        self._tool_gate = tool_gate
+        # Pauses the calling turn's timeout while the gate waits: the person
+        # deciding is not the runtime being stuck. None = the turn keeps counting.
+        self._clock = clock
+        # Where the turn running on a session keeps what is its alone; a tool
+        # finds it through the session id its call carries.
+        self._turns = turns
+
+    @property
+    def names(self) -> list[str]:
+        """Every tool the registry holds, allowed to anyone or not."""
+        return self._registry.names()
+
+    def refuse(self, agent: str, name: str, *, outcome: str, error: str) -> ToolAnswer:
+        """A refusal a door made before the call reached the service — no
+        token, no proof — filed for the telemetry as the runner files its own
+        calls, so every attempt at a tool is counted in one place. ``agent``
+        is "" when the door could not say whose the call was."""
+        answer = ToolAnswer(error=error, outcome=outcome)
+        self._record(agent, name, answer, None, started=time.monotonic(), started_at=_now())
+        return answer
+
+    # -- ToolService -------------------------------------------------------------
+
+    def declared(self, agent: str, runtime_session_id: str) -> Sequence[DeclaredTool]:
+        allowed = self._allowed(agent, runtime_session_id)
+        return tuple(
+            DeclaredTool(
+                name=str(entry["name"]), description=str(entry["description"]),
+                parameters=entry["parameters"], destructive=bool(entry["destructive"]),
+            )
+            for entry in self._registry.manifest(tuple(name for name in self._registry.names() if name in allowed))
+        )
+
+    def _allowed(self, agent: str, runtime_session_id: str) -> frozenset[str]:
+        """The conversation's own set when it has one, else its agent's."""
+        scoped = self._session_allowlists.get(runtime_session_id) if runtime_session_id else None
+        if scoped is not None:
+            return scoped & self._allowlists.get(agent, frozenset())
+        return self._allowlists.get(agent, frozenset())
+
+    async def call(
+        self, agent: str, runtime_session_id: str, name: str, args: Mapping[str, Any],
+        *, abandoned: Callable[[], bool] | None = None,
+    ) -> ToolAnswer:
+        """Serve the call and tell the telemetry how it went. ``abandoned`` is
+        the door's word that the caller has gone (a connection closed while a
+        card was up): an approved call for nobody is not run."""
+        started = time.monotonic()
+        started_at = _now()
+        facts = _CallFacts(agent)
+        answer = await self._serve(agent, runtime_session_id, name, dict(args), facts, abandoned)
+        self._record(agent, name, answer, facts, started=started, started_at=started_at)
+        return answer
+
+    def _record(
+        self, agent: str, name: str, answer: ToolAnswer, facts: "_CallFacts | None", *, started: float, started_at: str,
+    ) -> None:
+        if self._telemetry is None:
+            return
+        conversation = facts.conversation if facts is not None else None
+        tool = facts.tool if facts is not None else None
+        try:
+            self._telemetry.record(ToolCalled(
+                agent=agent, tool=name,
+                conversation_id=conversation.conversation_id if conversation is not None else "",
+                user_id=conversation.user_id if conversation is not None else "",
+                gateway=conversation.gateway if conversation is not None else "",
+                outcome=answer.outcome, duration_s=time.monotonic() - started,
+                confirmed=bool(tool.requires_confirmation) if tool is not None else False,
+                turn_id=facts.turn_id if facts is not None else "", started_at=started_at,
+                parent_turn_id=facts.parent_turn_id if facts is not None else "", args=facts.args if facts is not None else "",
+            ))
+        except Exception:  # noqa: BLE001 - telemetry must never cost the call
+            logger.warning("telemetry failed to record a tool call", exc_info=True)
+
+    async def _serve(
+        self, agent: str, runtime_session_id: str, name: str, args: dict[str, Any],
+        facts: _CallFacts, abandoned: Callable[[], bool] | None,
+    ) -> ToolAnswer:
+        tool = self._registry.get(name)
+        if tool is None:
+            return _refused(OUTCOME_UNKNOWN_TOOL, UNKNOWN_TOOL_ERROR)
+        facts.tool = tool
+
+        # A believed caller is authorized for ONLY the tools in that agent's
+        # allowlist. The per-agent manifest gates what the runtime advertises,
+        # but this is the enforced gate — otherwise any agent with a door open
+        # could call any tool.
+        if name not in self._allowlists.get(agent, frozenset()):
+            return _refused(OUTCOME_NOT_ALLOWED, FORBIDDEN_ERROR)
+
+        scoped = self._session_allowlists.get(runtime_session_id) if runtime_session_id else None
+        if scoped is not None and name not in scoped:
+            # The agent has the tool; this conversation was not given it. The
+            # process was told as much by what it was declared, so a call that
+            # arrives anyway is the model acting on a name it read elsewhere.
+            logger.info(
+                "tool %s: not in the set of conversation %s (agent %s); refused",
+                tool.name, runtime_session_id, agent,
+            )
+            return _refused(OUTCOME_NOT_IN_CONVERSATION, NOT_IN_CONVERSATION_ERROR)
+        conversation = (
+            await self._conversation_resolver(agent, runtime_session_id)
+            if self._conversation_resolver is not None and runtime_session_id else None
+        )
+        facts.conversation = conversation
+        turn = self._turns.current(runtime_session_id) if self._turns is not None else None
+        facts.turn_id = turn.turn_id if turn is not None else ""
+        facts.parent_turn_id = parent_turn_of(turn)
+        if self._telemetry_content == CONTENT_TEXT and args:
+            facts.args = content_text(
+                json.dumps(args, ensure_ascii=False, separators=(",", ":")), secrets=turn.secrets if turn is not None else None,
+            )
+        # The gateway the conversation is in decides what this call may do and
+        # with which admin client. May be None: a gateway without channel
+        # administration (e.g. Slack) has none; tools that need it raise a
+        # ToolError, the rest ignore it.
+        gateway = conversation.gateway if conversation else ""
+        by_gateway = self._gateway_admins.get(agent, {})
+        admin = by_gateway[gateway] if gateway in by_gateway else self._admins.get(agent)
+        caps = self._gateway_caps.get(agent, {}).get(gateway)
+        # A tool that must be confirmed needs the gateway to carry a card too —
+        # the same rule the allowlist is built by (``wiring._gate_tools``).
+        needs = tool.requires | (frozenset({CAP_CONFIRMATION}) if tool.requires_confirmation else frozenset())
+        if caps is not None and needs - caps:
+            logger.info(
+                "tool %s: conversation %s is on gateway %s, which lacks %s; refused",
+                tool.name, runtime_session_id, gateway or "-", ", ".join(sorted(needs - caps)),
+            )
+            return _refused(OUTCOME_NOT_THROUGH_GATEWAY, NOT_THROUGH_GATEWAY_ERROR)
+
+        ctx = ToolContext(
+            agent_name=agent,
+            directory=(
+                EntitledDirectory(self._directory, turn.agents, own=agent)
+                if turn is not None and turn.agents is not None else self._directory
+            ),
+            chat_admin=admin,
+            settings=self._tool_configs.get(tool.name),
+            runtime_session_id=runtime_session_id,
+            interaction_svc=self._interaction_svc,
+            file_svc=self._file_svc,
+            task_svc=self._task_svc,
+            delegation_svc=self._delegation_svc,
+            channel_id=conversation.channel_id if conversation else "",
+            conversation_id=conversation.conversation_id if conversation else "",
+            user_id=conversation.user_id if conversation else "",
+            files_dir=conversation.files_dir if conversation else None,
+            received_files=(
+                self._received_files_for(conversation.files_dir)
+                if self._received_files_for is not None and conversation is not None and conversation.files_dir is not None
+                else None
+            ),
+            conversation_kind=conversation.kind if conversation else "",
+            direct=conversation.direct if conversation else False,
+            connections=(
+                self._connections(agent, conversation.user_id, conversation.gateway, turn)
+                if self._connections is not None and conversation and conversation.user_id else None
+            ),
+            turn=turn,
+        )
+
+        # The confirmation a tool declares, enforced HERE and not in the
+        # runtime's process: whatever the process holds can be used by anything
+        # beside it that can reach the engine's door, which is the same shell
+        # the agent runs commands in.
+        if tool.requires_confirmation:
+            if self._tool_gate is None:
+                # Fail closed. A composition with no way to ask cannot answer
+                # "yes" on a human's behalf.
+                logger.warning("tool %s needs a confirmation and there is no gate", tool.name)
+                return _refused(OUTCOME_UNCONFIRMABLE, UNCONFIRMABLE_ERROR)
+            pause = (
+                self._clock.human_wait(runtime_session_id)
+                if self._clock is not None
+                else contextlib.nullcontext()
+            )
+            async with pause:
+                # The preview reads the system (a record, a repository) and is
+                # part of asking: it belongs to the paused time too.
+                preview = await self._preview_of(tool, ctx, args)
+                if isinstance(preview, CannotRun):
+                    # The tool's own word that there is nothing to ask about:
+                    # no card, no question spent, the reason to the model.
+                    logger.info("tool %s: cannot run as asked: %s", tool.name, preview.reason)
+                    return _refused(OUTCOME_CANNOT_RUN, CANNOT_RUN_ERROR.format(reason=preview.reason))
+                outcome = await self._tool_gate.confirm(
+                    agent, tool.name, args, runtime_session_id=runtime_session_id,
+                    preview=preview, display_name=tool.display_name, grantable=tool.grantable,
+                )
+            if isinstance(outcome, NotAsked):
+                return _refused(OUTCOME_NOT_ASKED, NOT_ASKED_ERROR.format(reason=outcome.reason))
+            if outcome is not ConfirmOutcome.ALLOWED:
+                word, error = _REFUSALS[outcome]
+                return _refused(word, error)
+            if abandoned is not None and abandoned():
+                # Approved, but for nobody: the caller left while the card was
+                # up and the cancellation has not reached this handler yet.
+                logger.warning("tool %s was approved after its caller hung up; not run", tool.name)
+                return _refused(OUTCOME_ABANDONED, ABANDONED_ERROR)
+
+        try:
+            # Once started, a tool runs to its end: a half-done write because
+            # the caller hung up mid-way is worse than a finished one nobody
+            # reads. (The wait for a person, above, is what cancellation is for.)
+            running = asyncio.ensure_future(tool.execute(ctx, args))
+            running.add_done_callback(_log_if_orphaned)
+            result = await asyncio.shield(running)
+        except ToolError as exc:
+            # The reason the model reads goes in the log too: after a person's
+            # yes, a system's refusal (what a tracker did not like) is otherwise
+            # the model's alone to retell.
+            logger.info("tool %s refused after running (agent %s): %s", tool.name, agent, str(exc)[:500])
+            return _refused(OUTCOME_ERROR, str(exc))
+        except Exception:
+            logger.exception("tool %s crashed (agent %s)", tool.name, agent)
+            return _refused(OUTCOME_CRASHED, INTERNAL_TOOL_ERROR)
+
+        logger.info("tool %s ran for agent %s", tool.name, agent)
+        # Beside the result, never merged into it: a tool's own result stays its
+        # own shape (open_screen already returns keys of its own), and callers
+        # that read `result` are unaffected. The description carries the same
+        # sentence, but it is read once at registration — this one arrives at the
+        # moment the model is deciding whether to write anything else.
+        if tool.returns_untrusted:
+            # Wrapped, not merely annotated: the boundary around what strangers
+            # wrote has to be visible where the text is, so the model can tell
+            # the tool's own fields from the quoted ones.
+            result = {"untrusted": True, "note": UNTRUSTED_NOTE, "data": result}
+        return ToolAnswer(result=result, note=SPEAKS_TO_USER_NOTE if tool.speaks_to_user else "", outcome=OUTCOME_OK)
+
+    @staticmethod
+    async def _preview_of(
+        tool: Tool, ctx: ToolContext, args: dict[str, Any]
+    ) -> CallPreview | CannotRun | None:
+        """What the tool says the call would do, or None — a preview that
+        fails must not stand between the person and the decision; the
+        arguments are still an honest description of the call. ``CannotRun``
+        is the tool's word that the call is impossible as asked."""
+        if not isinstance(tool, Describing):
+            return None
+        try:
+            return await tool.describe(ctx, args)
+        except Exception:
+            logger.exception("tool %s could not describe its call; showing the arguments", tool.name)
+            return None
