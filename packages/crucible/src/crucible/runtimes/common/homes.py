@@ -7,11 +7,25 @@ is not another agent's, and a runtime's files are not another runtime's.
 Nothing of the engine's goes in a home; the runtime's process owns it, so under
 confinement it is the one directory beside the conversation's memory that the
 process may write. Made on first use, for the owner alone.
+
+Beside the home, for a runtime that takes an agent's skills as a kit of
+its own, the engine keeps that kit: ``<root>/<agent>/<kind>-skills/``,
+the engine's to write and the process's to read — a kit may carry more
+than skills (a runtime's own hooks, say), so what the runtime loads from it
+must be the engine's alone, and under confinement it is not writable.
 """
 
+import logging
+import shutil
+from collections.abc import Sequence
 from pathlib import Path
 
+from crucible.private_files import private_dir
+
+logger = logging.getLogger(__name__)
+
 HOME_MODE = 0o700
+SKILLS_KIT_SUFFIX = "-skills"
 
 
 def runtime_home(root: Path, agent: str, kind: str) -> Path:
@@ -21,3 +35,36 @@ def runtime_home(root: Path, agent: str, kind: str) -> Path:
     home.mkdir(parents=True, exist_ok=True, mode=HOME_MODE)
     home.chmod(HOME_MODE)
     return home
+
+
+def skills_kit(root: Path, agent: str, kind: str) -> Path:
+    """Where the engine lays ``agent``'s skills out for the runtime ``kind``
+    names: beside the home, created for the owner alone. A link planted in
+    its place is refused — the engine would be writing wherever it points."""
+    return private_dir(root / agent / f"{kind}{SKILLS_KIT_SUFFIX}")
+
+
+def link_skills(skills_dir: Path, skills: Sequence[str]) -> None:
+    """``skills_dir`` holds a link per skill in ``skills`` and nothing else:
+    links left from an earlier profile go, and so does anything that is not
+    a link the engine would make — the directory is the engine's, and a
+    runtime loads what it finds there. A ``skills_dir`` that is itself a link
+    is refused for the same reason the kit is."""
+    if skills_dir.is_symlink():
+        raise OSError(f"{skills_dir} is a symbolic link; not writing through it")
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    wanted = {Path(skill).name: Path(skill) for skill in skills}
+    if len(wanted) != len(skills):
+        logger.warning("skills share a directory name; only one of each name is linked: %s", sorted(wanted))
+    for entry in skills_dir.iterdir():
+        if entry.is_symlink():
+            if entry.name not in wanted or entry.readlink() != wanted[entry.name]:
+                entry.unlink()
+        elif entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    for name, target in wanted.items():
+        link = skills_dir / name
+        if not link.exists() and not link.is_symlink():
+            link.symlink_to(target, target_is_directory=True)

@@ -33,7 +33,6 @@ from crucible.runtimes.acp import (
     AcpUnavailable,
     ClaudeAdapter,
 )
-from crucible.runtimes.acp.runtime import SKILLS_DIR
 from crucible.runtimes.common.homes import HOME_MODE
 
 FAKE = Path(__file__).parent / "fakes" / "acp_agent.py"
@@ -130,20 +129,52 @@ async def test_a_turn_runs_in_the_agents_home_with_the_profile_baked_into_the_se
     assert (init["env"]["ANTHROPIC_API_KEY"], init["env"]["ANTHROPIC_BASE_URL"]) == ("k-123", "http://llm.local/v1")
     assert init["clientInfo"] == {"name": "crucible", "version": "test"} and init["clientCapabilities"]["terminal"] is False
     assert stat.S_IMODE(home.stat().st_mode) == HOME_MODE
-    link = home / SKILLS_DIR / "greeting"
+    # The skills: a plugin the engine built beside the home — not in it,
+    # which the process may write — and named to the session as such.
+    kit = tmp_path / "homes" / "assistant" / "claude-skills"
+    link = kit / "skills" / "greeting"
     assert link.is_symlink() and link.readlink() == tmp_path / "skills" / "greeting"
+    assert json.loads((kit / ".claude-plugin" / "plugin.json").read_text())["name"] == "assistant"
     # The session: SYSTEM.md as the whole prompt with the envelope note and the
     # profile's addition after it, the built-ins translated, the options set.
     [opened] = _noted(log, "new_session")
     assert opened["cwd"] == str(profile.config_dir)
     assert opened["systemPrompt"]["mode"] == "override"
     assert opened["systemPrompt"]["content"][0]["text"] == f"You are the assistant.\n\n{ENVELOPE_NOTE}\n\nAnswer briefly."
-    assert opened["meta"] == {"claudeCode": {"options": {"tools": ["Bash", "Read", "Skill"]}}}
+    assert opened["meta"] == {"claudeCode": {"options": {
+        "tools": ["Bash", "Read", "Skill"], "settingSources": [], "plugins": [{"type": "local", "path": str(kit)}],
+    }}}
     assert {o["configId"]: o["value"] for o in opened["configOptions"]} == {"mode": "default", "model": "sonnet", "effort": "high"}
     assert [s["name"] for s in opened["mcpServers"]] == ["engine"] and opened["mcpServers"][0]["type"] == "acp"
     # The engine noted which session the conversation is.
     noted = json.loads((tmp_path / "sessions" / "assistant" / "assistant--c1" / SESSION_MAP_FILE).read_text())
     assert noted["sessionId"] == opened["sessionId"] and noted["cwd"] == str(profile.config_dir)
+
+
+async def test_a_link_planted_where_the_session_is_noted_is_not_written_through(tmp_path: Path) -> None:
+    """The conversation's memory directory is the process's to write: a link
+    put where the engine notes the session would make the engine write
+    wherever it points — it is refused, and the turn fails saying so."""
+    runtime, _log = _runtime(tmp_path)
+    profile = _profile(tmp_path)
+    victim = tmp_path / "victim.json"
+    victim.write_text("precious")
+    memory = tmp_path / "sessions" / "assistant" / "assistant--c1"
+    memory.mkdir(parents=True)
+    (memory / SESSION_MAP_FILE).symlink_to(victim)
+    try:
+        with pytest.raises(OSError):
+            await runtime.run_stateful(profile, "assistant--c1", "hello")
+        assert victim.read_text() == "precious"
+        # And a link in place of the directory itself.
+        other = tmp_path / "elsewhere"
+        other.mkdir()
+        (tmp_path / "sessions" / "assistant" / "assistant--c2").symlink_to(other, target_is_directory=True)
+        with pytest.raises(OSError, match="symbolic link"):
+            await runtime.run_stateful(profile, "assistant--c2", "hello")
+        assert list(other.iterdir()) == []
+    finally:
+        await runtime.close()
 
 
 async def test_a_fresh_process_resumes_the_remembered_session(tmp_path: Path) -> None:
@@ -395,7 +426,7 @@ async def test_text_before_a_tool_call_is_progress_not_the_answer(tmp_path: Path
     from crucible.runtimes.acp.events import PromptTurn
 
     events: list[Any] = []
-    turn = PromptTurn(events.append)
+    turn = PromptTurn(ClaudeAdapter(), events.append)
     await turn.take({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Let me check."}})
     await turn.take({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "engine: whoami", "rawInput": {}})
     await turn.take({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"})

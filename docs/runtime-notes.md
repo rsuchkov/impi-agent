@@ -296,14 +296,30 @@ the adapter writes in the agent's home — carries on. The profile's `SYSTEM.md`
 is the session's system prompt: the whole of it with `runtime.system_prompt:
 override` (the default), after Claude Code's own with `append`. The process's
 working directory is the profile directory, as on pi; a `CLAUDE.md` there is
-read by Claude Code, and the engine says so at start.
+not read (below).
 
 **The agent's home.** The adapter runs with `CLAUDE_CONFIG_DIR` at
 `{DATA_DIR}/homes/<agent>/claude/` (0700; `runtimes/common/homes`): the
-sign-in, the settings, the transcripts, and `skills/` — links to the agent's
-`runtime.skills`, refreshed when the profile changes, so Claude Code's own
-skill mechanism (`Skill`) runs them. Nothing of the engine's is in there, and
-nothing of one agent's reaches another's.
+sign-in and the transcripts, which the adapter writes by its own rules.
+Nothing of the engine's is in there, and nothing of one agent's reaches
+another's. Every conversation of the agent runs in the same home, so its
+transcripts are shared among the agent's own processes — the boundary is the
+agent, not the conversation ([security.md](security.md)).
+
+**Nothing of Claude Code's own is read.** The session is opened with
+`settingSources: []`: no `settings.json` from the home or the profile
+directory (the hooks, the environment and the key helper such a file may
+carry), no `CLAUDE.md`. The home is the process's to write, and a settings
+file there would be the model's to plant; what the engine did not hand the
+agent does not exist for it. Skills, which Claude Code finds through those
+same settings sources, reach it instead as a **local plugin** the engine
+builds beside the home at every start of a process:
+`{DATA_DIR}/homes/<agent>/claude-skills/` — a manifest named after the agent
+and `skills/` with a link per skill in `runtime.skills`, nothing else (a
+stale link or a planted file goes). A confined process reads the kit and
+cannot write it, so what Claude Code loads from it is the engine's alone. The
+skills appear to the model under the plugin's name (`<agent>:<skill>`), and
+the `Skill` tool is allowed when the agent has any.
 
 **Tools.** `runtime.tools` is the one allowlist here too. The built-ins are
 translated to Claude Code's names (`read` → `Read`, `find`/`ls` → `Glob`, …;
@@ -350,8 +366,11 @@ which each agent has:
   adapter reads as `ANTHROPIC_API_KEY`; `LLM_BASE_URL` as `ANTHROPIC_BASE_URL`.
   With a key in the environment, Claude Code uses it over a sign-in.
 
-With neither, the agent is up and every turn fails with the adapter's
-"Authentication required"; the report says `<agent> is not signed in — run:
-impi runtime login <agent>`. A `claude` agent's process sends nothing home:
+With neither, the agent is up and every turn fails: the engine log says
+`agent <name> is not logged in on its runtime: log its account in, or hand it
+a key` (under `agent run failed for <session>`), the person reads the
+runtime-unavailable notice ("The runtime that answers for me is not
+reachable, so nothing ran…"), and the start-up report says `<agent> is not
+signed in — run: impi runtime login <agent>`. A `claude` agent's process sends nothing home:
 `DISABLE_TELEMETRY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` are set in
 its environment and in the image.

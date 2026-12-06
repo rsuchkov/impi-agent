@@ -49,6 +49,7 @@ from crucible.ports.agent.envelope import ENVELOPE_NOTE
 from crucible.ports.agent.runtime import EventCallback, PromptImage
 from crucible.ports.agent.spec import SYSTEM_PROMPT_FILE
 from crucible.ports.tool_service import ToolService
+from crucible.private_files import private_dir, write_private
 from crucible.runtimes.acp.adapters import Adapter
 from crucible.runtimes.acp.engine_server import ENGINE_SERVER_NAME, EngineServer
 from crucible.runtimes.acp.errors import (
@@ -120,12 +121,16 @@ class AcpSession:
         session_id: str,
         memory_dir: Path | None,
         cwd: Path,
+        skills_kit: Path | None = None,
         process_scope: ProcessScope | None = None,
         version: str = "",
     ) -> None:
         self._process = process
         self._profile = profile
         self._adapter = adapter
+        # The agent's skills as the runtime's own kit, built by the
+        # adapter in the engine's directory; None when it has none.
+        self._skills_kit = skills_kit
         # The engine's id for the conversation ("" for a memoryless run): what
         # the tool service is told the call is for.
         self._session_id = session_id
@@ -262,7 +267,7 @@ class AcpSession:
             mode=self._profile.system_prompt_mode, content=[TextContentBlock(text=system_prompt_text(self._profile))],
         )
         options = self._adapter.session_options(model=self._profile.model, thinking=self._profile.thinking)
-        meta = self._adapter.session_meta(sorted(self._allowed))
+        meta = self._adapter.session_meta(sorted(self._allowed), self._skills_kit)
         remembered = self._remembered()
         if remembered:
             try:
@@ -306,7 +311,7 @@ class AcpSession:
             raise AcpProcessError("Session is poisoned after a timeout; discard it and spawn a fresh one")
         if self._turn is not None:
             raise RuntimeError("A turn is already in flight on this session")
-        turn = PromptTurn(on_event)
+        turn = PromptTurn(self._adapter, on_event)
         self._turn = turn
         # This turn's accounting starts now. A wait already open (a gate
         # holding from just before the turn began) keeps holding.
@@ -350,11 +355,11 @@ class AcpSession:
     async def permission(self, session_id: str, tool_call: Any, options: Sequence[Any]) -> RequestPermissionResponse:
         call = tool_call.model_dump(exclude_none=True, by_alias=True)
         offered = [option.model_dump(exclude_none=True, by_alias=True) for option in options]
-        name = tool_name(call)
+        name = tool_name(call, self._adapter)
         if session_id != self._acp_session_id:
             logger.warning("agent %s: a permission asked for another session (%s); denied", self._profile.name, session_id)
             return RequestPermissionResponse(outcome=DeniedOutcome())
-        chosen = choose_permission(call, offered, allowed=self._allowed)
+        chosen = choose_permission(call, offered, allowed=self._allowed, adapter=self._adapter)
         if chosen is None:
             logger.warning("agent %s: tool %s: no option to answer with; denied", self._profile.name, name)
             return RequestPermissionResponse(outcome=DeniedOutcome())
@@ -452,14 +457,16 @@ class AcpSession:
         return str(noted.get("sessionId") or "") if isinstance(noted, dict) else ""
 
     def _remember(self) -> None:
+        """Note which adapter session the conversation is, in its memory
+        directory — which the process may write, so a link planted where the
+        note goes is refused rather than written through (OSError)."""
         if self._memory_dir is None or not self._acp_session_id:
             return
-        self._memory_dir.mkdir(parents=True, exist_ok=True)
-        (self._memory_dir / SESSION_MAP_FILE).write_text(json.dumps({
+        write_private(private_dir(self._memory_dir) / SESSION_MAP_FILE, json.dumps({
             "sessionId": self._acp_session_id,
             "cwd": str(self._cwd),
             "updatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }), encoding="utf-8")
+        }))
 
 
 def _steering_supported(response: Mapping[str, Any], caps: Mapping[str, Any]) -> bool:

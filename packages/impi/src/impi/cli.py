@@ -46,14 +46,12 @@ from crucible.mcp import (
     with_values,
 )
 from crucible.mcp.service import default_transport, without_connection_headers
-from crucible.ports.agent import AgentProfile, AgentSpec
+from crucible.ports.agent import AgentSpec
 from crucible.ports.tasks import TaskError
 from crucible.process_scopes import AgentProcessScopes
 from crucible.profiles import CompositeProfileStore
 from crucible.profiles.errors import ProfileError
 from crucible.profiles.loader import FsProfileStore
-from crucible.runtimes.acp import build_acp_profile
-from crucible.runtimes.acp.adapters.claude import KIND as CLAUDE_ADAPTER
 from crucible.scheduler.admin import TaskAdmin, local_time
 from crucible.scheduler.health import ALIVE, liveness
 from crucible.scheduler.triggers import from_iso, to_iso, utc_now
@@ -88,7 +86,6 @@ from impi.profiles import open_profile_stores
 from impi.runtimes import (
     claude_report,
     fallback_lines,
-    kind_lookup,
     login_command,
     memory_forgetter,
 )
@@ -1291,13 +1288,7 @@ def _memory_forgetter(settings: ImpiSettings) -> ForgetMemory:
         except ProfileError:
             return None
 
-    def profile_of(agent: str) -> AgentProfile | None:
-        spec = spec_of(agent)
-        if spec is None or spec.runtime != RUNTIME_CLAUDE:
-            return None
-        return build_acp_profile(spec, adapter=CLAUDE_ADAPTER)
-
-    return memory_forgetter(settings, kind_of=kind_lookup(spec_of), profile_of=profile_of)
+    return memory_forgetter(settings, spec_of=spec_of)
 
 
 async def _sessions_delete(settings: ImpiSettings, store: Store, args: argparse.Namespace) -> None:

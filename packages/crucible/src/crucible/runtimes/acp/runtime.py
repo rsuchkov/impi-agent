@@ -27,7 +27,7 @@ from crucible.runtimes.acp.profiles import (
 )
 from crucible.runtimes.acp.session import SESSION_MAP_FILE, AcpSession
 from crucible.runtimes.common.environment import process_environment
-from crucible.runtimes.common.homes import runtime_home
+from crucible.runtimes.common.homes import runtime_home, skills_kit
 from crucible.runtimes.common.limits import TurnLimits
 from crucible.runtimes.common.memory import conversation_memory_dir, safe_session_id
 from crucible.runtimes.common.pool import SessionPool
@@ -38,11 +38,6 @@ logger = logging.getLogger(__name__)
 
 SessionFactory = Callable[[AcpProfile, str | None, str | None], Awaitable[AcpSession]]
 
-# Where an adapter finds the agent's skills in its home: a link per skill,
-# named as the skill's directory is, pointing at the directory the profile
-# names. Rebuilt at every spawn, so a skill taken out of the profile goes.
-SKILLS_DIR = "skills"
-
 
 def _limits(profile: AcpProfile) -> TurnLimits:
     """What the profile says a turn may spend. No token budget: the adapter
@@ -51,23 +46,6 @@ def _limits(profile: AcpProfile) -> TurnLimits:
     return TurnLimits(
         timeout=profile.timeout, idle_timeout=profile.idle_timeout, wrap_up_after=profile.wrap_up_after, tokens_per_turn=0,
     )
-
-
-def link_skills(skills_dir: Path, skills: Sequence[str]) -> None:
-    """``skills_dir`` holds a link per skill in ``skills`` and nothing else of
-    the engine's: links left from an earlier profile go, anything that is not
-    a link stays (it is the adapter's, or a person's)."""
-    skills_dir.mkdir(parents=True, exist_ok=True)
-    wanted = {Path(skill).name: Path(skill) for skill in skills}
-    if len(wanted) != len(skills):
-        logger.warning("skills share a directory name; only one of each name is linked: %s", sorted(wanted))
-    for entry in skills_dir.iterdir():
-        if entry.is_symlink() and (entry.name not in wanted or entry.readlink() != wanted[entry.name]):
-            entry.unlink()
-    for name, target in wanted.items():
-        link = skills_dir / name
-        if not link.exists() and not link.is_symlink():
-            link.symlink_to(target, target_is_directory=True)
 
 
 class AcpRuntime:
@@ -267,7 +245,12 @@ class AcpRuntime:
     async def _spawn_session(self, profile: AcpProfile, session_id: str | None, cwd: str | None) -> AcpSession:
         safe_id = safe_session_id(session_id) if session_id else None
         home = runtime_home(self._homes_dir, profile.name, self._adapter.kind)
-        link_skills(home / SKILLS_DIR, profile.skills)
+        # The agent's skills, as a kit of the runtime's own: the engine's
+        # directory beside the home, which the process reads and cannot write.
+        kit: Path | None = None
+        if profile.skills:
+            kit = skills_kit(self._homes_dir, profile.name, self._adapter.kind)
+            self._adapter.lay_out_skills(kit, profile.name, profile.skills)
         # Shared env, then this agent's own: what the engine grants, under the
         # engine's names and the adapter's.
         granted = {**self._extra_env, **profile.env}
@@ -281,7 +264,7 @@ class AcpRuntime:
         scope = (
             runtime_scope(
                 application, program=self._adapter.program,
-                readable=[profile.config_dir, *(Path(skill) for skill in profile.skills)],
+                readable=[profile.config_dir, *(Path(skill) for skill in profile.skills), *([kit] if kit else [])],
                 writable=[home, *([memory_dir] if memory_dir else [])],
                 granted=granted, env=env,
             )
@@ -299,7 +282,7 @@ class AcpRuntime:
             raise
         session = AcpSession(
             process, profile=profile, adapter=self._adapter, tools=self._tools, session_id=safe_id or "",
-            memory_dir=memory_dir, cwd=working_dir, process_scope=scope, version=self._version,
+            memory_dir=memory_dir, cwd=working_dir, skills_kit=kit, process_scope=scope, version=self._version,
         )
         try:
             await session.open()

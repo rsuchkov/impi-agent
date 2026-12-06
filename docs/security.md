@@ -80,11 +80,25 @@ to the model: the sign-in in its home (`{DATA_DIR}/homes/<agent>/claude/`,
 0700, the operator's `impi runtime login`) or the key the engine hands it
 (`LLM_API_KEY` as `ANTHROPIC_API_KEY`), readable by an unconfined neighbour
 of the same user like any file or environment of its — the same standing as
-pi's `auth.json`. Two more things such a process reads are the operator's,
-not the engine's: a `CLAUDE.md` and a `.claude/settings.json` in the profile
-directory are read by Claude Code as its own (the engine warns about the
-first at startup); a profile directory is written by whoever writes agents,
-and what it says, the agent is told.
+pi's `auth.json`. Of Claude Code's own, the process reads nothing: the session
+is opened with its settings sources off, so no `settings.json` — the home's or
+the profile directory's, with the hooks, environment and key helper such a
+file may carry — and no `CLAUDE.md` is loaded. The home is the process's to
+write, so a settings file there would be the model's to plant, and a hook
+planted that way would be a shell the profile never granted, run at every
+later start. The agent's skills, which Claude Code would otherwise find
+through those settings, reach it as a plugin the engine builds beside the
+home (`{DATA_DIR}/homes/<agent>/claude-skills/`), which a confined process
+reads and cannot write.
+
+What the home does not give is pi's boundary between one conversation and
+the next. Every conversation of a `claude` agent runs in the same home, and
+the adapter keeps every transcript there — so at confinement level
+`conversation` a process of one conversation can read what the agent said in
+another, and the sign-in in the home is the processes' to write (the adapter
+refreshes the login itself), unlike pi's `auth.json`. For a `claude` agent
+the boundary is the agent: one that talks to many people shares its memory
+of them among its own processes, and the rows below say so.
 
 ### What an agent's process can see of the tool server
 
@@ -177,7 +191,9 @@ conversation's: a process of one conversation cannot read another's memory or
 attachments, even of the same agent — for a deployment where one agent talks
 to many people. At `agent` an agent's conversations share its files. A skill
 that needs more declares it (`runtime.confinement_read` / `confinement_write`),
-or its agent is set to `off`. See [configuration.md](configuration.md).
+or its agent is set to `off`. See [configuration.md](configuration.md). This
+is pi's shape; a `claude` agent's processes share its home, transcripts and
+sign-in included, at every level — the paragraph on it above, and the table.
 
 Enforced by, when turned on: [a container per agent](agent-containers.md).
 Each agent then has its own filesystem, its own volumes, its own network with
@@ -191,7 +207,7 @@ The honest summary, for an agent that has a shell:
 | it can reach | unconfined (`off`, or no Landlock) | confined (default) | a container per agent |
 |---|---|---|---|
 | its own profile, memory, files | yes | yes — at `conversation`, its conversation's memory and files | yes, confined as well |
-| another conversation's memory, same agent | yes | no | no |
+| another conversation's memory, same agent | yes | no on pi; on `claude` yes — the agent's conversations share its home, where the adapter keeps every transcript | the same |
 | another conversation's attachments, same agent | yes | at `agent` yes; at `conversation` no | the same |
 | a directory the agent shares (`runtime.shared_dirs`) | yes, and every other shared directory under the root | its own, at every level | its own; at `off` the whole volume |
 | another agent's profile and memory | yes | no | no |

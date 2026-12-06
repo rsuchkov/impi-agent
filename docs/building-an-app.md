@@ -580,7 +580,7 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   handle does, there being nobody between calls to read a later turn; deny
   it on a handle of your own for a program that calls and leaves. Wire
   `ToolWiring(delegation_on=True)` and
-  `build_server(delegation_svc=EngineDelegationService(presence, sessions, directory, store, dispatcher, DelegationChatClient, file_roots=…, saver=attachments, max_file_bytes=…, turns=…))`
+  `build_runner(delegation_svc=EngineDelegationService(presence, sessions, directory, store, dispatcher, DelegationChatClient, file_roots=…, saver=attachments, max_file_bytes=…, turns=…))`
   (`crucible.interactions.delegation`; the client from
   `crucible.gateways.delegation`) — the wiring raises when the flag and the
   service disagree, as for confirmations and connections. The service opens
@@ -853,7 +853,7 @@ credential, is another user's credential.
   gateway or API handler (`TurnSecrets({"cookie": …})` for anything that must
   never be stored or printed — it shows its names, never its values, and
   refuses pickling), hand `AgentFlow(..., turns=TurnRegistry())`,
-  `build_server(..., turns=<the same registry>)` and
+  `build_runner(..., turns=<the same registry>)` (and `build_server(..., turns=)`, for the model proxy) and
   `InteractionWiring(..., turns=<the same registry>)` (and
   `ChatFileService(places=)` and `EngineDelegationService(turns=)`); the flow binds the scope to the conversation's
   session for exactly the turn, and a tool reads
@@ -1088,7 +1088,7 @@ credential, is another user's credential.
   message, or one kept per author (`acts_for_one_person`).
 - **Telemetry.** Every producer takes a `Telemetry` (`crucible.ports.telemetry`;
   [telemetry.md](telemetry.md)): `AgentFlow(telemetry=)`,
-  `tools.build_server(telemetry=)`, `InteractionWiring(telemetry=)`,
+  `tools.build_runner(telemetry=)`, `InteractionWiring(telemetry=)`,
   `McpServers(telemetry=)`, `Scheduler(telemetry=)`,
   `Connections(telemetry=)`, and `tell_engine_state(...)` as a supervised
   loop for the timer. Build one receiver — `impi`'s `LogTelemetry`, the
@@ -1097,7 +1097,7 @@ credential, is another user's credential.
   `Telemetries(a, b)` — and hand the same instance to all of them. None of them needs one; without it nothing is told.
 - **A person's file in an MCP call.** A tool whose argument the server's
   schema declares as content (`contentEncoding: base64`) takes a file the
-  person attached ([mcp.md](mcp.md)). Two wires carry it: `build_server(
+  person attached ([mcp.md](mcp.md)). Two wires carry it: `build_runner(
   received_files_for=attachments.received_files_for)` gives the tool the
   record of what the conversation received, and `AgentFlow(file_keeper=
   attachments)` moves a file a gateway saved under another key into the
@@ -1224,7 +1224,8 @@ credential, is another user's credential.
   person's connections as `ctx.require_connections()` — `grant(provider)` for
   the token, `forget(grant)` after a 401 — and declares `CAP_CONNECTIONS`;
   wire `ToolWiring(connections_on=True)` and
-  `build_server(connections=connection_access(service, owner_for))`, with
+  `build_runner(connections=connection_access(service, owner_for))` (and
+  `build_server(..., connections=)`, for the model proxy), with
   `owner_for(agent, user_id, turn)` saying whose connections a turn uses — or
   None where nobody's: a gateway whose user ids your calling programs assert,
   a turn no person started (mark yours in its `TurnScope`). The access a turn

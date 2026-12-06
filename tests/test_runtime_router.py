@@ -193,11 +193,9 @@ def test_an_agent_on_another_runtime_with_a_container_of_its_own_is_refused_at_s
 
 async def test_outside_the_engine_a_conversation_is_forgotten_the_way_its_runtime_forgets(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
-    kinds = {"assistant": "pi", "coder": "claude"}
-    profiles = {
-        "coder": AcpProfile(name="coder", config_dir=Path(settings.agents_path) / "agents" / "coder", adapter="claude", timeout=5.0),
-    }
-    forget = memory_forgetter(settings, kind_of=kinds.get, profile_of=profiles.get)
+    specs = {spec.name: spec for spec in _specs(settings)}
+    assert {name: spec.runtime for name, spec in specs.items()} == {"assistant": "pi", "coder": "claude"}
+    forget = memory_forgetter(settings, spec_of=specs.get)
     memory = settings.resolved_session_dir / "assistant" / "assistant--c1" / "2026-01-01T00-00_assistant--c1.jsonl"
     memory.parent.mkdir(parents=True)
     memory.write_text("{}")

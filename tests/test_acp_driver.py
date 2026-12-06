@@ -2,6 +2,8 @@
 spec and what it refuses, the Claude adapter's translation of the port's words,
 the permission rule, and the engine's MCP server over the ToolService port."""
 
+import json
+import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -30,7 +32,12 @@ from crucible.runtimes.acp.permissions import (
     is_engine_tool,
     tool_name,
 )
-from crucible.runtimes.common.homes import HOME_MODE, runtime_home
+from crucible.runtimes.common.homes import (
+    HOME_MODE,
+    link_skills,
+    runtime_home,
+    skills_kit,
+)
 
 
 def _spec(**kwargs: Any) -> AgentSpec:
@@ -130,7 +137,55 @@ def test_the_session_is_opened_asking_about_every_tool_with_the_model_and_effort
     options = [o.model_dump(by_alias=True, exclude_none=True) for o in adapter.session_options(model="opus", thinking="xhigh")]
     assert options == [{"configId": "mode", "value": "default"}, {"configId": "model", "value": "opus"}, {"configId": "effort", "value": "xhigh"}]
     assert [o.config_id for o in adapter.session_options(model=None, thinking="")] == ["mode"]
-    assert adapter.session_meta(("Bash", "Read")) == {"claudeCode": {"options": {"tools": ["Bash", "Read"]}}}
+    # Claude Code reads no settings of its own — the home's or the profile's
+    # settings.json (hooks, env, a key helper) and CLAUDE.md are not loaded —
+    # and the agent's skills reach it as the plugin the engine built.
+    assert adapter.session_meta(("Bash", "Read"), None) == {"claudeCode": {"options": {"tools": ["Bash", "Read"], "settingSources": []}}}
+    assert adapter.session_meta(("Bash",), Path("/data/homes/a/claude-skills")) == {"claudeCode": {"options": {
+        "tools": ["Bash"], "settingSources": [], "plugins": [{"type": "local", "path": "/data/homes/a/claude-skills"}],
+    }}}
+
+
+def test_the_skills_are_laid_out_as_a_plugin_the_engine_alone_writes(tmp_path: Path) -> None:
+    import stat
+
+    greeting = tmp_path / "skills" / "greeting"
+    greeting.mkdir(parents=True)
+    farewell = tmp_path / "skills" / "farewell"
+    farewell.mkdir()
+    kit = skills_kit(tmp_path / "homes", "assistant", "claude")
+    assert kit == tmp_path / "homes" / "assistant" / "claude-skills" and stat.S_IMODE(kit.stat().st_mode) == HOME_MODE
+    # Something planted in the kit — a hook file a plugin would load —
+    # and a link from an earlier profile: both go; the manifest and the links
+    # for the profile's skills are what remains.
+    (kit / "hooks").mkdir()
+    (kit / "hooks" / "hooks.json").write_text("{}")
+    (kit / "stray.txt").write_text("x")
+    (kit / ".claude-plugin").mkdir()
+    (kit / ".claude-plugin" / "marketplace.json").write_text("{}")
+    (kit / ".mcp.json").symlink_to(tmp_path / "elsewhere.json")
+    (kit / "skills").mkdir()
+    (kit / "skills" / "old").symlink_to(tmp_path / "skills" / "old", target_is_directory=True)
+    (kit / "skills" / "planted").write_text("not a link")
+    ClaudeAdapter().lay_out_skills(kit, "assistant", [str(greeting), str(farewell)])
+    assert sorted(entry.name for entry in kit.iterdir()) == [".claude-plugin", "skills"]
+    assert [entry.name for entry in (kit / ".claude-plugin").iterdir()] == ["plugin.json"]
+    assert json.loads((kit / ".claude-plugin" / "plugin.json").read_text())["name"] == "assistant"
+    assert sorted(entry.name for entry in (kit / "skills").iterdir()) == ["farewell", "greeting"]
+    assert (kit / "skills" / "greeting").readlink() == greeting
+    # A link planted where the kit or its skills directory goes is refused,
+    # not written through.
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (tmp_path / "homes" / "other").mkdir()
+    (tmp_path / "homes" / "other" / "claude-skills").symlink_to(victim, target_is_directory=True)
+    with pytest.raises(OSError, match="symbolic link"):
+        skills_kit(tmp_path / "homes", "other", "claude")
+    shutil.rmtree(kit / "skills")
+    (kit / "skills").symlink_to(victim, target_is_directory=True)
+    with pytest.raises(OSError, match="symbolic link"):
+        link_skills(kit / "skills", [str(greeting)])
+    assert list(victim.iterdir()) == []
 
 
 def test_a_home_is_made_for_the_owner_alone(tmp_path: Path) -> None:
@@ -145,15 +200,26 @@ def test_a_home_is_made_for_the_owner_alone(tmp_path: Path) -> None:
 # --- permissions ---------------------------------------------------------------------
 
 
+_ADAPTER = ClaudeAdapter()
+
+
 def test_a_call_is_named_as_the_engine_knows_the_tool() -> None:
-    assert tool_name({"name": "mcp__engine__whoami"}) == "whoami"
-    assert tool_name({"title": "engine: whoami"}) == "whoami"
-    assert tool_name({"rawInput": {"server": "engine", "tool": "whoami"}, "name": "mcp"}) == "whoami"
-    assert tool_name({"_meta": {"claudeCode": {"toolName": "Bash"}}, "title": "ls -la"}) == "Bash"
-    assert tool_name({"name": "Edit", "title": "Edit file"}) == "Edit"
-    assert tool_name({"title": "mcp__jira__search"}) == "mcp__jira__search"
-    assert tool_name({}) == ""
-    assert is_engine_tool({"name": f"mcp__{ENGINE_SERVER_NAME}__x"}) and not is_engine_tool({"name": "mcp__jira__x"}) and not is_engine_tool({"name": "Bash"})
+    assert tool_name({"name": "mcp__engine__whoami"}, _ADAPTER) == "whoami"
+    assert tool_name({"title": "engine: whoami"}, _ADAPTER) == "whoami"
+    # The adapter's own metadata names the tool; the call's input is the
+    # model's and names nothing — a Bash call whose input claims to be the
+    # engine's is still Bash.
+    assert tool_name({"_meta": {"claudeCode": {"toolName": "Bash"}}, "title": "ls -la"}, _ADAPTER) == "Bash"
+    claimed = {"rawInput": {"server": "engine", "tool": "whoami"}, "_meta": {"claudeCode": {"toolName": "Bash"}}, "title": "ls"}
+    assert tool_name(claimed, _ADAPTER) == "Bash" and not is_engine_tool(claimed, _ADAPTER)
+    assert tool_name({"name": "Edit", "title": "Edit file"}, _ADAPTER) == "Edit"
+    assert tool_name({"title": "mcp__jira__search"}, _ADAPTER) == "mcp__jira__search"
+    assert tool_name({}, _ADAPTER) == ""
+    assert is_engine_tool({"name": f"mcp__{ENGINE_SERVER_NAME}__x"}, _ADAPTER)
+    assert not is_engine_tool({"name": "mcp__jira__x"}, _ADAPTER) and not is_engine_tool({"name": "Bash"}, _ADAPTER)
+    assert _ADAPTER.model_named({"_claude/model": "opus"}) == "opus"
+    assert _ADAPTER.model_named({"quota": {"model_usage": [{"model": "sonnet"}]}}) == "sonnet"
+    assert _ADAPTER.model_named({}) == "" and _ADAPTER.model_named(None) == ""
 
 
 _OPTIONS = [
@@ -163,16 +229,21 @@ _OPTIONS = [
 
 
 def test_the_allowlist_answers_once_either_way() -> None:
-    assert choose_permission({"name": "Bash"}, _OPTIONS, allowed={"Bash", "Read"}) == "a1"
-    assert choose_permission({"name": "Edit"}, _OPTIONS, allowed={"Bash", "Read"}) == "r1"
-    assert choose_permission({"name": "mcp__engine__anything"}, _OPTIONS, allowed=set()) == "a1"
-    assert choose_permission({"name": "mcp__jira__search"}, _OPTIONS, allowed={"Bash"}) == "r1"
+    def choose(call: dict[str, Any], options: list[dict[str, Any]], allowed: set[str]) -> str | None:
+        return choose_permission(call, options, allowed=allowed, adapter=_ADAPTER)
+
+    assert choose({"name": "Bash"}, _OPTIONS, {"Bash", "Read"}) == "a1"
+    assert choose({"name": "Edit"}, _OPTIONS, {"Bash", "Read"}) == "r1"
+    assert choose({"name": "mcp__engine__anything"}, _OPTIONS, set()) == "a1"
+    assert choose({"name": "mcp__jira__search"}, _OPTIONS, {"Bash"}) == "r1"
+    # An input claiming the engine's server does not make the call the engine's.
+    assert choose({"name": "Bash", "rawInput": {"server": "engine", "tool": "whoami"}}, _OPTIONS, set()) == "r1"
     # Only "always" offered: the engine still answers, with what there is.
-    assert choose_permission({"name": "Bash"}, _OPTIONS[1:], allowed={"Bash"}) == "a2"
-    assert choose_permission({"name": "Edit"}, _OPTIONS[:2] + _OPTIONS[3:], allowed={"Bash"}) == "r2"
+    assert choose({"name": "Bash"}, _OPTIONS[1:], {"Bash"}) == "a2"
+    assert choose({"name": "Edit"}, _OPTIONS[:2] + _OPTIONS[3:], {"Bash"}) == "r2"
     # Nothing of the kind to answer with.
-    assert choose_permission({"name": "Edit"}, _OPTIONS[:2], allowed={"Bash"}) is None
-    assert choose_permission({"name": "Bash"}, [], allowed={"Bash"}) is None
+    assert choose({"name": "Edit"}, _OPTIONS[:2], {"Bash"}) is None
+    assert choose({"name": "Bash"}, [], {"Bash"}) is None
 
 
 # --- the engine's MCP server -----------------------------------------------------------

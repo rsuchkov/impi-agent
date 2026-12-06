@@ -4,8 +4,10 @@ The driver starts a process, opens a session over its stdio, serves it the
 engine's tools and holds its turns to the engine's limits — the same for every
 adapter. An adapter fills in the rest: which executable, the environment that
 points it at the agent's own home and account, how the port's built-in tool
-names (``read``, ``bash``, …) are spelt in that runtime, and the session options
-its model and effort are set with."""
+names (``read``, ``bash``, …) are spelt in that runtime, the session options
+its model and effort are set with, how the agent's skills are laid out for it,
+and what its own metadata on a call or a turn says (which tool, which model)
+— the protocol's generic half reads none of a runtime's own keys."""
 
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
@@ -47,7 +49,26 @@ class Adapter(Protocol):
         which every tool is asked about."""
         ...
 
-    def session_meta(self, builtins: Sequence[str]) -> dict[str, Any]:
-        """What goes in a session's ``_meta`` beside the standard fields: here
-        the runtime's own option that keeps its built-ins to ``builtins``."""
+    def lay_out_skills(self, kit: Path, agent: str, skills: Sequence[str]) -> None:
+        """Lay ``agent``'s skills (absolute directories) out in ``kit`` —
+        the engine's directory beside the home — the way this runtime takes a
+        kit of its own, and leave nothing else in it."""
+        ...
+
+    def session_meta(self, builtins: Sequence[str], skills_kit: Path | None) -> dict[str, Any]:
+        """What goes in a session's ``_meta`` beside the standard fields: the
+        runtime's own options — its built-ins kept to ``builtins``, the
+        settings of its own it must not read, and the skills kit to load
+        (None when the agent has no skills)."""
+        ...
+
+    def tool_named(self, call: Mapping[str, Any]) -> str:
+        """The tool a call (a ``tool_call`` update or a permission request's
+        call, as a dict) is of, as this runtime's own metadata on it says; ""
+        when it says nothing and the protocol's fields decide."""
+        ...
+
+    def model_named(self, meta: Any) -> str:
+        """The model that answered, as this runtime's own metadata on a usage
+        update or on the prompt's response names it; "" when it does not."""
         ...

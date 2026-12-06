@@ -119,14 +119,19 @@ one process. What differs:
   `budget.tokens_per_turn`, `thinking: off` or `minimal` (its effort starts at
   `low`). The daily budgets, `idle_timeout`, `wrap_up_after`, `tools_by_*`,
   skills, confinement and everything the engine does around a turn apply as
-  on pi.
+  on pi — with one difference under confinement, next.
 - **Where its files are.** Beside the conversation memory the engine keeps,
   the adapter has a home of its own, `{DATA_DIR}/homes/<agent>/claude/`
-  (its `CLAUDE_CONFIG_DIR`): the login, its settings, its transcripts
-  ([storage.md](storage.md)). A `CLAUDE.md` or a `.claude/` in the profile
-  directory is read by Claude Code as its own, beside `SYSTEM.md` — the engine
-  warns about the first at start; keep a profile to what the engine reads
-  unless you mean it.
+  (its `CLAUDE_CONFIG_DIR`): the login and its transcripts
+  ([storage.md](storage.md)). Every conversation of the agent runs in that
+  one home, so at `confinement: conversation` the boundary pi draws between
+  one conversation and the next is not there for a `claude` agent — its
+  processes share its transcripts; the boundary is the agent
+  ([security.md](security.md)). Nothing of Claude Code's own is read: no
+  `settings.json` (the home's or a `.claude/` in the profile), no `CLAUDE.md`
+  — `SYSTEM.md` is the whole of what the agent is told. Its skills are
+  laid out for it beside the home, `{DATA_DIR}/homes/<agent>/claude-skills/`
+  ([runtime-notes.md](runtime-notes.md#claude-code-acp)).
 - **No container, no terminal.** A `claude` agent runs in the engine's process:
   one with a container of its own ([agent-containers.md](agent-containers.md))
   or asked for with `impi escape` is refused, and `impi agent sync` leaves it
@@ -146,8 +151,9 @@ each runtime has its own names for them, and the adapter translates:
 | `web_search`, `web_fetch` | — (a browser is a skill, [browsing](skills.md)) | `WebSearch`, `WebFetch` |
 
 A skill needs `read` and `bash` on both; on `claude` the adapter adds its
-`Skill` tool when the agent has any, and the agent's `skills/` are linked
-into its home where Claude Code looks for them.
+`Skill` tool when the agent has any, and the engine hands the agent's skills
+to Claude Code as a plugin of its own, under the agent's name
+(`<agent>:<skill>` to the model).
 
 **`runtime.system_prompt`** says how `SYSTEM.md` reaches the runtime:
 `override` (the default, on both runtimes) hands it as the *whole* system

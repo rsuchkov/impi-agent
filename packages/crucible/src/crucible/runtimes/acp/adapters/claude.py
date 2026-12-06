@@ -13,6 +13,7 @@ is asked about (mode ``default``), so the engine's allowlist is the one gate.
 
 import json
 import os
+import shutil
 import subprocess
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ from typing import Any
 
 from acp.schema import InitialSessionConfigOption2
 
+from crucible.private_files import write_private
+from crucible.runtimes.common.homes import link_skills
 from crucible.runtimes.common.packages import installed_package_dir
 
 KIND = "claude"
@@ -54,6 +57,23 @@ GRANTED_BASE_URL = "LLM_BASE_URL"
 # An agent's process sends nothing home: no usage telemetry, no update checks.
 QUIET_ENV = {"DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
 
+# What Claude Code reads of its own beside the session: nothing. Its settings
+# files — the home's and the profile directory's ``settings.json``, with the
+# hooks, environment and key helper they may carry — and ``CLAUDE.md`` are not
+# loaded: the home is the process's to write, so a settings file there would be
+# the model's to plant, and what the engine did not hand the agent does not
+# exist for it. Skills, which Claude Code would otherwise find through those
+# same settings sources, reach it as a local plugin instead: the kit the
+# engine keeps beside the home, with the manifest Claude Code expects.
+SETTING_SOURCES_OPTION = "settingSources"
+PLUGINS_OPTION = "plugins"
+PLUGIN_MANIFEST = Path(".claude-plugin") / "plugin.json"
+PLUGIN_SKILLS_DIR = "skills"
+# Where the adapter's own ``_meta`` names the tool of a call, and the model of
+# a turn (on the usage update, and on the prompt's response).
+TOOL_NAME_META = ("claudeCode", "toolName")
+MODEL_META = "_claude/model"
+MODEL_USAGE_META = ("quota", "model_usage")
 # The session options the adapter exposes (``session/new`` names them): the
 # model, the effort, and the permission mode — ``default`` asks the client
 # about every tool use that is not read-only, which is how the engine's
@@ -136,6 +156,18 @@ def auth_status(cli: str, env: Mapping[str, str], *, timeout_s: float = _STATUS_
     return AuthStatus(logged_in=bool(data.get("loggedIn")), method=method, tier=tier)
 
 
+def _keep_only(directory: Path, names: Sequence[str]) -> None:
+    """Remove from ``directory`` every entry but the plain files or directories
+    named — a link by any name goes too, unlinked, not followed."""
+    for entry in directory.iterdir():
+        if entry.name in names and not entry.is_symlink():
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+
 class ClaudeAdapter:
     kind = KIND
 
@@ -170,5 +202,36 @@ class ClaudeAdapter:
             options.append(InitialSessionConfigOption2(config_id=EFFORT_OPTION, value=EFFORT_BY_THINKING[thinking]))
         return options
 
-    def session_meta(self, builtins: Sequence[str]) -> dict[str, Any]:
-        return {"claudeCode": {"options": {"tools": list(builtins)}}}
+    def lay_out_skills(self, kit: Path, agent: str, skills: Sequence[str]) -> None:
+        # A plugin is loaded whole — hooks, commands, an MCP file beside the
+        # skills — so the kit holds the manifest and the skills, and nothing
+        # that was not put there this time.
+        manifest = kit / PLUGIN_MANIFEST
+        _keep_only(kit, (manifest.parent.name, PLUGIN_SKILLS_DIR))
+        manifest.parent.mkdir(exist_ok=True)
+        _keep_only(manifest.parent, (manifest.name,))
+        write_private(manifest, json.dumps({"name": agent, "description": f"The skills the engine hands {agent}."}))
+        link_skills(kit / PLUGIN_SKILLS_DIR, skills)
+
+    def session_meta(self, builtins: Sequence[str], skills_kit: Path | None) -> dict[str, Any]:
+        options: dict[str, Any] = {"tools": list(builtins), SETTING_SOURCES_OPTION: []}
+        if skills_kit is not None:
+            options[PLUGINS_OPTION] = [{"type": "local", "path": str(skills_kit)}]
+        return {"claudeCode": {"options": options}}
+
+    def tool_named(self, call: Mapping[str, Any]) -> str:
+        meta = call.get("_meta") or {}
+        own = meta.get(TOOL_NAME_META[0]) if isinstance(meta, Mapping) else None
+        named = own.get(TOOL_NAME_META[1]) if isinstance(own, Mapping) else None
+        return str(named or "")
+
+    def model_named(self, meta: Any) -> str:
+        if not isinstance(meta, Mapping):
+            return ""
+        if meta.get(MODEL_META):
+            return str(meta[MODEL_META])
+        quota = meta.get(MODEL_USAGE_META[0])
+        used = quota.get(MODEL_USAGE_META[1]) if isinstance(quota, Mapping) else None
+        if isinstance(used, list) and used and isinstance(used[0], Mapping):
+            return str(used[0].get("model") or "")
+        return ""

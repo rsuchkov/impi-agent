@@ -25,6 +25,7 @@ from crucible.ports.agent.events import (
     ToolStarted,
 )
 from crucible.ports.agent.runtime import EventCallback, TokenUsage
+from crucible.runtimes.acp.adapters import Adapter
 from crucible.runtimes.acp.permissions import tool_name
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,8 @@ class PromptTurn:
     """Mutable accumulator for one in-flight prompt — and what the shared
     limits loop reads of it (``TurnProgress``)."""
 
-    def __init__(self, on_event: EventCallback | None = None) -> None:
+    def __init__(self, adapter: Adapter, on_event: EventCallback | None = None) -> None:
+        self._adapter = adapter
         self.future: asyncio.Future[AcpResult] = asyncio.get_running_loop().create_future()
         self.text_parts: list[str] = []
         self.tool_calls: list[str] = []
@@ -126,7 +128,7 @@ class PromptTurn:
                 await self.notify(MessageRead(read))
         elif kind == UPDATE_TOOL_CALL:
             call_id = str(update.get("toolCallId") or "")
-            name = tool_name(update)
+            name = tool_name(update, self._adapter)
             remark = "".join(self.text_parts).strip()
             self.text_parts.clear()
             if remark:
@@ -145,10 +147,9 @@ class PromptTurn:
                     duration_s=asyncio.get_running_loop().time() - began,
                 ))
         elif kind == UPDATE_USAGE:
-            meta = update.get("_meta") or {}
-            model = meta.get("_claude/model") if isinstance(meta, Mapping) else None
+            model = self._adapter.model_named(update.get("_meta"))
             if model:
-                self.model = str(model)
+                self.model = model
             cost = update.get("cost")
             if isinstance(cost, Mapping) and cost.get("amount") is not None:
                 self.cost_usd = float(cost["amount"])
@@ -159,8 +160,7 @@ class PromptTurn:
         stop = response.get("stopReason")
         stop_reason = str(stop) if stop else None
         usage = _usage_of(response.get("usage"), cost_usd=self.cost_usd)
-        meta = response.get("_meta") or {}
-        model = self.model or _model_of(meta)
+        model = self.model or self._adapter.model_named(response.get("_meta"))
         text = "".join(self.text_parts).strip()
         return AcpResult(
             text=text,
@@ -200,15 +200,3 @@ def _usage_of(usage: Any, *, cost_usd: float) -> TokenUsage | None:
         total=count("totalTokens") or count("inputTokens") + count("outputTokens"),
         cost_usd=cost_usd,
     )
-
-
-def _model_of(meta: Any) -> str:
-    """The model from the prompt response's ``_meta.quota.model_usage``, when
-    the adapter accounts the turn that way."""
-    if not isinstance(meta, Mapping):
-        return ""
-    quota = meta.get("quota")
-    used = quota.get("model_usage") if isinstance(quota, Mapping) else None
-    if isinstance(used, list) and used and isinstance(used[0], Mapping):
-        return str(used[0].get("model") or "")
-    return ""

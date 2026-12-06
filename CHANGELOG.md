@@ -97,6 +97,31 @@ when a release is cut, and `impi update` shows the target version's section.
   beside it; for an application built on crucible, `runtime_package_dir`
   (`runtimes/pi/auth_refresh`) is `installed_package_dir` in
   `runtimes/common/packages`.
+- **A `claude` agent's process reads nothing of Claude Code's own.** The
+  session is opened with the adapter's settings sources off: no
+  `settings.json` from the agent's home or the profile directory — with the
+  hooks, environment and key helper such a file may carry — and no
+  `CLAUDE.md`; the home is the process's to write, so a settings file there
+  would be the model's to plant, and a hook planted that way a shell the
+  profile never granted. The agent's skills, which Claude Code finds through
+  those same sources, reach it as a local plugin the engine builds beside
+  the home (`{DATA_DIR}/homes/<agent>/claude-skills/`: a manifest named after
+  the agent and a link per skill, nothing else, rebuilt at every start), which
+  a confined process reads and cannot write; the model sees them as
+  `<agent>:<skill>`. The engine writes into a directory the process may
+  write — the note of which adapter session a conversation is — only through
+  a path that is no link (`private_dir`, `write_private`), and refuses a link
+  planted where the skills kit or the note goes; a call's input no longer
+  says which tool it is (the model writes it), only the protocol's fields and
+  the adapter's own metadata do. What the home does not give, and
+  `security.md` now says: every conversation of a `claude` agent shares the
+  home and the transcripts in it, so at `confinement: conversation` the
+  boundary is the agent, not the conversation — pi's rows hold as before. For
+  an application built on crucible: `Adapter` gains `lay_out_skills`,
+  `tool_named` and `model_named`, `session_meta` takes the skills kit,
+  `PromptTurn`/`tool_name`/`choose_permission` take the adapter;
+  `link_skills` and `skills_kit` live in `runtimes/common/homes`;
+  `memory_forgetter(settings, spec_of=)`.
 
 ## v0.62.0 — 2026-12-06
 

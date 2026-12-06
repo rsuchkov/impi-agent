@@ -1,9 +1,11 @@
 # crucible
 
-A reusable agent-runtime library over the [`pi`](https://github.com/earendil-works/pi)
-coding agent: platform gateways, a subprocess runtime driver, typed tools, and
-interactivity (widgets/forms) — all built against neutral ports so an application
-can swap any concrete without touching the rest.
+A reusable agent-runtime library over coding-agent runtimes — the
+[`pi`](https://github.com/earendil-works/pi) coding agent, and Claude Code
+through its [ACP](https://agentclientprotocol.com) adapter: platform gateways,
+a subprocess runtime driver per runtime, typed tools, and interactivity
+(widgets/forms) — all built against neutral ports so an application can swap
+any concrete without touching the rest.
 
 crucible knows nothing about any specific application. The multi-agent app
 [`impi`](../impi) is the reference consumer: it composes crucible's pieces from
@@ -17,6 +19,8 @@ receiver and a store, and no runtime at all.
 |---|---|---|
 | Ports | `crucible.ports.agent`, `crucible.ports.chat`, `crucible.ports.connections`, `crucible.ports.telemetry` | The Protocol contracts everything depends on (no implementations). |
 | Runtime | `crucible.runtimes.pi` | Drives `pi --mode rpc` over line-delimited JSON, one subprocess per conversation. |
+| Runtime | `crucible.runtimes.acp` | Drives any program speaking the Agent Client Protocol over its stdio — Claude Code through `claude-agent-acp` — one subprocess per conversation, the engine's tools served to it as an MCP server on the connection. |
+| Runtime, shared | `crucible.runtimes.common` | What the drivers share and neither owns: the session pool, a turn's limits, memory and home layout, the child process, environment and scope. |
 | Gateways | `crucible.gateways` | The platform adapters (`mattermost`, `slack`) — the only code that imports a platform SDK — and three for your own programs: `ws` (a duplex socket), `http` (a request/turn API) and `mcp` (the engine as an MCP server for an agent outside). |
 | Flows | `crucible.flows` | Conversation orchestration: `AgentFlow` (a batch → one reply), `MessageCoalescer`. |
 | Tools | `crucible.tools` | The typed-tool framework: an explicit registry (`build_registry` over the modules the root names, `@tool` marking what each offers), capability gating, an HTTP tool-server. |
@@ -81,7 +85,7 @@ The rules, in plain terms:
 - The **core is platform-blind** — only the gateway adapters (and the app's
   composition root) may import a chat-platform SDK.
 - A **gateway** depends on chat ports only — not the runtime, flows, store, or profiles.
-- The **`pi` driver** depends only on the agent ports.
+- A **runtime driver** (`pi`, `acp`) depends only on the agent ports and on what the drivers share (`runtimes.common`); neither names the other.
 - **chat ports are a pure vocabulary** — a leaf that depends on no other layer.
 - **flows** work only through ports, never concretes.
 - The **tool layer** and the **interactions layer** depend on ports + store, never
@@ -115,10 +119,13 @@ skeleton, and `impi/app.py` (`build_app`) for the full reference.
 
 ## Runtime-backend seam
 
-Only one runtime backend exists today (`pi`), and `impi`'s composition root
-constructs it directly (there is a `TODO(runtime-backend)` marking the spot). When
-a second `AgentRuntime` appears, the intended change is a small runtime-builder
-selected by a settings key, so an app depends only on the `AgentRuntime` port.
+Two drivers implement `AgentRuntime` (`crucible.runtimes.pi`,
+`crucible.runtimes.acp`). Which one runs an agent is the application's to say:
+a profile's `runtime.kind` reaches `AgentSpec.runtime`, and the composition
+root routes by it — one `SessionPool` shared by both, turns by the profile's
+type, memory questions by the agent (`impi/runtimes.py` is the reference).
+The library knows the words only at its settings boundary (`config.py`); an
+app depends on the `AgentRuntime` port and names a driver in its root alone.
 
 ## Status
 

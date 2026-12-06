@@ -11,7 +11,6 @@ ACP driver consumes, and refuses at build time what this runtime cannot do.
 import dataclasses
 import hashlib
 import json
-import logging
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,11 +19,6 @@ from crucible.ports.agent import AgentProfile, AgentSpec
 from crucible.ports.agent.runtime import MODEL_PROXY_ENV
 from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S, SYSTEM_PROMPT_OVERRIDE
 
-logger = logging.getLogger(__name__)
-
-# What the adapter reads from its working directory beside the personality —
-# the profile directory is the operator's, so this is said, not stopped.
-CONTEXT_FILES = ("CLAUDE.md",)
 # The one model provider this runtime calls. ``runtime.provider`` may name it
 # or say nothing; anything else is another runtime's.
 PROVIDER = "anthropic"
@@ -79,17 +73,10 @@ def build_acp_profile(spec: AgentSpec, *, adapter: str) -> AcpProfile:
     ValueError naming what the spec asks for that this runtime has not: a
     setting silently dropped would run the agent other than its profile says.
     Per-agent env (the model key one agent answers with) is layered on at the
-    composition root. A ``CLAUDE.md`` beside the profile is worth a word: the
-    adapter reads it from its working directory beside SYSTEM.md."""
+    composition root."""
     refused = refusals(spec)
     if refused:
         raise ValueError(f"agent {spec.name}: " + "; ".join(refused))
-    for name in CONTEXT_FILES:
-        if (spec.profile_dir / name).is_file():
-            logger.warning(
-                "agent %s: %s in the profile directory is read by the runtime beside SYSTEM.md — "
-                "what it says, the agent is told", spec.name, name,
-            )
     return AcpProfile(
         name=spec.name,
         config_dir=spec.profile_dir,

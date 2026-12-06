@@ -160,6 +160,20 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "The application names a runtime driver in one module — and in the terminal session and the login refresh, which are pi's"
+type = "forbidden"
+source_modules = ["impi"]
+forbidden_modules = ["crucible.runtimes.pi", "crucible.runtimes.acp"]
+ignore_imports = [
+    "impi.runtimes -> crucible.runtimes.pi",
+    "impi.runtimes -> crucible.runtimes.pi.**",
+    "impi.runtimes -> crucible.runtimes.acp",
+    "impi.runtimes -> crucible.runtimes.acp.**",
+    "impi.escape -> crucible.runtimes.pi.**",
+    "impi.app -> crucible.runtimes.pi.auth_refresh",
+]
+
+[[tool.importlinter.contracts]]
 name = "The acp driver depends only on the agent ports and what the drivers share"
 type = "forbidden"
 source_modules = ["crucible.runtimes.acp"]

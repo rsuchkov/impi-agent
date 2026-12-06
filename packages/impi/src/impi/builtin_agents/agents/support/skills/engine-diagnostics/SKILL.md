@@ -132,7 +132,9 @@ process with a note.
   "OAuth refresh failed") — the engine refreshes the shared login (log:
   `refreshing the runtime's login failed: …`); a confined process cannot. A
   fresh `impi login` fixes it.
-- A `claude` agent fails every turn with "Authentication required" — it has
+- A `claude` agent fails every turn, the log saying `agent <name> is not
+  logged in on its runtime: log its account in, or hand it a key` (the person
+  reads "The runtime that answers for me is not reachable") — it has
   neither a sign-in nor a key. pi's login is the deployment's; a `claude`
   agent signs in on its own, in its own home: the operator runs `impi runtime
   login <agent>` (a Claude subscription or a Console account; the login lands
@@ -142,6 +144,8 @@ process with a note.
   `<agent>: a Claude subscription (<plan>)`, `<agent>: an API key`, or
   `<agent> is not signed in — run: impi runtime login <agent>`. `impi runtime
   login` on a pi agent answers `runs on pi; pi signs in once for every agent`.
+  `<agent>: whether it is signed in could not be read: …` means the probe
+  itself (`claude auth status`) failed: check `CLAUDE_ACP_BIN`.
 - "The model's service is not answering right now" — the provider (or the
   gateway in front of it) answered with a 5xx or could not be reached. Not the
   agent, not the request: the engine log's `pi LLM error:` line names it.

@@ -352,13 +352,21 @@ def serve_tools(runtime: RuntimeRouter, tools: ToolService | None) -> None:
     claude.serve(tools)
 
 
-def memory_forgetter(
-    settings: ImpiSettings, *, kind_of: Callable[[str], str | None], profile_of: Callable[[str], AgentProfile | None],
-) -> ForgetMemory:
+def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSpec | None]) -> ForgetMemory:
     """How a conversation's memory is forgotten outside a running engine — the
     sessions CLI: a pi conversation is files under the session directory, a
     Claude one is a session the adapter is asked to delete, from a short-lived
-    process in the agent's home."""
+    process in the agent's home. ``spec_of`` reads an agent's profile as the
+    engine would (None for one it cannot read); which runtime that names, and
+    what its profile is on it, is this module's to know."""
+    kind_of = kind_lookup(spec_of)
+
+    def profile_of(agent: str) -> AgentProfile | None:
+        spec = spec_of(agent)
+        if spec is None or spec.runtime != RUNTIME_CLAUDE:
+            return None
+        return build_acp_profile(spec, adapter=CLAUDE_ADAPTER)
+
     claude = AcpRuntime(
         ClaudeAdapter(program=settings.claude_acp_bin),
         session_dir=str(settings.resolved_session_dir),

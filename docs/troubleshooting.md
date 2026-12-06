@@ -60,15 +60,24 @@ An agent with `runtime.kind: claude` runs on Claude Code through its ACP adapter
   started, the others are. Take the setting out (a reload keeps the running
   config, a restart picks the agent up).
 - `<name> is not signed in — run: impi runtime login <name>` in the start-up
-  report and `impi health` — the agent is up and every turn fails with the
-  adapter's `Authentication required`. Sign it in ([runtime-notes.md](runtime-notes.md#signing-in)),
-  or give it a key (`LLM_API_KEY`, or `AGENTS_LLM_API_KEY__<NAME>`); the
-  report then says `<name>: a Claude subscription (<plan>)` or `<name>: an API
-  key`.
+  report and `impi health` — the agent is up and every turn fails: the engine
+  log says `agent <name> is not logged in on its runtime: log its account in,
+  or hand it a key` (under `agent run failed for <session>`), and the person
+  reads "The runtime that answers for me is not reachable, so nothing ran".
+  Sign it in ([runtime-notes.md](runtime-notes.md#signing-in)), or give it a
+  key (`LLM_API_KEY`, or `AGENTS_LLM_API_KEY__<NAME>`); the report then says
+  `<name>: a Claude subscription (<tier>)` or `<name>: an API key`.
+- `<name>: whether it is signed in could not be read: <error>` — the probe
+  (`claude auth status`, the CLI beside the adapter) failed or timed out;
+  check `CLAUDE_ACP_BIN` and that the image is the engine's own.
 - `<name> runs on pi; pi signs in once for every agent` from `impi runtime
   login` — the command is for `claude` agents; pi's login is `impi login`.
-- `a claude agent has no container of its own yet` / `impi escape` refused —
-  both are pi's for now; the agent runs in the engine's process.
+- `agent <name> runs on claude, which cannot run in a container of its own yet
+  — take its AGENTS_HOST_URL__* away or set runtime.kind: pi` stops the
+  engine at start, and `impi agent sync` notes `<name>: runs on claude, in
+  the engine's process — no container of its own yet`; `impi escape` answers
+  `a terminal session is pi's alone`. All three are the same fact: a `claude`
+  agent runs in the engine's process for now.
 
 ## Model / provider errors
 

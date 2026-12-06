@@ -308,9 +308,8 @@ fi
 # 4c. An agent on another runtime: claude, through its ACP adapter, which the
 #     engine image ships. What an unattended run can prove is the plumbing —
 #     the profile names the runtime, the engine starts the agent beside the pi
-#     ones and says, at startup and in `impi health`, that nobody has signed it
-#     in yet and how to — and, given a key (E2E_ANTHROPIC_API_KEY, leg 6e),
-#     that it answers.
+#     ones and says, at startup and in `impi health`, how it gets to the model
+#     — and, given a real key (E2E_ANTHROPIC_API_KEY, leg 6e), that it answers.
 check "impi agent add claudio --runtime claude" \
     compose run --rm -T impi impi agent add --name claudio --role "claude probe" --runtime claude --yes
 check "the profile names its runtime" grep -q '^  kind: "claude"$' "$E2E_HOME/agents/agents/claudio/agent.yaml"
@@ -328,10 +327,13 @@ claudio_up() {
 }
 check "engine picked up 'claudio' beside the pi agents" claudio_up
 check "the startup report names the adapter and its version" engine_logged "runtime claude: claude-agent-acp 0."
-check "and says the agent is not signed in, with the command to run" \
-    engine_logged "claudio is not signed in — run: impi runtime login claudio"
-health_says_not_signed_in() { compose run --rm -T impi impi health 2>&1 | grep -q "claudio is not signed in"; }
-check "impi health says so too" health_says_not_signed_in
+# The installer's answers give this deployment an LLM_API_KEY (a dummy one),
+# which the adapter is handed as ANTHROPIC_API_KEY: the report says the agent
+# has a key. `claudio is not signed in — run: impi runtime login claudio` is
+# what a deployment with no key at all reads, and is covered by the unit tests.
+check "and says how the agent gets in: the deployment's key" engine_logged "claudio: an API key"
+health_says_how() { compose run --rm -T impi impi health 2>&1 | grep -q "claudio: an API key"; }
+check "impi health says so too" health_says_how
 
 # 4c. The inventory axis, when it was installed (STORE=mongo).
 #

@@ -33,9 +33,12 @@ writes the login there, and the adapter keeps its sessions there — the
 engine's `{DATA_DIR}/sessions/<agent>/<conversation>/` holds only the note of
 which adapter session a conversation is (`acp-session.json`). Forgetting the
 conversation asks the adapter to delete its session, then drops the note; the
-home itself is kept until an operator removes it. A pi agent has no home: pi's
-own files are the deployment's one `~/.pi/agent` (the login) and the
-conversation memory above.
+home itself is kept until an operator removes it. Beside the home, and not
+in it, the engine keeps what it hands the runtime to read:
+`{DATA_DIR}/homes/<agent>/claude-skills/`, the agent's skills laid out as a
+Claude Code plugin, rebuilt whenever a process starts — the engine's to
+write, the process's to read. A pi agent has neither: pi's own files are the
+deployment's one `~/.pi/agent` (the login) and the conversation memory above.
 
 **On disk, both are the owner's alone.** The SQLite file (with its write-ahead
 log) is created 0600, the runtime's session directories 0700, the tool
