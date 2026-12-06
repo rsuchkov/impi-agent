@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.62.0 — 2026-12-06
+
 - **What the runtime drivers share lives in `crucible.runtimes.common`.** The
   pool of live sessions (`SessionPool`: one turn at a time on a conversation,
   the global and per-agent bounds, a process restarted when its profile or
