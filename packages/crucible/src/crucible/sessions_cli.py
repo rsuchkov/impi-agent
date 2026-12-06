@@ -29,7 +29,7 @@ from crucible.attachments import AttachmentStore
 from crucible.config import Settings, load_settings
 from crucible.ports.delegation import per_conversation_key
 from crucible.runtimes.common.memory import forget_conversation_memory, session_files
-from crucible.session_retention import purge_idle
+from crucible.session_retention import ForgetMemory, purge_idle
 from crucible.store import open_store
 from crucible.store.base import SessionRecord, Store
 from crucible.tool_manifests import forget_session_manifest, manifests_dir
@@ -48,9 +48,14 @@ def _attachments(settings: Settings) -> AttachmentStore | None:
     )
 
 
-def _forget_memory(settings: Settings, record: SessionRecord) -> int:
-    # The conversation's own tool manifest, if it had one, goes with its memory.
+async def _forget_memory(settings: Settings, record: SessionRecord, forget: ForgetMemory | None) -> int:
+    """The conversation's memory, and its own tool manifest if it had one.
+    Returns how many memory files went — what there is to count when the
+    files are the memory; a runtime asked through ``forget`` counts nothing."""
     forget_session_manifest(manifests_dir(settings.data_dir), record.agent, record.runtime_session_id)
+    if forget is not None:
+        await forget(record.agent, record.runtime_session_id)
+        return 0
     return forget_conversation_memory(
         settings.resolved_session_dir, record.agent, record.runtime_session_id
     )
@@ -69,13 +74,18 @@ async def cmd_list(settings: Settings, store: Store, args: argparse.Namespace) -
         )
 
 
-async def cmd_delete(settings: Settings, store: Store, args: argparse.Namespace) -> None:
+async def cmd_delete(
+    settings: Settings, store: Store, args: argparse.Namespace, *, forget: ForgetMemory | None = None,
+) -> None:
+    """Forget one conversation: its row, its memory (through ``forget`` when
+    the application names how its runtimes forget, else the files), the files
+    it received, its tasks, and the conversations other agents keep for it."""
     record = await store.delete(args.agent, args.conversation_id)
     if record is None:
         print(f"not found: {args.agent}/{args.conversation_id}")
         return
     # delete() already removed the row; the memory and the files go with it.
-    removed = _forget_memory(settings, record)
+    removed = await _forget_memory(settings, record, forget)
     attachments = _attachments(settings)
     files = await attachments.forget(record.agent, record.conversation_id) if attachments is not None else 0
     tasks = await store.delete_tasks(record.agent, conversation_id=record.conversation_id)
@@ -88,15 +98,17 @@ async def cmd_delete(settings: Settings, store: Store, args: argparse.Namespace)
     for asked in [r for r in await store.list() if r.conversation_id == key]:
         if await store.delete(asked.agent, asked.conversation_id) is None:
             continue
-        removed = _forget_memory(settings, asked)
+        removed = await _forget_memory(settings, asked, forget)
         files = await attachments.forget(asked.agent, asked.conversation_id) if attachments is not None else 0
         print(f"deleted {asked.agent}'s conversation for it (memory files removed: {removed}, attachments: {files})")
 
 
-async def cmd_purge_idle(settings: Settings, store: Store, args: argparse.Namespace) -> None:
+async def cmd_purge_idle(
+    settings: Settings, store: Store, args: argparse.Namespace, *, forget: ForgetMemory | None = None,
+) -> None:
     victims = await purge_idle(
         settings.resolved_session_dir, store, days=args.days, agent=args.agent,
-        manifests_dir=manifests_dir(settings.data_dir), attachments=_attachments(settings),
+        manifests_dir=manifests_dir(settings.data_dir), attachments=_attachments(settings), forget=forget,
     )
     if not victims:
         print(f"nothing idle for {args.days}+ days")

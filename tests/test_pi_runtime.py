@@ -20,7 +20,7 @@ from crucible.runtimes.common.memory import safe_session_id as _safe_session_id
 from crucible.runtimes.common.pool import ManagedSession
 from crucible.runtimes.pi.errors import PiProcessError
 from crucible.runtimes.pi.profiles import PiProfile
-from crucible.runtimes.pi.runtime import PiRuntime, SessionFactory
+from crucible.runtimes.pi.runtime import PiRuntime, SessionFactory, spawn_fingerprint
 from crucible.runtimes.pi.session import PiResult, PiRpcSession
 
 
@@ -1180,3 +1180,20 @@ def test_the_runtimes_request_timeout_is_read_from_its_settings(tmp_path: Path) 
     assert request_idle_timeout_s(profile, agent_dir) == DEFAULT_REQUEST_IDLE_TIMEOUT_S  # refused by the runtime too
     (profile / ".pi" / "settings.json").write_text("not json")
     assert request_idle_timeout_s(profile, agent_dir) == 90.0  # unreadable: as if absent
+
+
+async def test_the_personality_is_appended_to_the_runtimes_own_prompt_when_the_profile_says_so(monkeypatch) -> None:
+    profile = PiProfile(
+        name="assistant", config_dir=Path("agents") / "assistant", timeout=5.0,
+        system_prompt_mode="append", append_system_prompt="Format as Slack mrkdwn",
+    )
+    cap = await _capture_spawn(monkeypatch, profile)
+    args = cap["args"]
+    assert "--system-prompt" not in args
+    # The file first, by path, then the engine's additions as before: pi takes
+    # the flag more than once and reads a path as the file's contents.
+    appended = [args[i + 1] for i, flag in enumerate(args) if flag == "--append-system-prompt"]
+    assert appended == [str(Path("agents") / "assistant" / "SYSTEM.md"), f"{ENVELOPE_NOTE}\n\nFormat as Slack mrkdwn"]
+    assert "--no-context-files" in args
+    # The mode is baked into the process: a change restarts it.
+    assert spawn_fingerprint(profile) != spawn_fingerprint(dataclasses.replace(profile, system_prompt_mode="override"))

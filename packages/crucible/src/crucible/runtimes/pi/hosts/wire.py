@@ -21,14 +21,15 @@ copies to each other, so the duplication cannot drift silently.
 This module is constants only. That is what makes that test possible.
 """
 
-from crucible.ports.agent.spec import THINKING_LEVELS
+from crucible.ports.agent.spec import SYSTEM_PROMPT_MODES, THINKING_LEVELS
 
 # Bumped when a field changes meaning or becomes required — or when the command
 # line a host spells for the same frame changes (3: the personality by
-# --system-prompt and --no-context-files). A host that answers with a different
-# number is refused rather than half-driven: a spawn that quietly loses its tool
+# --system-prompt and --no-context-files; 4: the personality appended instead
+# when the frame says so). A host that answers with a different number is
+# refused rather than half-driven: a spawn that quietly loses its tool
 # allowlist, or its personality, is worse than one that does not happen.
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 
 # Endpoints.
 SESSION_PATH = "/session"
@@ -59,6 +60,10 @@ KEY_THINKING = "thinking"  # the runtime's thinking level; "" or absent = its de
 # The levels a spawn may name — the port's scale; the relay keeps a copy the
 # tests compare with this one.
 THINKING_LEVELS = THINKING_LEVELS
+# How the personality is handed over: one of the port's SYSTEM_PROMPT_MODES;
+# absent = in place of the runtime's own prompt.
+KEY_SYSTEM_PROMPT_MODE = "system_prompt"
+SYSTEM_PROMPT_MODES = SYSTEM_PROMPT_MODES
 KEY_SYSTEM_SUFFIX = "append_system_prompt"
 KEY_ENV = "env"
 KEY_ENV_FILES = "env_files"

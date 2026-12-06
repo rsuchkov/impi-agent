@@ -16,8 +16,8 @@ from crucible.store.sqlite import SqliteSessionStore
 from impi.app import App, build_app
 from impi.config import ImpiSettings as Settings
 from impi.engine_tools import engine_tool_registry
-from impi.profiles import build_pi_env
-from impi.runtimes import build_pi_extensions
+from impi.profiles import build_model_env
+from impi.runtimes import RuntimeRouter, build_pi_extensions
 
 AGENT_YAML = """\
 name: assistant
@@ -210,12 +210,12 @@ def test_skills_override_reaches_the_agent_profile(tmp_path: Path, monkeypatch) 
     app.sessions.close_sync()
 
 
-def test_build_pi_env_empty_for_subscription_mode(tmp_path: Path) -> None:
+def test_build_model_env_empty_for_subscription_mode(tmp_path: Path) -> None:
     # Subscription mode: LLM_* are empty, pi authenticates itself — no env forwarded.
-    assert build_pi_env(_settings(tmp_path)) == {}
+    assert build_model_env(_settings(tmp_path)) == {}
 
 
-def test_build_pi_env_forwards_custom_endpoint(tmp_path: Path) -> None:
+def test_build_model_env_forwards_custom_endpoint(tmp_path: Path) -> None:
     settings = _settings(tmp_path).model_copy(
         update={
             "llm_base_url": "https://llm.local",
@@ -224,19 +224,19 @@ def test_build_pi_env_forwards_custom_endpoint(tmp_path: Path) -> None:
             "llm_verify_ssl": False,
         }
     )
-    env = build_pi_env(settings)
+    env = build_model_env(settings)
     assert env["LLM_BASE_URL"] == "https://llm.local"
     assert env["LLM_API_KEY"] == "k"
     assert env["LLM_MODEL"] == "m"
     assert env["NODE_TLS_REJECT_UNAUTHORIZED"] == "0"
 
 
-def test_build_pi_env_gives_an_agent_its_own_endpoint_in_place_of_the_deployments(tmp_path: Path, monkeypatch) -> None:
+def test_build_model_env_gives_an_agent_its_own_endpoint_in_place_of_the_deployments(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AGENTS_LLM_API_KEY__CODER", "cloud-key")
     monkeypatch.setenv("AGENTS_LLM_MODEL__CODER", "large")
     settings = _settings(tmp_path).model_copy(update={"llm_base_url": "https://llm.local", "llm_api_key": "k", "llm_model": "m"})
-    assert build_pi_env(settings, "coder") == {"LLM_BASE_URL": "https://llm.local", "LLM_API_KEY": "cloud-key", "LLM_MODEL": "large"}
-    assert build_pi_env(settings, "assistant") == build_pi_env(settings) == {"LLM_BASE_URL": "https://llm.local", "LLM_API_KEY": "k", "LLM_MODEL": "m"}
+    assert build_model_env(settings, "coder") == {"LLM_BASE_URL": "https://llm.local", "LLM_API_KEY": "cloud-key", "LLM_MODEL": "large"}
+    assert build_model_env(settings, "assistant") == build_model_env(settings) == {"LLM_BASE_URL": "https://llm.local", "LLM_API_KEY": "k", "LLM_MODEL": "m"}
 
 
 def test_an_agents_own_model_key_is_in_its_profile_env_and_in_no_other_agents(tmp_path: Path, monkeypatch) -> None:
@@ -770,8 +770,10 @@ async def test_a_users_agent_is_confined_and_the_engines_own_is_not(
     monkeypatch.setenv("AGENTS_MM_TOKEN__SUPPORT", "support-token")
     app = build_app(_settings(tmp_path))
     try:
-        assert isinstance(app.runtime, PiRuntime)
-        scopes = app.runtime._scopes
+        assert isinstance(app.runtime, RuntimeRouter)
+        pi = app.runtime.driver_for("assistant")
+        assert isinstance(pi, PiRuntime)
+        scopes = pi._scopes
         assert isinstance(scopes, AgentProcessScopes)
         assert scopes.level_for("assistant") == "conversation"
         assert scopes.level_for("support") == "off"
@@ -789,8 +791,10 @@ async def test_a_conversations_process_writes_its_own_attachments_directory(
     settings = _settings(tmp_path).model_copy(update={"attachments_enabled": True})
     app = build_app(settings)
     try:
-        assert isinstance(app.runtime, PiRuntime)
-        scopes = app.runtime._scopes
+        assert isinstance(app.runtime, RuntimeRouter)
+        pi = app.runtime.driver_for("assistant")
+        assert isinstance(pi, PiRuntime)
+        scopes = pi._scopes
         assert isinstance(scopes, AgentProcessScopes)
         record, _ = await app.sessions.get_or_create("assistant", "dm1", "dm1", "dm")
         scope = await scopes.scope_for("assistant", record.runtime_session_id)
@@ -823,8 +827,10 @@ def test_an_agent_in_a_container_of_its_own_is_told_where_its_files_are(
     )
     app = build_app(settings)
     try:
-        assert isinstance(app.runtime, PiRuntime)
-        host = app.runtime._hosts.for_agent("assistant")
+        assert isinstance(app.runtime, RuntimeRouter)
+        pi = app.runtime.driver_for("assistant")
+        assert isinstance(pi, PiRuntime)
+        host = pi._hosts.for_agent("assistant")
         assert isinstance(host, RemoteHost)
         assert host._files_root == (settings.resolved_attachments_dir / "assistant").resolve()
     finally:

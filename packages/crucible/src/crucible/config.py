@@ -256,6 +256,14 @@ TOOL_CALL_DEADLINE_S = 300.0
 _DEADLINE_MARGIN_S = 30.0
 
 
+# The runtimes an agent may run on, as ``runtime.kind`` and ``DEFAULT_RUNTIME``
+# spell them: pi, and Claude Code through its ACP adapter. The application maps
+# each word to its driver, in the one module of its own that names them.
+RUNTIME_PI = "pi"
+RUNTIME_CLAUDE = "claude"
+RUNTIME_KINDS = (RUNTIME_PI, RUNTIME_CLAUDE)
+
+
 class Settings(BaseSettings):
     """Base engine + gateway configuration. An application subclasses this to add
     its own fields (see ImpiSettings). Extend as the system grows."""
@@ -452,9 +460,16 @@ class Settings(BaseSettings):
     # reject large inline images, and an oversized one is still readable by path.
     inline_image_max_mb: float = 4.0
 
-    # pi CLI (@earendil-works/pi-coding-agent), assumed on PATH. The one setting
-    # that names the runtime: it is the path to its binary.
+    # The runtimes agents run on, by the words a profile's ``runtime.kind``
+    # uses, and the one an agent gets when its profile names none. Settings is
+    # the boundary where a runtime's name is allowed: the words are chosen
+    # here, the drivers behind them by the application.
+    default_runtime: str = RUNTIME_PI
+    # pi CLI (@earendil-works/pi-coding-agent), assumed on PATH: the path to
+    # its binary. The same for the ACP adapter Claude Code is run through
+    # (``claude-agent-acp``, from the package of that name).
     pi_bin: str = "pi"
+    claude_acp_bin: str = "claude-agent-acp"
     # Where conversation memory lives: default {data_dir}/sessions — a directory
     # per agent, one per conversation in it.
     runtime_session_dir: str = ""
@@ -597,6 +612,14 @@ class Settings(BaseSettings):
     def _a_provider_names_a_model(self) -> Settings:
         check_provider_has_model(self.default_provider, self.default_model, "DEFAULT_PROVIDER", "DEFAULT_MODEL")
         return self
+
+    @field_validator("default_runtime")
+    @classmethod
+    def _default_runtime_is_a_runtime(cls, value: str) -> str:
+        word = value.strip().lower()
+        if word not in RUNTIME_KINDS:
+            raise ValueError(f"DEFAULT_RUNTIME: {value!r} is not one of {', '.join(RUNTIME_KINDS)}")
+        return word
 
     @field_validator("dm_replies")
     @classmethod
@@ -1034,6 +1057,14 @@ class Settings(BaseSettings):
         if self.runtime_session_dir:
             return Path(self.runtime_session_dir)
         return Path(self.data_dir) / "sessions"
+
+    @property
+    def resolved_homes_dir(self) -> Path:
+        """Where a runtime keeps its own files for an agent — a login, settings,
+        transcripts: ``{data_dir}/homes/<agent>/<runtime>``, a home per agent per
+        runtime (``runtimes.common.homes``). Beside the conversation memory the
+        engine keeps itself, in the same volume."""
+        return Path(self.data_dir) / "homes"
 
     @property
     def former_session_dir(self) -> Path | None:

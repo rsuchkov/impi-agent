@@ -11,20 +11,20 @@ ACP driver consumes, and refuses at build time what this runtime cannot do.
 import dataclasses
 import hashlib
 import json
+import logging
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from crucible.ports.agent import AgentProfile, AgentSpec
-from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S
+from crucible.ports.agent.runtime import MODEL_PROXY_ENV
+from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S, SYSTEM_PROMPT_OVERRIDE
 
-# How the agent's SYSTEM.md meets the adapter's own system prompt: in its
-# place (the personality is the whole prompt, as on every runtime by default)
-# or after it (the adapter's prompt, which knows its own tools, then ours).
-SYSTEM_PROMPT_OVERRIDE = "override"
-SYSTEM_PROMPT_APPEND = "append"
-SYSTEM_PROMPT_MODES = (SYSTEM_PROMPT_OVERRIDE, SYSTEM_PROMPT_APPEND)
+logger = logging.getLogger(__name__)
 
+# What the adapter reads from its working directory beside the personality —
+# the profile directory is the operator's, so this is said, not stopped.
+CONTEXT_FILES = ("CLAUDE.md",)
 # The one model provider this runtime calls. ``runtime.provider`` may name it
 # or say nothing; anything else is another runtime's.
 PROVIDER = "anthropic"
@@ -74,20 +74,22 @@ class AcpProfile:
     wrap_up_after: float = 0.0
 
 
-def build_acp_profile(
-    spec: AgentSpec, *, adapter: str, system_prompt_mode: str = SYSTEM_PROMPT_OVERRIDE,
-) -> AcpProfile:
+def build_acp_profile(spec: AgentSpec, *, adapter: str) -> AcpProfile:
     """Map a neutral ``AgentSpec`` onto this driver's profile, or raise
     ValueError naming what the spec asks for that this runtime has not: a
     setting silently dropped would run the agent other than its profile says.
-    Per-agent env (tool token) is layered on at the composition root."""
+    Per-agent env (the model key one agent answers with) is layered on at the
+    composition root. A ``CLAUDE.md`` beside the profile is worth a word: the
+    adapter reads it from its working directory beside SYSTEM.md."""
     refused = refusals(spec)
     if refused:
         raise ValueError(f"agent {spec.name}: " + "; ".join(refused))
-    if system_prompt_mode not in SYSTEM_PROMPT_MODES:
-        raise ValueError(
-            f"agent {spec.name}: system prompt mode {system_prompt_mode!r} is not one of {', '.join(SYSTEM_PROMPT_MODES)}"
-        )
+    for name in CONTEXT_FILES:
+        if (spec.profile_dir / name).is_file():
+            logger.warning(
+                "agent %s: %s in the profile directory is read by the runtime beside SYSTEM.md — "
+                "what it says, the agent is told", spec.name, name,
+            )
     return AcpProfile(
         name=spec.name,
         config_dir=spec.profile_dir,
@@ -97,7 +99,7 @@ def build_acp_profile(
         skills=spec.skills,
         model=spec.model,
         inherit=spec.inherit,
-        system_prompt_mode=system_prompt_mode,
+        system_prompt_mode=spec.system_prompt_mode,
         thinking=spec.thinking,
         idle_timeout=spec.idle_timeout,
         wrap_up_after=spec.wrap_up_after,
@@ -136,13 +138,25 @@ def narrow_acp_profile(
     tools: Collection[str] | None,
     instructions: str,
     env: Mapping[str, str] | None,
+    model: str | None = None,
 ) -> AcpProfile:
     """This driver's ``ProfileNarrowing``: the agent's profile as one
     conversation's process gets it — the tools kept to the names allowed
     (built-ins included: one list), the instructions after the profile's own
-    appended prompt, the env the conversation's. Each is part of what a
-    process is started with, so a change restarts it."""
+    appended prompt, the env the conversation's, the model (``provider/model``)
+    when the conversation runs on one of the provider's. Each is part of what
+    a process is started with, so a change restarts it. ValueError for a model
+    this runtime cannot run: another provider's, or one called through the
+    engine's proxy (``MODEL_PROXY_ENV`` in the env), which the adapter is not
+    pointed at yet."""
     base = require_acp_profile(profile)
+    if model is not None:
+        provider, _, name = model.partition("/")
+        if env and MODEL_PROXY_ENV in env:
+            raise ValueError(f"model {model!r} is called through the engine's proxy, which this runtime does not use yet")
+        if provider != PROVIDER:
+            raise ValueError(f"model {model!r}: this runtime calls {PROVIDER} alone")
+        base = dataclasses.replace(base, model=name)
     if tools is not None:
         allowed = set(tools)
         base = dataclasses.replace(base, tools=tuple(t for t in base.tools if t in allowed))

@@ -20,6 +20,22 @@ from crucible.ports.turn import (
 # The personality beside agent.yaml: the one file a runtime is handed as its
 # system prompt, whichever runtime it is.
 SYSTEM_PROMPT_FILE = "SYSTEM.md"
+# How the runtime is handed it: in place of its own system prompt (the
+# default — a chat agent's personality is the whole prompt, and a coding
+# runtime's own prompt speaks of files and shells it has not been given), or
+# after it.
+SYSTEM_PROMPT_OVERRIDE = "override"
+SYSTEM_PROMPT_APPEND = "append"
+SYSTEM_PROMPT_MODES = (SYSTEM_PROMPT_OVERRIDE, SYSTEM_PROMPT_APPEND)
+
+
+def check_system_prompt_mode(value: str) -> str:
+    """``value`` as a mode, or ValueError naming the ones there are."""
+    mode = value.strip().lower()
+    if mode not in SYSTEM_PROMPT_MODES:
+        raise ValueError(f"system prompt mode {value!r} is not one of {', '.join(SYSTEM_PROMPT_MODES)}")
+    return mode
+
 
 DEFAULT_IDLE_TIMEOUT_S = 120.0
 # The failure texts a turn moves on to a fallback model for, beside what the
@@ -111,6 +127,14 @@ class AgentSpec:
     role: str
     description: str
     profile_dir: Path  # the agent's config dir == the runtime's cwd
+    # The runtime the agent runs on, by the application's word for it
+    # (``runtime.kind``; the deployment's default when the profile names
+    # none). The loader checks the word against the application's list and
+    # never reads it otherwise; the application picks the driver by it.
+    runtime: str = ""
+    # How the runtime is handed ``SYSTEM.md``: ``SYSTEM_PROMPT_OVERRIDE`` (in
+    # place of its own prompt) or ``SYSTEM_PROMPT_APPEND`` (after it).
+    system_prompt_mode: str = SYSTEM_PROMPT_OVERRIDE
     provider: str | None = None
     model: str | None = None
     timeout: float = 180.0

@@ -20,7 +20,9 @@ from crucible.ports.agent import (
     DEFAULT_FALLBACK_ON,
     DEFAULT_IDLE_TIMEOUT_S,
     SYSTEM_PROMPT_FILE,
+    SYSTEM_PROMPT_OVERRIDE,
     AgentSpec,
+    check_system_prompt_mode,
     check_thinking_level,
 )
 from crucible.ports.agent.confinement import ConfinementLevel, check_confinement_level
@@ -136,6 +138,8 @@ class FsProfileStore:
         default_timeout: float = 180.0,
         default_provider: str = "",
         default_model: str = "",
+        runtimes: tuple[str, ...] = (),
+        default_runtime: str = "",
         skills_override: Callable[[str], tuple[str, ...] | None] | None = None,
         inherit_override: Callable[[str], tuple[str, ...] | None] | None = None,
         confinement_override: Callable[[str], str | None] | None = None,
@@ -155,6 +159,12 @@ class FsProfileStore:
         self._default_timeout = default_timeout
         self._default_provider = default_provider
         self._default_model = default_model
+        # The runtimes the application runs agents on, by its words for them,
+        # and the one an agent gets when its profile names none. The store
+        # checks ``runtime.kind`` against the list and reads nothing into the
+        # word: which driver it means is the application's.
+        self._runtimes = tuple(dict.fromkeys((*runtimes, default_runtime))) if default_runtime else tuple(runtimes)
+        self._default_runtime = default_runtime
         # Per-agent skills override: given the agent name, returns the skill list
         # that replaces agent.yaml's, or None to keep it. Held here (not applied
         # once) so a hot-reload re-applies it. Kept a plain callback so the store
@@ -332,6 +342,13 @@ class FsProfileStore:
                 thinking = check_thinking_level(str(runtime["thinking"]))
             except ValueError as exc:
                 raise ProfileError(f"{manifest}: runtime.thinking: {exc}") from exc
+        kind = self._runtime_kind(runtime, manifest)
+        system_prompt_mode = SYSTEM_PROMPT_OVERRIDE
+        if runtime.get("system_prompt") is not None:
+            try:
+                system_prompt_mode = check_system_prompt_mode(str(runtime["system_prompt"]))
+            except ValueError as exc:
+                raise ProfileError(f"{manifest}: runtime.system_prompt: {exc}") from exc
 
         return AgentSpec(
             name=name,
@@ -340,6 +357,8 @@ class FsProfileStore:
             description=str(data.get("description") or ""),
             profile_dir=manifest.parent,
             # agent.yaml value wins; else the store's default; else None (runtime decides).
+            runtime=kind,
+            system_prompt_mode=system_prompt_mode,
             provider=provider,
             model=model,
             timeout=float(timeout),
@@ -366,6 +385,19 @@ class FsProfileStore:
             delegation_session=delegation_session,
             budget=budget,
         )
+
+    def _runtime_kind(self, runtime: dict, manifest: Path) -> str:
+        """``runtime.kind`` checked against the application's words, or the
+        default; a profile naming a runtime where the application offers no
+        choice is refused too, rather than run on another."""
+        raw = runtime.get("kind")
+        if raw is None:
+            return self._default_runtime
+        kind = str(raw).strip()
+        if kind in self._runtimes:
+            return kind
+        offered = ", ".join(self._runtimes) if self._runtimes else "none — this application runs agents on one runtime"
+        raise ProfileError(f"{manifest}: runtime.kind {kind!r} is not one of the runtimes here: {offered}")
 
     def _fallback_models(self, name: str, runtime: dict, manifest: Path) -> tuple[str, ...]:
         """The list as configured, each entry checked; what the runtime makes

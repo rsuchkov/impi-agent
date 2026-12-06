@@ -29,13 +29,14 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from crucible.config import RUNTIME_PI
 from crucible.ports.agent import AgentSpec
 from crucible.runtimes.pi.hosts.local import interactive_args
 from crucible.runtimes.pi.profiles import build_pi_profile
 from crucible.runtimes.pi.spawn import SpawnRequest
 from impi.config import ImpiSettings
 from impi.engine_tools import engine_tool_registry
-from impi.profiles import IMPI_ROOT, build_pi_env
+from impi.profiles import IMPI_ROOT, build_model_env
 
 ESCAPE_NOTE = """\
 You are running on the operator's own host, started by `impi escape` in a
@@ -121,6 +122,11 @@ def build_plan(
     ``tools`` replaces the profile's allowlist for this run when given (an empty
     list means no tools); ``extra_note`` is appended after ESCAPE_NOTE.
     """
+    if spec.runtime and spec.runtime != RUNTIME_PI:
+        raise EscapeError(
+            f"agent {spec.name} runs on {spec.runtime}; a terminal session is pi's alone — "
+            f"run its runtime yourself in the agent's home ({{DATA_DIR}}/homes/{spec.name}/)"
+        )
     profile = build_pi_profile(spec)
     note = ESCAPE_NOTE if not extra_note else f"{ESCAPE_NOTE}\n\n{extra_note}"
     request = SpawnRequest(
@@ -134,7 +140,7 @@ def build_plan(
         thinking=profile.thinking,
         append_system_prompt=note,
     )
-    env = {name: value for name, value in build_pi_env(settings, spec.name).items() if name in _MODEL_ENV}
+    env = {name: value for name, value in build_model_env(settings, spec.name).items() if name in _MODEL_ENV}
     if engine_owned:
         # What the engine hands its own agents (app.py), with the host's names.
         env["AGENTS_PATH"] = map_path(agents_path, maps)

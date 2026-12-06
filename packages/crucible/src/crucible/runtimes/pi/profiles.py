@@ -14,7 +14,7 @@ from pathlib import Path
 
 from crucible.ports.agent import AgentProfile, AgentSpec
 from crucible.ports.agent.runtime import MODEL_PROXY_ENV
-from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S
+from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S, SYSTEM_PROMPT_OVERRIDE
 from crucible.runtimes.pi.protocol import proxied_ref
 from crucible.tool_manifests import DEFERRED_ENV, MANIFEST_ENV
 
@@ -48,6 +48,10 @@ class PiProfile:
     # whole environment instead — for an agent that is part of the engine.
     inherit: tuple[str, ...] = ()
     inherit_all: bool = False
+    # How SYSTEM.md reaches the process: in place of pi's own system prompt
+    # (``--system-prompt``, the default) or appended to it (the port's
+    # ``SYSTEM_PROMPT_MODES``).
+    system_prompt_mode: str = SYSTEM_PROMPT_OVERRIDE
     # Extra text appended to the agent's system prompt (--append-system-prompt),
     # e.g. gateway-specific response-formatting rules. "" = nothing appended.
     append_system_prompt: str = ""
@@ -91,6 +95,7 @@ def build_pi_profile(spec: AgentSpec) -> PiProfile:
         provider=spec.provider,
         model=spec.model,
         inherit=spec.inherit,
+        system_prompt_mode=spec.system_prompt_mode,
         fallback_models=spec.fallback_models,
         fallback_on=spec.fallback_on,
         thinking=spec.thinking,

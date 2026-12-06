@@ -437,3 +437,14 @@ def test_memory_lives_under_sessions_and_the_former_directory_is_named_only_by_d
     named = _settings(dotenv_path="/dev/null", data_dir="/srv/data", runtime_session_dir="/mnt/memory")
     assert named.resolved_session_dir == Path("/mnt/memory")
     assert named.former_session_dir is None
+
+
+def test_the_default_runtime_is_one_of_the_runtimes_there_are(tmp_path: Path) -> None:
+    assert _settings(default_runtime="pi").default_runtime == "pi"
+    assert _settings(default_runtime=" Claude ").default_runtime == "claude"
+    with pytest.raises(ValidationError, match="DEFAULT_RUNTIME: 'codex' is not one of pi, claude"):
+        _settings(default_runtime="codex")
+    # The adapters' homes live beside the conversation memory, in the data directory.
+    settings = _settings(data_dir=str(tmp_path / "data"))
+    assert settings.resolved_homes_dir == tmp_path / "data" / "homes"
+    assert settings.claude_acp_bin == "claude-agent-acp" and settings.pi_bin == "pi"

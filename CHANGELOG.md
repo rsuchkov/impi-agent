@@ -36,6 +36,34 @@ when a release is cut, and `impi update` shows the target version's section.
   on pi; choosing a runtime per agent comes next. The shared core gained the
   child process (`runtimes/common/process`) and the per-agent home
   (`runtimes/common/homes`); `agent-client-protocol` is a dependency.
+- **An agent names its runtime, and the engine runs both at once.**
+  `runtime.kind` in `agent.yaml` — `pi`, the default (`DEFAULT_RUNTIME`), or
+  `claude`, Claude Code through `claude-agent-acp` (`CLAUDE_ACP_BIN`) — picks
+  the driver an agent runs on; `runtime.system_prompt: append` hands the
+  personality after the runtime's own system prompt instead of in its place
+  (`override`, as before; on pi, `--append-system-prompt` with the file). The
+  engine routes each agent's turns, memory questions and resets to its driver,
+  keeps one session pool for both (the `RUNTIME_MAX_*` bounds are the
+  deployment's, not each runtime's), serves its tools to a Claude agent on the
+  ACP connection and hands it no HTTP door, forgets a conversation the way its
+  runtime does — a Claude session is deleted on the adapter's side, by the
+  retention sweep, by `impi sessions delete` and `purge-idle` alike — and
+  keeps the adapters' own files under `{DATA_DIR}/homes`. An agent asking for
+  what its runtime has not (`loop_guard` on `claude`, …) is not started, the
+  reason in the log, and a reload keeps its running config; a `claude` agent
+  can have neither a container of its own nor a terminal session
+  (`impi escape`) yet — both refuse and say so. A model a conversation is
+  entitled to but the agent's runtime cannot run — another provider's, or one
+  called through the engine's proxy — is refused as any disallowed model is
+  (`ModelNotAllowed`), and the person is told. **Breaks:** the wire protocol
+  between the engine and an agent's container is 4 — an older relay is refused
+  at the handshake, so `impi agent sync` and rebuild; a `runtime.kind` the
+  deployment has not refuses the profile. For an application built on
+  crucible: `FsProfileStore(runtimes=, default_runtime=)` and
+  `AgentSpec.runtime`/`system_prompt_mode`; `PiRuntime(pool=)`,
+  `AcpRuntime(pool=, profile_of=)` and `AcpRuntime.serve(tools)` for tools
+  built after the driver; `purge_idle`, `cmd_delete`, `cmd_purge_idle` and
+  `prepare_runtime_storage` take `forget=`; `ToolWiring.without_door`.
 
 ## v0.62.0 — 2026-12-06
 

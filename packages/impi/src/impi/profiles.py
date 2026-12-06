@@ -1,13 +1,14 @@
-"""Where an impi deployment's agents come from, and what pi is told about the
-model — shared by the engine's composition root and the CLI, so a command that
-reasons about an agent sees the same profiles, defaults and env the engine
-would give it.
+"""Where an impi deployment's agents come from, and what a runtime is told
+about the model — shared by the engine's composition root and the CLI, so a
+command that reasons about an agent sees the same profiles, defaults and env
+the engine would give it.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from crucible.config import RUNTIME_KINDS
 from crucible.profiles import FsProfileStore
 from crucible.skills import SkillLibrary
 from impi.config import ImpiSettings
@@ -19,13 +20,15 @@ BUILTIN_AGENTS_PATH = Path(__file__).parent / "builtin_agents"
 IMPI_ROOT = Path(__file__).resolve().parents[4]
 
 
-def build_pi_env(settings: ImpiSettings, agent: str = "") -> dict[str, str]:
-    """Env forwarded into every pi subprocess — and, with ``agent``, into that
-    agent's: the deployment's endpoint with the agent's own (``AGENTS_LLM_*__<AGENT>``,
-    ``Settings.model_env_for``) in place of it, key by key.
+def build_model_env(settings: ImpiSettings, agent: str = "") -> dict[str, str]:
+    """The model endpoint forwarded into every runtime process — and, with
+    ``agent``, into that agent's: the deployment's endpoint with the agent's own
+    (``AGENTS_LLM_*__<AGENT>``, ``Settings.model_env_for``) in place of it, key
+    by key. ``LLM_*`` is the engine's one spelling; each driver puts the key
+    under the name its runtime reads.
 
-    Empty when the ChatGPT subscription is used — pi then authenticates via its
-    own OAuth store; LLM_* only feed the optional custom provider extension.
+    Empty when a subscription is used — the runtime then authenticates from its
+    own login; for pi, LLM_* only feed the optional custom provider extension.
     """
     env: dict[str, str] = {}
     if settings.llm_base_url:
@@ -55,6 +58,8 @@ def open_profile_stores(
         default_timeout=settings.runtime_timeout,
         default_provider=settings.default_provider,
         default_model=settings.default_model,
+        runtimes=RUNTIME_KINDS,
+        default_runtime=settings.default_runtime,
         skills_override=settings.skills_for,
         inherit_override=settings.inherited_env_for,
         confinement_override=settings.confinement_for,
@@ -68,6 +73,8 @@ def open_profile_stores(
         default_timeout=settings.runtime_timeout,
         default_provider=settings.support_provider or settings.default_provider,
         default_model=settings.support_model or settings.default_model,
+        runtimes=RUNTIME_KINDS,
+        default_runtime=settings.default_runtime,
         skills_override=settings.skills_for,
         inherit_override=settings.inherited_env_for,
         confinement_override=settings.confinement_for,

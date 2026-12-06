@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from crucible.confinement import ProcessScope, confined_command, landlock_abi
-from crucible.ports.agent.spec import SYSTEM_PROMPT_FILE
+from crucible.ports.agent.spec import SYSTEM_PROMPT_APPEND, SYSTEM_PROMPT_FILE
 from crucible.private_files import private_dir
 from crucible.runtimes.common.environment import process_environment
 from crucible.runtimes.common.memory import conversation_memory_dir
@@ -131,12 +131,14 @@ def _profile_args(request: SpawnRequest) -> list[str]:
     # Single capability gate: --tools is the allowlist over built-in, extension
     # and typed tools alike. An empty list yields no tools at all; a built-in an
     # agent wants (e.g. read/bash for skills) is just named in its profile.
-    # The personality, in place of pi's own prompt — the file beside agent.yaml,
-    # by path (the text would swell every spawn and every wire frame). And no
-    # AGENTS.md or CLAUDE.md read from the working directory or above it: what
-    # the agent is told is the profile's, not whatever file the agents
-    # directory happens to hold.
-    args = ["--system-prompt", str(request.profile_dir / SYSTEM_PROMPT_FILE), "--no-context-files"]
+    # The personality — the file beside agent.yaml, by path (the text would
+    # swell every spawn and every wire frame): in place of pi's own prompt, or
+    # appended to it when the profile says so. And no AGENTS.md or CLAUDE.md
+    # read from the working directory or above it: what the agent is told is
+    # the profile's, not whatever file the agents directory happens to hold.
+    personality = str(request.profile_dir / SYSTEM_PROMPT_FILE)
+    prompt_flag = "--append-system-prompt" if request.system_prompt_mode == SYSTEM_PROMPT_APPEND else "--system-prompt"
+    args = [prompt_flag, personality, "--no-context-files"]
     args += ["--tools", ",".join(request.tools)]
     # The runtime connects MCP servers on its own (its global mcp.json, and the
     # trusted profile's .pi/mcp.json), and --tools does not remove their tools:

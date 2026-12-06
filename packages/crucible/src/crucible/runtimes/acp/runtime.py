@@ -91,6 +91,8 @@ class AcpRuntime:
         scopes: ProcessScopes | None = None,
         session_factory: SessionFactory | None = None,
         version: str = "",
+        pool: SessionPool[AcpSession] | None = None,
+        profile_of: Callable[[str], AgentProfile | None] | None = None,
     ) -> None:
         if not session_dir or not homes_dir:
             raise ValueError("AcpRuntime needs session_dir (where it notes each conversation's session) and homes_dir (the adapters' homes)")
@@ -107,10 +109,16 @@ class AcpRuntime:
         self._scopes = scopes
         self._version = version
         self._factory = session_factory or self._spawn_session
-        # The profile each agent last ran with: what a conversation is
-        # forgotten through when no session of it is live (``reset``).
+        # The profile each agent last ran with, and the application's answer
+        # for an agent that has not run yet: what a conversation is forgotten
+        # through when no session of it is live (``reset``).
         self._profiles: dict[str, AcpProfile] = {}
-        self._pool: SessionPool[AcpSession] = SessionPool(
+        self._profile_of = profile_of
+        # The pool of live sessions: the driver's own with the bounds given,
+        # or one the application shares between its runtime drivers, whose
+        # bounds — and reaper, and closing — are then the application's.
+        self._owns_pool = pool is None
+        self._pool: SessionPool[AcpSession] = pool if pool is not None else SessionPool(
             capacity=max_concurrent_sessions,
             per_agent=max_sessions_per_agent,
             idle_ttl=idle_ttl,
@@ -120,6 +128,12 @@ class AcpRuntime:
             proofs=None,
             scopes=scopes,
         )
+
+    def serve(self, tools: ToolService | None) -> None:
+        """The engine's tools, served to every session opened from now on — for
+        an application whose tools are built over its running agents, after the
+        runtime they run on. None: no typed tools."""
+        self._tools = tools
 
     # -- AgentRuntime ------------------------------------------------------------
 
@@ -168,10 +182,14 @@ class AcpRuntime:
         )
 
     def start(self) -> None:
-        self._pool.start_reaper()
+        """Begin the reaper — of the driver's own pool; a shared one is the
+        application's to start."""
+        if self._owns_pool:
+            self._pool.start_reaper()
 
     async def close(self) -> None:
-        await self._pool.close()
+        if self._owns_pool:
+            await self._pool.close()
 
     async def drop_agent_sessions(self, agent: str) -> int:
         """Drop an agent's idle sessions so its next turn opens a fresh one —
@@ -200,7 +218,7 @@ class AcpRuntime:
         the adapter's transcript is left in its home."""
         session_id = safe_session_id(session_id)
         await self.cancel(session_id)
-        profile = self._profiles.get(agent)
+        profile = self._profiles.get(agent) or self._known_profile(agent)
         if profile is not None and self.has_memory(agent, session_id):
             try:
                 await self._pool.run(
@@ -237,6 +255,14 @@ class AcpRuntime:
 
     def _map_of(self, agent: str, session_id: str) -> Path:
         return conversation_memory_dir(self._session_dir, agent, session_id) / SESSION_MAP_FILE
+
+    def _known_profile(self, agent: str) -> AcpProfile | None:
+        """The application's profile for an agent that has not run here —
+        None when it has none, or the profile is another driver's."""
+        if self._profile_of is None:
+            return None
+        profile = self._profile_of(agent)
+        return profile if isinstance(profile, AcpProfile) else None
 
     async def _spawn_session(self, profile: AcpProfile, session_id: str | None, cwd: str | None) -> AcpSession:
         safe_id = safe_session_id(session_id) if session_id else None

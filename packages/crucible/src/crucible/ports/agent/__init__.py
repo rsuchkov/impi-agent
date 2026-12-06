@@ -43,9 +43,13 @@ from crucible.ports.agent.runtime import (
 from crucible.ports.agent.spec import (
     DEFAULT_FALLBACK_ON,
     DEFAULT_IDLE_TIMEOUT_S,
+    SYSTEM_PROMPT_APPEND,
     SYSTEM_PROMPT_FILE,
+    SYSTEM_PROMPT_MODES,
+    SYSTEM_PROMPT_OVERRIDE,
     THINKING_LEVELS,
     AgentSpec,
+    check_system_prompt_mode,
     check_thinking_level,
 )
 from crucible.ports.agent.ui import UiBridge, UiOutcome, UiRequest
@@ -53,9 +57,13 @@ from crucible.ports.agent.ui import UiBridge, UiOutcome, UiRequest
 __all__ = [
     "DEFAULT_FALLBACK_ON",
     "DEFAULT_IDLE_TIMEOUT_S",
+    "SYSTEM_PROMPT_APPEND",
     "SYSTEM_PROMPT_FILE",
+    "SYSTEM_PROMPT_MODES",
+    "SYSTEM_PROMPT_OVERRIDE",
     "THINKING_LEVELS",
     "WRAP_UP_NOTE",
+    "check_system_prompt_mode",
     "check_thinking_level",
     "TEXT_PROGRESS",
     "CallCaptions",

@@ -582,3 +582,13 @@ def test_a_shared_directory_is_one_volume_mounted_where_the_engine_and_the_agent
     # Nobody shares: no volume, no variable, nothing mounted.
     plain = _rendered()
     assert "impi-shared" not in plain and "SHARED_DIRS_ROOT" not in plain
+
+
+def test_an_agent_on_another_runtime_cannot_have_a_container_yet(tmp_path: Path) -> None:
+    import dataclasses
+
+    spec = dataclasses.replace(_spec(tmp_path, "coder"), runtime="claude")
+    with pytest.raises(RenderError, match="coder: runs on claude, which cannot run in a container of its own yet"):
+        read_build(spec)
+    # A spec that names no runtime is the deployment's default, which is pi's.
+    assert read_build(dataclasses.replace(spec, runtime="")).name == "coder"

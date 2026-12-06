@@ -34,6 +34,7 @@ from pathlib import Path
 
 import yaml
 
+from crucible.config import RUNTIME_PI
 from crucible.ports.agent import AgentSpec
 from impi.provisioning import agent_env_key, set_env_key
 
@@ -153,6 +154,11 @@ def read_build(spec: AgentSpec) -> AgentBuild:
     ``AgentSpec``: which Debian packages a deployment installs is not part of what
     an agent IS, and the neutral spec has no business carrying it.
     """
+    if spec.runtime and spec.runtime != RUNTIME_PI:
+        raise RenderError(
+            f"{spec.name}: runs on {spec.runtime}, which cannot run in a container of its own yet — "
+            f"leave it out of AGENTS_WITH_CONTAINERS, or set runtime.kind: {RUNTIME_PI}"
+        )
     manifest = spec.profile_dir / "agent.yaml"
     packages: object = {}
     if manifest.is_file():

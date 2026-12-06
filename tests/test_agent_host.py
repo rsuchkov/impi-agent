@@ -898,3 +898,27 @@ def test_the_relay_refuses_a_thinking_level_that_is_not_one(tmp_path: Path) -> N
     }
     with pytest.raises(SpawnRejected, match="thinking: 'loud' is not one of off, minimal"):
         host_parse(payload, config)
+
+
+def test_the_prompt_mode_crosses_the_wire_and_both_hosts_spell_the_same_flag(tmp_path: Path) -> None:
+    profile, library = _dirs(tmp_path)
+    sessions = tmp_path / "sessions"
+    request = _request(
+        profile, library, system_prompt_mode="append", extensions=(str(tmp_path / "bridge" / "index.ts"),),
+    )
+    local = command_args(request, session_dir=sessions)
+    payload = RemoteHost(url="http://x", token="t", library_root=library)._spawn_payload(request)
+    assert payload[engine_wire.KEY_SYSTEM_PROMPT_MODE] == "append"
+    config = _host_config(tmp_path, profile, library)
+    remote = host_command_args(host_parse(payload, config), config=config, session_dir=sessions)
+    assert local == remote
+    appended = [local[i + 1] for i, flag in enumerate(local) if flag == "--append-system-prompt"]
+    assert appended == [str(profile / "SYSTEM.md"), "Answer in mrkdwn."] and "--system-prompt" not in local
+    # Left out of the frame, the personality replaces the runtime's prompt, as before.
+    del payload[engine_wire.KEY_SYSTEM_PROMPT_MODE]
+    plain = host_command_args(host_parse(payload, config), config=config, session_dir=sessions)
+    assert plain[plain.index("--system-prompt") + 1] == str(profile / "SYSTEM.md")
+    # A word that is not a mode is refused, not read as one of them.
+    payload[engine_wire.KEY_SYSTEM_PROMPT_MODE] = "replace"
+    with pytest.raises(SpawnRejected, match="system_prompt: 'replace' is not one of override, append"):
+        host_parse(payload, config)

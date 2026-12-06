@@ -19,7 +19,7 @@ import random
 import secrets
 import signal
 import socket
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from importlib import metadata
@@ -102,6 +102,7 @@ from crucible.ports.chat.gateway import (
     AgentIdentity,
 )
 from crucible.ports.chat.keying import AuthorKey, ConversationKey, PlatformKey
+from crucible.ports.entitlement import ProfileNarrowing
 from crucible.ports.lease import Leases
 from crucible.ports.replica import Replica, Replicas
 from crucible.ports.telemetry import CONTENT_NONE, Telemetries, Telemetry
@@ -111,9 +112,6 @@ from crucible.profiles.errors import ProfileError
 from crucible.reloader import ProfileReloader
 from crucible.replica_heartbeat import ReplicaHeartbeat
 from crucible.runtime_storage import prepare_runtime_storage
-from crucible.runtimes.pi import build_pi_profile, narrow_pi_profile, with_tool_env
-from crucible.runtimes.pi.auth_file import configured_providers
-from crucible.runtimes.pi.settings import request_idle_timeout_s
 from crucible.scheduler.admin import TaskAdmin
 from crucible.scheduler.service import Scheduler
 from crucible.skills import SkillLibrary
@@ -128,7 +126,6 @@ from impi.connections_screen import ConnectionsScreen
 from impi.deployment_report import (
     confinement_report,
     connections_report,
-    fallback_report,
     needs_receiver,
     network_line,
     select_specs,
@@ -140,11 +137,15 @@ from impi.profiles import IMPI_ROOT, open_profile_stores
 from impi.provisioning import ensure_receiver_secret
 from impi.registry import RegistryService
 from impi.runtimes import (
+    ProfileBuilder,
     auth_refresher,
     build_agent_hosts,
     build_runtime,
+    fallback_lines,
+    kind_lookup,
     prepare_runtime_files,
     runtime_captions,
+    serve_tools,
 )
 from impi.scheduling import PresenceNotifier, RuntimePromptRunner, SinkTurnDispatcher
 from impi.skill_screen import SkillScreen
@@ -271,47 +272,6 @@ def _signal_reload() -> None:
 
 
 
-class ProfileBuilder:
-    """Maps a spec onto its runtime profile: the backend mapping plus the agent's
-    gateway formatting hint and, when tools are on, its tool env + a freshly written
-    manifest. The sole place profiles are built — used at boot and, as the reloader's
-    ``build_profile``, on every hot-reload (re-reading live hints/caps/env).
-    """
-
-    def __init__(
-        self, tools: ToolWiring, *, engine_owned: frozenset[str] = frozenset(),
-        model_env_for: Callable[[str], Mapping[str, str]] = lambda _agent: {},
-    ) -> None:
-        self._tools = tools
-        # Agents that are part of the engine (support): their processes inherit
-        # the engine's whole environment, as the CLI they run does. Everyone
-        # else inherits the base set plus what their profile names.
-        self._engine_owned = engine_owned
-        # An agent's own model endpoint (AGENTS_LLM_*__<AGENT>): in its profile's env,
-        # which is the one place a variable reaches that agent's processes and
-        # no other's — the key for a model one agent answers with stays its.
-        self._model_env_for = model_env_for
-        self.hints: dict[str, str] = {}  # agent -> its gateway's formatting rules
-
-    def set_hint(self, name: str, hint: str) -> None:
-        self.hints[name] = hint
-
-    def build(self, spec: AgentSpec) -> AgentProfile:
-        base = build_pi_profile(spec)
-        # The runtime tells every agent how its prompt is framed; what is
-        # added here is its gateway's formatting rules.
-        base = dataclasses.replace(
-            base,
-            append_system_prompt=self.hints.get(spec.name, ""),
-            inherit_all=spec.name in self._engine_owned,
-        )
-        env = self._tools.profile_env(spec)
-        own_model = self._model_env_for(spec.name)
-        if own_model:
-            env = {**(env or {}), **own_model}
-        return with_tool_env(base, env)
-
-
 # Gateway kinds that hold a connection the platform pushes events into (a bot's
 # websocket, Socket Mode) — the ones that must run in one process at a time. The
 # http and ws gateways are servers behind whatever balances them; nothing to lease.
@@ -334,11 +294,12 @@ def _posting_tools(tools: ToolWiring) -> frozenset[str]:
 def _build_unit(
     spec: AgentSpec,
     handles: dict[str, GatewayHandle],
+    profile: AgentProfile,
     *,
     runtime: AgentRuntime,
     control: RuntimeControl,
+    narrow: ProfileNarrowing,
     sessions: Store,
-    profiles: ProfileBuilder,
     interactions: InteractionWiring,
     sinks_by_agent: dict[str, AgentSink],
     inline_image_max_bytes: int,
@@ -359,7 +320,6 @@ def _build_unit(
     trusted: TrustedLinkRegistry,
     delegation_progress: DelegationProgress,
 ) -> AgentUnit:
-    profile = profiles.build(spec)
     # An agent whose profile gives a gateway fewer tools runs each conversation
     # with what its gateway allows; every other agent runs with its own profile
     # and is never asked.
@@ -378,7 +338,7 @@ def _build_unit(
         control=control,
         entitlements=GatewayEntitlements(lambda name: spec if name == spec.name else None) if by_gateway else None,
         conversation_profiles=(
-            EntitledProfiles(tools, narrow_pi_profile, spec_of=lambda name: spec if name == spec.name else None)
+            EntitledProfiles(tools, narrow, spec_of=lambda name: spec if name == spec.name else None)
             if by_gateway else None
         ),
         # What every turn cost goes to the ledger; an agent with a daily budget
@@ -430,6 +390,7 @@ def _build_units(
     settings: ImpiSettings,
     runtime: AgentRuntime,
     control: RuntimeControl,
+    narrow: ProfileNarrowing,
     sessions: Store,
     gateway_factory: GatewayFactory,
     tools: ToolWiring,
@@ -489,9 +450,16 @@ def _build_units(
                 spec.name,
                 {"AGENTS_PATH": settings.agents_path, "IMPI_ROOT": str(IMPI_ROOT)},
             )
+        try:
+            profile = profiles.build(spec)
+        except ValueError as exc:
+            # The spec asks for what its runtime has not: said once, here, and
+            # the agent is not started rather than run other than its profile says.
+            logger.error("agent %s is not started: %s", spec.name, exc)
+            continue
         unit = _build_unit(
-            spec, handles,
-            runtime=runtime, control=control, sessions=sessions, profiles=profiles,
+            spec, handles, profile,
+            runtime=runtime, control=control, narrow=narrow, sessions=sessions,
             interactions=interactions, sinks_by_agent=sinks_by_agent,
             inline_image_max_bytes=int(settings.inline_image_max_mb * 1024 * 1024),
             # An http caller's tool activity goes to the caller's journal, a
@@ -714,21 +682,11 @@ def build_app(settings: ImpiSettings) -> App:
     shared = shared_dirs_line(specs, settings.resolved_shared_dirs_root)
     if shared:
         logger.info(shared)
-    # An agent in its own container is handed the credential file alone.
-    here, own_container = configured_providers(), configured_providers(definitions=False)
-    fallback_line, fallback_warnings = fallback_report(
-        specs, defaults,
-        providers_for=lambda name: own_container if name in hosts.remote_agents else here,
-        request_timeout_for=lambda spec: request_idle_timeout_s(spec.profile_dir),
-    )
+    fallback_line, fallback_warnings = fallback_lines(specs, defaults, in_container=lambda name: name in hosts.remote_agents)
     if fallback_line:
         logger.info(fallback_line)
     for fallback_warning in fallback_warnings:
         logger.warning(fallback_warning)
-    runtime = build_runtime(
-        settings, session_proofs=session_proofs, ui_bridge=interactions.ui_bridge,
-        hosts=hosts, scopes=process_scopes,
-    )
     registry = RegistryService(sessions)
     # One shared guard makes the rate limit a GLOBAL per-conversation bound (a
     # cascade spans agents, i.e. gateways).
@@ -759,6 +717,23 @@ def build_app(settings: ImpiSettings) -> App:
     )
     profile_builder = ProfileBuilder(
         tools, engine_owned=frozenset(engine_names), model_env_for=settings.model_env_for,
+        default_runtime=settings.default_runtime,
+    )
+    units_by_name: dict[str, AgentUnit] = {}
+
+    def _spec_of(agent: str) -> AgentSpec | None:
+        try:
+            return profiles.get(agent)
+        except ProfileError:
+            return None
+
+    # The runtime: both drivers behind one router, over one pool. Which driver
+    # an agent's conversations are asked of follows its profile as it is now;
+    # a profile to forget a conversation through comes from its running unit.
+    runtime = build_runtime(
+        settings, session_proofs=session_proofs, ui_bridge=interactions.ui_bridge,
+        hosts=hosts, scopes=process_scopes, kind_of=kind_lookup(_spec_of),
+        profile_of=lambda agent: unit.flow.profile if (unit := units_by_name.get(agent)) else None,
     )
     if attachments is not None:
         for spec in specs:
@@ -845,7 +820,7 @@ def build_app(settings: ImpiSettings) -> App:
     delegation_progress = DelegationProgress()
     units = _build_units(
         specs, configs, engine_names, trusted=trusted, delegation_progress=delegation_progress,
-        settings=settings, runtime=runtime, control=runtime, sessions=sessions,
+        settings=settings, runtime=runtime, control=runtime, narrow=runtime.narrow, sessions=sessions,
         gateway_factory=gateway_factory, tools=tools, file_keeper=attachments,
         received_files_of=attachments.received_files_of if attachments is not None else None,
         telemetry=telemetry, telemetry_content=settings.telemetry_content,
@@ -859,6 +834,7 @@ def build_app(settings: ImpiSettings) -> App:
     )
     if not units:
         raise RuntimeError("No agents with a gateway token — nothing to run")
+    units_by_name.update({unit.spec.name: unit for unit in units})
 
     # Which directories each agent may send files from: its own profile (the
     # runtime's working directory), its own attachments, and the system temp dir.
@@ -894,7 +870,6 @@ def build_app(settings: ImpiSettings) -> App:
     dispatcher = SinkTurnDispatcher(sinks_by_agent, http=http_hub, sessions=sessions)
     # Handing a task to another agent: a turn of that agent on the task alone,
     # its answer back as a turn of the asker's, the record in the store.
-    units_by_name = {unit.spec.name: unit for unit in units}
 
     def _trust_for(asker: str, to: str) -> TrustedAgent | None:
         # The asker's profile as it is now (a reload replaces it in place).
@@ -973,6 +948,9 @@ def build_app(settings: ImpiSettings) -> App:
         clock=runtime,
         turns=turns,
     )
+    # The ACP driver serves the engine's tools on its own connection; the HTTP
+    # door below is the pi bridge's.
+    serve_tools(runtime, tool_runner)
     tool_server = (
         tools.build_server(
             tool_runner, session_proofs=session_proofs, model_proxy=model_proxy,
@@ -1140,8 +1118,11 @@ async def run(settings: ImpiSettings) -> None:
         if forgotten:
             logger.info("forgot %d answered message(s) older than %d days", forgotten,
                         settings.processed_posts_retention_days)
-    prepare_runtime_files()
-    await prepare_runtime_storage(settings, app.sessions, attachments=app.attachments)
+    prepare_runtime_files(settings)
+    # A forgotten conversation's memory goes the way its runtime forgets it.
+    await prepare_runtime_storage(
+        settings, app.sessions, attachments=app.attachments, forget=app.control.reset if app.control else None,
+    )
     app.runtime.start()
     if app.mcp_servers is not None and app.tools is not None:
         # Before the tool server and the gateways: a tool whose definition is

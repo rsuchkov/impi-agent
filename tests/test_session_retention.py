@@ -278,3 +278,45 @@ async def test_startup_moves_the_former_directory_before_arranging_what_is_in_it
         store.close_sync()
     assert (tmp_path / "sessions" / "assistant" / "assistant--T1" / flat).is_file()
     assert not (tmp_path / "pi-sessions").exists()
+
+
+async def test_memory_is_forgotten_through_the_runtime_when_the_application_says_how(tmp_path: Path, capsys) -> None:
+    """A runtime that keeps a conversation elsewhere than in files — a session
+    on the adapter's side — is asked to forget it: by the sweep, by the startup
+    housekeeping and by a hand's delete alike; the files are then not its."""
+    import argparse
+
+    from crucible.sessions_cli import cmd_delete, cmd_purge_idle
+
+    forgotten: list[tuple[str, str]] = []
+
+    async def forget(agent: str, runtime_session_id: str) -> None:
+        forgotten.append((agent, runtime_session_id))
+
+    settings = Settings(_env_file=None, data_dir=str(tmp_path / "data"))  # pyright: ignore[reportCallIssue]
+    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    try:
+        record, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
+        memory = settings.resolved_session_dir / "assistant" / record.runtime_session_id / "kept.jsonl"
+        memory.parent.mkdir(parents=True)
+        memory.write_text("{}")
+        await cmd_delete(settings, store, argparse.Namespace(agent="assistant", conversation_id="dm1"), forget=forget)
+        assert forgotten == [("assistant", record.runtime_session_id)] and memory.exists()
+        assert "memory files removed: 0" in capsys.readouterr().out
+
+        idle, _ = await store.get_or_create("assistant", "idle", "idle", KIND_DM)
+        long_ago = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat(timespec="seconds")
+        await asyncio.to_thread(
+            store._conn.execute, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "idle"),
+        )
+        await cmd_purge_idle(settings, store, argparse.Namespace(days=30, agent=None), forget=forget)
+        assert forgotten[-1] == ("assistant", idle.runtime_session_id)
+
+        older, _ = await store.get_or_create("assistant", "older", "older", KIND_DM)
+        await asyncio.to_thread(
+            store._conn.execute, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "older"),
+        )
+        await prepare_runtime_storage(settings.model_copy(update={"session_retention_days": 30}), store, forget=forget)
+        assert forgotten[-1] == ("assistant", older.runtime_session_id) and await store.list("assistant") == []
+    finally:
+        await store.close()

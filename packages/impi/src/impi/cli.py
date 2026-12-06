@@ -25,6 +25,7 @@ import httpx
 from pydantic import ValidationError
 
 from crucible import sessions_cli
+from crucible.config import RUNTIME_CLAUDE
 from crucible.confinement import NET_ABI, landlock_abi
 from crucible.mcp import (
     CALL_TIMEOUT_S,
@@ -45,16 +46,18 @@ from crucible.mcp import (
     with_values,
 )
 from crucible.mcp.service import default_transport, without_connection_headers
-from crucible.ports.agent import AgentSpec
+from crucible.ports.agent import AgentProfile, AgentSpec
 from crucible.ports.tasks import TaskError
 from crucible.process_scopes import AgentProcessScopes
+from crucible.profiles import CompositeProfileStore
 from crucible.profiles.errors import ProfileError
 from crucible.profiles.loader import FsProfileStore
-from crucible.runtimes.pi.auth_file import configured_providers
-from crucible.runtimes.pi.settings import request_idle_timeout_s
+from crucible.runtimes.acp import build_acp_profile
+from crucible.runtimes.acp.adapters.claude import KIND as CLAUDE_ADAPTER
 from crucible.scheduler.admin import TaskAdmin, local_time
 from crucible.scheduler.health import ALIVE, liveness
 from crucible.scheduler.triggers import from_iso, to_iso, utc_now
+from crucible.session_retention import ForgetMemory
 from crucible.skills import (
     SkillError,
     SkillLibrary,
@@ -74,7 +77,6 @@ from impi.deployment_report import (
     agents_dir_extensions,
     confinement_report,
     connections_report,
-    fallback_report,
     needs_receiver,
     network_line,
     select_specs,
@@ -83,6 +85,7 @@ from impi.deployment_report import (
 from impi.escape import EscapeError, build_plan, parse_map, render_nul, render_text
 from impi.gateways import resolve_gateway, resolve_gateways
 from impi.profiles import open_profile_stores
+from impi.runtimes import fallback_lines, kind_lookup, memory_forgetter
 from impi.skill_tools import bundled_skill
 
 # --- tiny ANSI helpers -------------------------------------------------------
@@ -996,12 +999,8 @@ def _cmd_health(args: argparse.Namespace) -> int:
         shared = shared_dirs_line(specs, settings.resolved_shared_dirs_root)
         if shared:
             _ok(shared)
-        # An agent in its own container is handed the credential file alone.
-        here, own_container = configured_providers(), configured_providers(definitions=False)
-        fallback_line, fallback_warnings = fallback_report(
-            specs, configs,
-            providers_for=lambda name: own_container if settings.agent_host_for(name)[0] else here,
-            request_timeout_for=lambda spec: request_idle_timeout_s(spec.profile_dir),
+        fallback_line, fallback_warnings = fallback_lines(
+            specs, configs, in_container=lambda name: bool(settings.agent_host_for(name)[0]),
         )
         if fallback_line:
             _ok(fallback_line)
@@ -1266,6 +1265,35 @@ def _cmd_task_status(args: argparse.Namespace) -> int:
 # --- impi sessions ------------------------------------------------------------
 
 
+def _memory_forgetter(settings: ImpiSettings) -> ForgetMemory:
+    """How this deployment's runtimes forget a conversation — by the agent's
+    profile, read as the engine reads it."""
+    user_store, engine_store = open_profile_stores(settings, SkillLibrary(settings.resolved_skills_path))
+    profiles = CompositeProfileStore([user_store, engine_store])
+
+    def spec_of(agent: str) -> AgentSpec | None:
+        try:
+            return profiles.get(agent)
+        except ProfileError:
+            return None
+
+    def profile_of(agent: str) -> AgentProfile | None:
+        spec = spec_of(agent)
+        if spec is None or spec.runtime != RUNTIME_CLAUDE:
+            return None
+        return build_acp_profile(spec, adapter=CLAUDE_ADAPTER)
+
+    return memory_forgetter(settings, kind_of=kind_lookup(spec_of), profile_of=profile_of)
+
+
+async def _sessions_delete(settings: ImpiSettings, store: Store, args: argparse.Namespace) -> None:
+    await sessions_cli.cmd_delete(settings, store, args, forget=_memory_forgetter(settings))
+
+
+async def _sessions_purge_idle(settings: ImpiSettings, store: Store, args: argparse.Namespace) -> None:
+    await sessions_cli.cmd_purge_idle(settings, store, args, forget=_memory_forgetter(settings))
+
+
 def _cmd_sessions(args: argparse.Namespace) -> int:
     """Conversation memory, on the database this engine actually writes.
 
@@ -1488,11 +1516,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     s_del.add_argument("agent")
     s_del.add_argument("conversation_id")
-    s_del.set_defaults(func=_cmd_sessions, run=sessions_cli.cmd_delete)
+    s_del.set_defaults(func=_cmd_sessions, run=_sessions_delete)
     s_purge = sessions_sub.add_parser("purge-idle", help="forget conversations idle for N+ days")
     s_purge.add_argument("--days", type=int, required=True)
     s_purge.add_argument("--agent", default=None)
-    s_purge.set_defaults(func=_cmd_sessions, run=sessions_cli.cmd_purge_idle)
+    s_purge.set_defaults(func=_cmd_sessions, run=_sessions_purge_idle)
 
     mm = sub.add_parser("mm", help="Mattermost helpers")
     mm_sub = mm.add_subparsers(dest="mm_command", required=True)

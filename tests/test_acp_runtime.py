@@ -404,3 +404,43 @@ async def test_text_before_a_tool_call_is_progress_not_the_answer(tmp_path: Path
     assert result.text == "It is you." and result.tool_calls == ["whoami"] and result.usage is None
     assert [e.text for e in events if isinstance(e, TextProgress)] == ["Let me check."]
 
+
+
+async def test_a_shared_pool_is_the_applications_to_start_and_close(tmp_path: Path) -> None:
+    from crucible.runtimes.common.pool import SessionPool
+
+    pool: SessionPool[Any] = SessionPool(capacity=2)
+    runtime = AcpRuntime(
+        ClaudeAdapter(program=str(_wrapper(tmp_path))), session_dir=str(tmp_path / "sessions"),
+        homes_dir=str(tmp_path / "homes"), extra_env={"LLM_API_KEY": "k"}, pool=pool,
+    )
+    try:
+        runtime.start()
+        assert pool._reaper_task is None  # not this driver's to start
+        result = await runtime.run_stateful(_profile(tmp_path), "assistant--c1", "one")
+        assert result.text == "echo: one" and pool.holds("assistant--c1") and runtime.stats().capacity == 2
+        await runtime.close()
+        assert pool.holds("assistant--c1")  # nor to close
+    finally:
+        await pool.close()
+    assert not pool.holds("assistant--c1")
+
+
+async def test_reset_asks_the_application_for_the_profile_of_an_agent_that_has_not_run_here(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path)
+    profile = _profile(tmp_path)
+    try:
+        await runtime.run_stateful(profile, "assistant--c1", "one")
+    finally:
+        await runtime.close()
+    [opened] = _noted(log, "new_session")
+    # A fresh process — the sessions CLI, the engine after a restart — knows
+    # the agent's profile through the application alone.
+    fresh, _ = _runtime(tmp_path, profile_of=lambda agent: profile if agent == "assistant" else None)
+    try:
+        assert fresh.has_memory("assistant", "assistant--c1")
+        await fresh.reset("assistant", "assistant--c1")
+    finally:
+        await fresh.close()
+    assert [e["sessionId"] for e in _noted(log, "delete_session")] == [opened["sessionId"]]
+    assert not fresh.has_memory("assistant", "assistant--c1")

@@ -259,3 +259,12 @@ def test_the_thinking_level_crosses_to_the_terminal_like_the_model_does(tmp_path
     spec = dataclasses.replace(_spec(settings), thinking="low")
     plan = build_plan(spec, settings, engine_owned=False, agents_path=settings.agents_path)
     assert _flag(plan.argv, "--thinking") == "low"
+
+
+def test_a_terminal_session_is_for_an_agent_on_pi_alone(tmp_path: Path) -> None:
+    import dataclasses
+
+    settings = _settings(tmp_path)
+    spec = dataclasses.replace(_spec(settings), runtime="claude")
+    with pytest.raises(EscapeError, match="agent assistant runs on claude; a terminal session is pi's alone"):
+        build_plan(spec, settings, engine_owned=False, agents_path=settings.agents_path)

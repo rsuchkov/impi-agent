@@ -112,6 +112,7 @@ def spawn_fingerprint(profile: PiProfile) -> str:
         "env_files": sorted(profile.env_files.items()),
         "inherit": list(profile.inherit),
         "inherit_all": profile.inherit_all,
+        "system_prompt_mode": profile.system_prompt_mode,
         "append_system_prompt": profile.append_system_prompt,
         "envelope_note": profile.envelope_note,
         "fallback_models": list(profile.fallback_models),
@@ -157,6 +158,7 @@ class PiRuntime:
         ui_bridge: UiBridge | None = None,
         hosts: HostRouter | None = None,
         scopes: ProcessScopes | None = None,
+        pool: SessionPool[PiRpcSession] | None = None,
     ) -> None:
         self._session_dir = session_dir
         # Surfaces a pi mid-turn interactive request (confirm/select) to a human;
@@ -192,7 +194,11 @@ class PiRuntime:
         # prove which conversation it belongs to and not merely say so.
         self._proofs = session_proofs
         self._factory = session_factory or self._spawn_session
-        self._pool: SessionPool[PiRpcSession] = SessionPool(
+        # The pool of live sessions: the driver's own with the bounds given,
+        # or one the application shares between its runtime drivers, whose
+        # bounds — and reaper, and closing — are then the application's.
+        self._owns_pool = pool is None
+        self._pool: SessionPool[PiRpcSession] = pool if pool is not None else SessionPool(
             capacity=max_concurrent_sessions,
             per_agent=max_sessions_per_agent,
             idle_ttl=idle_ttl,
@@ -329,14 +335,17 @@ class PiRuntime:
         )
 
     def start(self) -> None:
-        """AgentRuntime lifecycle: begin background maintenance (the reaper)."""
-        self.start_reaper()
+        """AgentRuntime lifecycle: begin background maintenance (the reaper) —
+        of the driver's own pool; a shared one is the application's to start."""
+        if self._owns_pool:
+            self.start_reaper()
 
     def start_reaper(self, interval: float = 60.0) -> None:
         self._pool.start_reaper(interval)
 
     async def close(self) -> None:
-        await self._pool.close()
+        if self._owns_pool:
+            await self._pool.close()
         await self._hosts.aclose()
 
     async def drop_agent_sessions(self, agent: str) -> int:
@@ -395,6 +404,7 @@ class PiRuntime:
             provider=profile.provider,
             model=profile.model,
             thinking=profile.thinking,
+            system_prompt_mode=profile.system_prompt_mode,
             append_system_prompt=_appended_system_prompt(profile),
             env=env,
             inherit=(*self._inherit, *profile.inherit),

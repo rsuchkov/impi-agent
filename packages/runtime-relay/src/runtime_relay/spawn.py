@@ -49,6 +49,8 @@ class Spawn:
     provider: str | None = None
     model: str | None = None
     thinking: str = ""
+    # In place of the runtime's own system prompt, or appended to it.
+    system_prompt_mode: str = "override"
     append_system_prompt: str = ""
     env: Mapping[str, str] = field(default_factory=dict)
     # Variable name -> file content the engine shipped. Written to a scratch
@@ -80,6 +82,7 @@ def parse(payload: object, config: HostConfig) -> Spawn:
         provider=_optional_str(payload.get(wire.KEY_PROVIDER), wire.KEY_PROVIDER),
         model=_optional_str(payload.get(wire.KEY_MODEL), wire.KEY_MODEL),
         thinking=_thinking(payload.get(wire.KEY_THINKING)),
+        system_prompt_mode=_system_prompt_mode(payload.get(wire.KEY_SYSTEM_PROMPT_MODE)),
         append_system_prompt=str(payload.get(wire.KEY_SYSTEM_SUFFIX) or ""),
         env=_env(payload.get(wire.KEY_ENV), wire.KEY_ENV),
         env_files=_env(payload.get(wire.KEY_ENV_FILES), wire.KEY_ENV_FILES),
@@ -127,9 +130,11 @@ def command_args(spawn: Spawn, *, config: HostConfig, session_dir: Path | None) 
         args += ["--session-dir", str(session_dir)]
     for extension in config.extensions:
         args += ["-e", str(extension)]
-    # The personality is the SYSTEM.md beside the profile's manifest, and no
+    # The personality is the SYSTEM.md beside the profile's manifest — in place
+    # of the runtime's own prompt, or after it when the frame says so — and no
     # AGENTS.md or CLAUDE.md is read from the working directory or above it.
-    args += ["--system-prompt", str(config.profile_dir / "SYSTEM.md"), "--no-context-files"]
+    prompt_flag = "--append-system-prompt" if spawn.system_prompt_mode == "append" else "--system-prompt"
+    args += [prompt_flag, str(config.profile_dir / "SYSTEM.md"), "--no-context-files"]
     args += ["--tools", ",".join(spawn.tools)]
     # No MCP server joins in: --tools does not remove an MCP server's tools, and
     # the runtime would connect the ones its mcp.json files name by itself.
@@ -172,6 +177,15 @@ def _strings(raw: object, field_name: str) -> tuple[str, ...]:
     if any(not isinstance(value, str) for value in values):
         raise SpawnRejected(f"{field_name} must be a list of strings")
     return tuple(str(value) for value in values)
+
+
+def _system_prompt_mode(raw: object) -> str:
+    """How the personality is handed over; absent = in place of the runtime's
+    own prompt. A word that is not a mode is refused."""
+    value = _optional_str(raw, wire.KEY_SYSTEM_PROMPT_MODE) or "override"
+    if value not in wire.SYSTEM_PROMPT_MODES:
+        raise SpawnRejected(f"{wire.KEY_SYSTEM_PROMPT_MODE}: {value!r} is not one of {', '.join(wire.SYSTEM_PROMPT_MODES)}")
+    return value
 
 
 def _thinking(raw: object) -> str:

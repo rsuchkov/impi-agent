@@ -50,9 +50,7 @@ def test_the_profile_carries_what_the_spec_says_and_the_adapter_that_runs_it() -
     assert (profile.name, profile.config_dir, profile.adapter, profile.timeout) == ("assistant", Path("agents/assistant"), "claude", 90.0)
     assert (profile.tools, profile.skills, profile.model, profile.thinking) == (("read", "bash", "whoami"), ("/skills/greeting",), "sonnet", "high")
     assert profile.system_prompt_mode == "override" and profile.envelope_note and profile.append_system_prompt == ""
-    assert build_acp_profile(_spec(), adapter="claude", system_prompt_mode="append").system_prompt_mode == "append"
-    with pytest.raises(ValueError, match="system prompt mode"):
-        build_acp_profile(_spec(), adapter="claude", system_prompt_mode="replace")
+    assert build_acp_profile(_spec(system_prompt_mode="append"), adapter="claude").system_prompt_mode == "append"
     assert require_acp_profile(profile) is profile
     with pytest.raises(TypeError):
         require_acp_profile(object())  # type: ignore[arg-type]
@@ -97,7 +95,7 @@ def test_the_fingerprint_follows_what_is_baked_in_and_not_the_timeout() -> None:
     for other in (
         build_acp_profile(_spec(tools=("read",)), adapter="claude"),
         build_acp_profile(_spec(model="opus"), adapter="claude"),
-        build_acp_profile(_spec(), adapter="claude", system_prompt_mode="append"),
+        build_acp_profile(_spec(system_prompt_mode="append"), adapter="claude"),
         narrow_acp_profile(base, tools=None, instructions="x", env=None),
         narrow_acp_profile(base, tools=None, instructions="", env={"A": "1"}),
     ):

@@ -21,7 +21,7 @@ duplication cannot drift silently.
 This module is constants only. That is what makes that test possible.
 """
 
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 
 # Endpoints.
 SESSION_PATH = "/session"
@@ -51,6 +51,10 @@ KEY_MODEL = "model"
 KEY_THINKING = "thinking"  # the runtime's thinking level; "" or absent = its default
 # The levels a spawn may name; a copy of the engine's, compared by its tests.
 THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+# How the personality is handed over; a copy of the engine's words, compared
+# by its tests. Absent = in place of the runtime's own prompt.
+KEY_SYSTEM_PROMPT_MODE = "system_prompt"
+SYSTEM_PROMPT_MODES = ("override", "append")
 KEY_SYSTEM_SUFFIX = "append_system_prompt"
 KEY_ENV = "env"
 KEY_ENV_FILES = "env_files"

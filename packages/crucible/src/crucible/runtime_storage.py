@@ -17,7 +17,7 @@ import logging
 from crucible.attachments import AttachmentStore
 from crucible.config import Settings
 from crucible.runtimes.common.memory import migrate_session_layout, move_memory_root
-from crucible.session_retention import purge_idle
+from crucible.session_retention import ForgetMemory, purge_idle
 from crucible.store.base import SessionStore
 from crucible.tool_manifests import manifests_dir
 
@@ -26,11 +26,13 @@ logger = logging.getLogger(__name__)
 
 async def prepare_runtime_storage(
     settings: Settings, sessions: SessionStore, *, attachments: AttachmentStore | None = None,
+    forget: ForgetMemory | None = None,
 ) -> None:
     """Before anything runs, so nothing live is using what is touched. Every
     step is housekeeping: a failure is said in the log and the application
     carries on serving. ``attachments``: the files a forgotten conversation
-    received go with it."""
+    received go with it; ``forget``: how its memory goes, when the runtime is
+    the one to ask (``RuntimeControl.reset``) rather than the files."""
     session_dir = settings.resolved_session_dir
     move_memory_root(settings.former_session_dir, session_dir)
     moved = migrate_session_layout(session_dir)
@@ -41,7 +43,7 @@ async def prepare_runtime_storage(
     try:
         forgotten = await purge_idle(
             session_dir, sessions, days=settings.session_retention_days,
-            manifests_dir=manifests_dir(settings.data_dir), attachments=attachments,
+            manifests_dir=manifests_dir(settings.data_dir), attachments=attachments, forget=forget,
         )
     except Exception:
         # A store that cannot answer must not keep the application from serving.

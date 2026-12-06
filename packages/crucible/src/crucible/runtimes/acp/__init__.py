@@ -20,9 +20,6 @@ from crucible.runtimes.acp.errors import (
 )
 from crucible.runtimes.acp.events import AcpResult
 from crucible.runtimes.acp.profiles import (
-    SYSTEM_PROMPT_APPEND,
-    SYSTEM_PROMPT_MODES,
-    SYSTEM_PROMPT_OVERRIDE,
     AcpProfile,
     build_acp_profile,
     narrow_acp_profile,
@@ -35,9 +32,6 @@ from crucible.runtimes.acp.session import SESSION_MAP_FILE, AcpSession
 
 __all__ = [
     "SESSION_MAP_FILE",
-    "SYSTEM_PROMPT_APPEND",
-    "SYSTEM_PROMPT_MODES",
-    "SYSTEM_PROMPT_OVERRIDE",
     "AcpError",
     "AcpProcessError",
     "AcpProfile",

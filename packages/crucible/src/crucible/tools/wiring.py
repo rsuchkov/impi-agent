@@ -14,7 +14,7 @@ A convenience for composition roots; an app may wire the registry, runner and se
 
 import logging
 import secrets
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 
 from crucible.approvals.ports import ToolApproving
@@ -33,7 +33,12 @@ from crucible.ports.delegation import DelegationService
 from crucible.ports.tasks import TaskService
 from crucible.ports.telemetry import CONTENT_NONE, Telemetry
 from crucible.ports.turn import TurnScopes
-from crucible.tool_manifests import MANIFEST_ENV, manifest_path, manifests_dir
+from crucible.tool_manifests import (
+    DEFERRED_ENV,
+    MANIFEST_ENV,
+    manifest_path,
+    manifests_dir,
+)
 from crucible.tools.base import (
     CAP_CHAT_ADMIN,
     CAP_CONFIRMATION,
@@ -59,6 +64,22 @@ logger = logging.getLogger(__name__)
 # *proved* is proved by a token or a certificate instead. Part of the engine's
 # public surface to whatever runs inside an agent, so it does not change lightly.
 AGENT_NAME_ENV = "AGENT_NAME"
+# How a process reaches the HTTP door: where it is and the agent's token for
+# it — with the manifest it reads the tools from and the names held back,
+# these are the door's variables. A runtime whose driver serves the tools on
+# its own connection is started without them (``without_door``).
+URL_ENV = "TOOL_URL"
+TOKEN_ENV = "TOOL_TOKEN"
+DOOR_ENV = frozenset({URL_ENV, TOKEN_ENV, MANIFEST_ENV, DEFERRED_ENV})
+
+
+def without_door(env: Mapping[str, str] | None) -> dict[str, str] | None:
+    """``env`` for a process that does not call the HTTP door: the door's own
+    variables left out, the rest — a directory, a model key — kept. None stays
+    None (no tools at all)."""
+    if env is None:
+        return None
+    return {name: value for name, value in env.items() if name not in DOOR_ENV}
 
 
 def _gate_tools(
@@ -243,7 +264,7 @@ class ToolWiring:
                 spec.name, name, ", ".join(sorted(missing)),
             )
         self.allowlists[spec.name] = frozenset(advertised)
-        self.add_env(spec.name, {"TOOL_URL": self._tools.server_url, "TOOL_TOKEN": token})
+        self.add_env(spec.name, {URL_ENV: self._tools.server_url, TOKEN_ENV: token})
 
     def withdraw(self, names: Collection[str]) -> None:
         """Take tools away from every agent that had them and rewrite the

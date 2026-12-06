@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from crucible.confinement import ProcessScope
+from crucible.ports.agent.spec import SYSTEM_PROMPT_OVERRIDE
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,9 @@ class SpawnRequest:
     model: str | None = None
     # The runtime's thinking level; "" = not set, the runtime's default.
     thinking: str = ""
+    # How SYSTEM.md is handed over: in place of the runtime's own system prompt
+    # or after it (the port's ``SYSTEM_PROMPT_MODES``).
+    system_prompt_mode: str = SYSTEM_PROMPT_OVERRIDE
     append_system_prompt: str = ""
     # Env GRANTED to the process, on top of whatever the host's own environment
     # is. Explicit rather than "everything this process happens to hold": with a

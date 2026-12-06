@@ -643,3 +643,46 @@ def test_a_trust_may_let_its_tasks_outlive_the_turn(tmp_path: Path) -> None:
     _write_agent(tmp_path / "b", "assistant", _yaml_with_runtime("  trusted_agents:\n    jira: {outlives_turn: yes please}\n"))
     with pytest.raises(ProfileError, match="outlives_turn must be true or false"):
         FsProfileStore(tmp_path / "b", library=None).get("assistant")
+
+
+# --- which runtime, and how it is handed the personality ----------------------------
+
+
+def test_the_runtime_word_is_checked_against_the_applications_and_defaults_to_its_own(tmp_path: Path) -> None:
+    _write_agent(tmp_path, "assistant", GOOD_YAML)
+    _write_agent(tmp_path, "coder", GOOD_YAML.replace("assistant", "coder") + "  kind: other\n")
+    store = FsProfileStore(tmp_path, library=None, runtimes=("one", "other"), default_runtime="one")
+    assert store.get("assistant").runtime == "one"
+    assert store.get("coder").runtime == "other"
+    # The default counts as a word even when the list does not repeat it.
+    only = FsProfileStore(tmp_path, library=None, runtimes=("other",), default_runtime="one")
+    assert (only.get("assistant").runtime, only.get("coder").runtime) == ("one", "other")
+
+
+def test_a_runtime_word_the_application_has_not_is_refused(tmp_path: Path) -> None:
+    _write_agent(tmp_path, "assistant", GOOD_YAML + "  kind: nowhere\n")
+    with pytest.raises(ProfileError, match="runtime.kind 'nowhere' is not one of the runtimes here: one, other"):
+        FsProfileStore(tmp_path, library=None, runtimes=("one", "other"), default_runtime="one")
+    # An application that offers no choice says so, and still refuses the word.
+    with pytest.raises(ProfileError, match="runs agents on one runtime"):
+        FsProfileStore(tmp_path, library=None)
+
+
+def test_an_application_with_one_runtime_leaves_the_word_empty(tmp_path: Path) -> None:
+    _write_agent(tmp_path, "assistant", GOOD_YAML)
+    assert FsProfileStore(tmp_path, library=None).get("assistant").runtime == ""
+
+
+def test_the_system_prompt_mode_is_override_unless_the_profile_says_append(tmp_path: Path) -> None:
+    _write_agent(tmp_path, "assistant", GOOD_YAML)
+    _write_agent(tmp_path, "coder", GOOD_YAML.replace("assistant", "coder") + "  system_prompt: append\n")
+    store = FsProfileStore(tmp_path, library=None)
+    assert store.get("assistant").system_prompt_mode == "override"
+    assert store.get("coder").system_prompt_mode == "append"
+    assert build_pi_profile(store.get("coder")).system_prompt_mode == "append"
+
+
+def test_a_system_prompt_mode_that_is_not_one_is_refused(tmp_path: Path) -> None:
+    _write_agent(tmp_path, "assistant", GOOD_YAML + "  system_prompt: replace\n")
+    with pytest.raises(ProfileError, match="runtime.system_prompt: system prompt mode 'replace' is not one of override, append"):
+        FsProfileStore(tmp_path, library=None)
