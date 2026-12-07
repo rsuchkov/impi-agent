@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.63.0 — 2026-12-07
+
 - **The engine's tools behind one service, whichever door a call comes
   through.** `ToolRunner` (`crucible.tools.runner`) is what every tool call
   goes through — the agent's allowlist, the conversation's, the gateway's
