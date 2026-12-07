@@ -118,7 +118,10 @@ claude-agent-acp is not installed, or not on PATH (CLAUDE_ACP_BIN)` means the
 adapter is missing — the engine image ships it, a checkout installs it. A
 `claude` agent cannot have a container of its own or an `impi escape` session
 yet; both refuse and say so, and `impi agent sync` leaves it in the engine's
-process with a note.
+process with a note. A pi agent with a container moved to `claude` keeps its
+`AGENTS_HOST_TOKEN__<AGENT>` in `.env`: the log says `agent <name> is not
+started: it runs on claude, which cannot run in a container of its own yet`
+until that line is removed.
 
 ## 2. Turns fail
 
