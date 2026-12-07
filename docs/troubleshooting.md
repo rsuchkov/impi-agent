@@ -461,7 +461,7 @@ backend the deployment configured, so they answer the same either way; see
 [storage.md](storage.md). To list or clean up sessions:
 
 ```bash
-impi sessions list                       # every conversation, with its file count
+impi sessions list                       # every conversation, and whether its memory is kept
 impi sessions delete <agent> <conv>      # forget one
 impi sessions purge-idle --days 30       # forget everything idle that long
 ```

@@ -511,7 +511,8 @@ async def test_reset_of_a_conversation_whose_session_is_not_live_opens_one_to_de
     [opened] = _noted(log, "new_session")
     assert [e["sessionId"] for e in _noted(log, "resume_session")] == [opened["sessionId"]]
     assert [e["sessionId"] for e in _noted(log, "delete_session")] == [opened["sessionId"]]
-    assert not (tmp_path / "sessions" / "assistant" / "assistant--c1" / SESSION_MAP_FILE).exists()
+    # The conversation's directory goes with the note, as a pi conversation's does with its files.
+    assert not (tmp_path / "sessions" / "assistant" / "assistant--c1").exists()
 
 
 async def test_an_adapter_without_a_login_is_unavailable(tmp_path: Path) -> None:

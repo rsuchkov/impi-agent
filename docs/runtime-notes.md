@@ -380,9 +380,11 @@ Claude Code calls Anthropic, retries on its own, and the engine's model proxy
 does not reach it yet.
 
 **Forgetting.** `reset` deletes the session on the adapter's side
-(`session/delete`) and then the engine's note of it; the retention sweep and
-`impi sessions delete`/`purge-idle` go the same way. An agent that has not run
-since the engine started has no session to open — the note goes, the
+(`session/delete`) and then the engine's note of it, the conversation's
+directory with it; the retention sweep and
+`impi sessions delete`/`purge-idle` go the same way, opening a session for
+the purpose from the agent's profile when none is live. An agent whose
+profile is gone or does not load has no session to open — the note goes, the
 transcript stays in the home, and the log says so.
 
 ### Signing in

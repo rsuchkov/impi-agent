@@ -7,6 +7,7 @@ runtime's is the adapter — which program, in which home — and the session it
 opens over the process's stdio.
 """
 
+import contextlib
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Sequence
@@ -203,9 +204,10 @@ class AcpRuntime:
     async def reset(self, agent: str, session_id: str) -> None:
         """Forget the conversation: the adapter's session goes (``session/delete``
         on the live session, or on one opened for the purpose), then the
-        engine's note of it. Without a profile to open a session with — the
-        agent has not run since the engine started — the note alone goes, and
-        the adapter's transcript is left in its home."""
+        engine's note of it and the conversation's directory. Without a
+        profile to open a session with — the agent has not run here and the
+        application has none for it (removed, or its profile does not load) —
+        the note alone goes, and the adapter's transcript is left in its home."""
         session_id = safe_session_id(session_id)
         await self.cancel(session_id)
         profile = self._profiles.get(agent) or self._known_profile(agent)
@@ -219,12 +221,14 @@ class AcpRuntime:
                 logger.warning("agent %s: session %s was not deleted on the adapter's side: %s", agent, session_id, exc)
         elif profile is None and self._map_of(agent, session_id).is_file():
             logger.warning(
-                "agent %s has not run since the engine started; conversation %s is forgotten here, "
+                "agent %s has no profile to open a session with; conversation %s is forgotten here, "
                 "its transcript stays in the adapter's home", agent, session_id,
             )
         async with self._pool.lock(session_id):
             await self._pool.drop(session_id)
             self._map_of(agent, session_id).unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # gone already, or holds something not ours
+                conversation_memory_dir(self._session_dir, agent, session_id).rmdir()
         logger.info("reset session %s", session_id)
 
     async def join_turn(self, session_id: str, text: str) -> bool:

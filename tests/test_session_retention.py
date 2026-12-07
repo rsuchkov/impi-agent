@@ -192,6 +192,33 @@ def test_the_applications_model_definitions_reach_the_agent_directory_once(
     assert "no model definitions" in caplog.text
 
 
+async def test_the_list_says_whether_a_conversation_s_memory_is_kept_whatever_keeps_it(tmp_path: Path, capsys) -> None:
+    """A runtime's own memory files and a runtime's note of memory kept elsewhere
+    alike: a conversation's directory holding anything is memory kept."""
+    import argparse
+
+    from crucible.sessions_cli import cmd_list
+
+    settings = Settings(_env_file=None, data_dir=str(tmp_path / "data"))  # pyright: ignore[reportCallIssue]
+    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    try:
+        files, _ = await store.get_or_create("assistant", "files", "files", KIND_DM)
+        noted, _ = await store.get_or_create("assistant", "noted", "noted", KIND_DM)
+        await store.get_or_create("assistant", "bare", "bare", KIND_DM)
+        emptied, _ = await store.get_or_create("assistant", "emptied", "emptied", KIND_DM)
+        for record, name in ((files, f"2026-01-01_{files.runtime_session_id}.jsonl"), (noted, "note.json")):
+            kept = settings.resolved_session_dir / "assistant" / record.runtime_session_id / name
+            kept.parent.mkdir(parents=True)
+            kept.write_text("{}")
+        (settings.resolved_session_dir / "assistant" / emptied.runtime_session_id).mkdir(parents=True)
+
+        await cmd_list(settings, store, argparse.Namespace(agent=None))
+    finally:
+        await store.close()
+    said = {line.split()[2]: line.split()[-1] for line in capsys.readouterr().out.splitlines()}
+    assert said == {"files": "memory=yes", "noted": "memory=yes", "bare": "memory=no", "emptied": "memory=no"}
+
+
 async def test_deleting_a_conversation_by_hand_takes_its_manifest_too(tmp_path: Path, capsys) -> None:
     import argparse
 
@@ -208,6 +235,9 @@ async def test_deleting_a_conversation_by_hand_takes_its_manifest_too(tmp_path: 
         manifest = session_manifest_path(tmp_path / "data" / "tool-manifests", "assistant", record.runtime_session_id)
         manifest.parent.mkdir(parents=True)
         manifest.write_text("[]")
+        memory = settings.resolved_session_dir / "assistant" / record.runtime_session_id / f"1_{record.runtime_session_id}.jsonl"
+        memory.parent.mkdir(parents=True)
+        memory.write_text("{}")
         files = AttachmentStore(settings.resolved_attachments_dir, max_bytes=1024)
         (attachment,) = await files.save_many("assistant", "dm1", [IncomingFile("a.pdf", b"a", "application/pdf", key="f1")])
         # An agent that keeps one conversation per asking conversation keeps one for this: it goes too — the
@@ -222,12 +252,12 @@ async def test_deleting_a_conversation_by_hand_takes_its_manifest_too(tmp_path: 
 
         await cmd_delete(settings, store, argparse.Namespace(agent="assistant", conversation_id="dm1"))
 
-        assert not manifest.exists()
+        assert not manifest.exists() and not memory.parent.exists()
         assert not Path(attachment.path).exists()  # the files it received went with it
         assert not Path(asked_file.path).exists()
         assert {r.conversation_id for r in await store.list("jira")} == {other_key}
         out = capsys.readouterr().out
-        assert "deleted assistant/dm1" in out and "deleted jira's conversation for it" in out
+        assert "deleted assistant/dm1 (memory: forgotten," in out and "deleted jira's conversation for it" in out
         # purge-idle by hand takes the files of what it forgets, the same way.
         from crucible.sessions_cli import cmd_purge_idle
 
@@ -302,7 +332,12 @@ async def test_memory_is_forgotten_through_the_runtime_when_the_application_says
         memory.write_text("{}")
         await cmd_delete(settings, store, argparse.Namespace(agent="assistant", conversation_id="dm1"), forget=forget)
         assert forgotten == [("assistant", record.runtime_session_id)] and memory.exists()
-        assert "memory files removed: 0" in capsys.readouterr().out
+        # What there was is said whichever way it went: the runtime was asked to forget memory kept here.
+        assert "(memory: forgotten," in capsys.readouterr().out
+        bare, _ = await store.get_or_create("assistant", "bare", "bare", KIND_DM)
+        await cmd_delete(settings, store, argparse.Namespace(agent="assistant", conversation_id="bare"), forget=forget)
+        assert forgotten[-1] == ("assistant", bare.runtime_session_id)
+        assert "(memory: none kept," in capsys.readouterr().out
 
         idle, _ = await store.get_or_create("assistant", "idle", "idle", KIND_DM)
         long_ago = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat(timespec="seconds")

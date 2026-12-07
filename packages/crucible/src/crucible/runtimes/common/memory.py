@@ -53,6 +53,15 @@ def session_files(session_dir: Path, agent: str, session_id: str) -> list[Path]:
     return sorted(conversation_memory_dir(session_dir, agent, session_id).glob(f"*_{session_id}.*"))
 
 
+def memory_kept(session_dir: Path, agent: str, session_id: str) -> bool:
+    """Whether the conversation's directory holds anything — whatever the
+    runtime keeps there: its memory itself, or its note of where that is. A
+    conversation with nothing there starts over on its next turn, whichever
+    runtime it is on."""
+    directory = conversation_memory_dir(session_dir, agent, session_id)
+    return directory.is_dir() and any(path.is_file() for path in directory.iterdir())
+
+
 def forget_conversation_memory(session_dir: Path, agent: str, session_id: str) -> int:
     """Delete one conversation's memory, its directory with it. Returns how
     many files went."""

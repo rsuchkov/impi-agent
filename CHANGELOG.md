@@ -57,8 +57,14 @@ when a release is cut, and `impi update` shows the target version's section.
   command line, and a confined process reaches the tool server's port and
   binds none), forgets a conversation the way its
   runtime does — a Claude session is deleted on the adapter's side, by the
-  retention sweep, by `impi sessions delete` and `purge-idle` alike — and
-  keeps the adapters' own files under `{DATA_DIR}/homes`. An agent asking for
+  retention sweep, by `impi sessions delete` and `purge-idle` alike, the
+  conversation's directory with the engine's note of it — and
+  keeps the adapters' own files under `{DATA_DIR}/homes`. `impi sessions list`
+  says whether a conversation's memory is kept (`memory=yes|no`, whichever
+  runtime keeps it, in place of `pi_files=N`, which a `claude` conversation
+  never had), and `impi sessions delete` whether there was memory to forget
+  (`memory: forgotten|none kept` — it said `0` files for every agent once
+  forgetting went through the runtimes). An agent asking for
   what its runtime has not (`loop_guard` on `claude`, …) is not started, the
   reason in the log, and a reload keeps its running config; a `claude` agent
   can have neither a container of its own nor a terminal session
@@ -140,7 +146,8 @@ when a release is cut, and `impi update` shows the target version's section.
   `tool_named` and `model_named`, `session_meta` takes the skills kit,
   `PromptTurn`/`tool_name`/`choose_permission` take the adapter;
   `link_skills` and `skills_kit` live in `runtimes/common/homes`;
-  `memory_forgetter(settings, spec_of=)`.
+  `memory_forgetter(settings, spec_of=)`; `memory_kept` in
+  `runtimes/common/memory`.
 
 ## v0.62.0 — 2026-12-06
 
