@@ -24,6 +24,7 @@ from crucible.ports.agent.runtime import (
     RuntimeStats,
     SessionProofs,
 )
+from crucible.ports.agent.ui import UiBridge
 from crucible.runtimes.acp.adapters import Adapter
 from crucible.runtimes.acp.errors import AcpUnavailable
 from crucible.runtimes.acp.events import AcpResult
@@ -79,6 +80,7 @@ class AcpRuntime:
         version: str = "",
         pool: SessionPool[AcpSession] | None = None,
         profile_of: Callable[[str], AgentProfile | None] | None = None,
+        ui_bridge: UiBridge | None = None,
     ) -> None:
         if not session_dir or not homes_dir:
             raise ValueError("AcpRuntime needs session_dir (where it notes each conversation's session) and homes_dir (the adapters' homes)")
@@ -93,6 +95,9 @@ class AcpRuntime:
         # asks for beside the agent's token (the profile's ``tool_door``);
         # None = the server keeps no proofs.
         self._proofs = session_proofs
+        # Where a form the model puts to the person is asked: a card in the
+        # conversation. None = nobody to ask, and no form is offered.
+        self._ui = ui_bridge
         # Forwarded into every process: what the engine grants its agents (the
         # model key among it, which the adapter puts under its own name).
         self._extra_env = extra_env or {}
@@ -310,7 +315,7 @@ class AcpRuntime:
         session = AcpSession(
             process, profile=profile, adapter=self._adapter, session_id=safe_id or "",
             memory_dir=memory_dir, cwd=working_dir, skills_kit=kit, process_scope=scope, version=self._version,
-            engine_server=engine_server, proof_session_id=proof_id,
+            engine_server=engine_server, proof_session_id=proof_id, ui_bridge=self._ui,
         )
         try:
             await session.open()

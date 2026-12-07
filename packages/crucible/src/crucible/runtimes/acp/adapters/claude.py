@@ -30,7 +30,10 @@ KIND = "claude"
 DEFAULT_PROGRAM = "claude-agent-acp"
 
 # The port's built-in tool words, and the SDK tool each is in Claude Code.
-# ``find`` and ``ls`` are both ``Glob``: the one tool lists and finds.
+# ``find`` and ``ls`` are both ``Glob``: the one tool lists and finds;
+# ``ask_user_confirm`` is ``AskUserQuestion``, a question with choices that the
+# adapter puts to the client as a form — enabled only for a client that says
+# it fills forms.
 BUILTINS: Mapping[str, str] = {
     "read": "Read",
     "write": "Write",
@@ -41,6 +44,7 @@ BUILTINS: Mapping[str, str] = {
     "ls": "Glob",
     "web_search": "WebSearch",
     "web_fetch": "WebFetch",
+    "ask_user_confirm": "AskUserQuestion",
 }
 # The tool that runs a skill: added when the agent has any, since a skill
 # that cannot be invoked is not a skill.

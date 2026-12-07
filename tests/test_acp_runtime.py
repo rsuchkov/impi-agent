@@ -26,6 +26,7 @@ from crucible.ports.agent.events import (
     ToolStarted,
 )
 from crucible.ports.agent.runtime import PromptImage
+from crucible.ports.agent.ui import UiOutcome, UiRequest
 from crucible.ports.tool_service import ToolDoor
 from crucible.runtimes.acp import (
     SESSION_MAP_FILE,
@@ -389,11 +390,11 @@ async def test_a_turn_past_its_timeout_is_cancelled_and_the_session_kept(tmp_pat
 
 
 async def test_a_cancelled_turn_ends_with_what_it_had(tmp_path: Path) -> None:
-    runtime, _ = _runtime(tmp_path)
+    runtime, log = _runtime(tmp_path)
     profile = _profile(tmp_path)
     try:
         turn = asyncio.create_task(runtime.run_stateful(profile, "assistant--c1", "sleep 30"))
-        await asyncio.sleep(0.5)
+        await _wait_for(log, "prompt")
         assert await runtime.cancel("assistant--c1") is True
         result = await turn
         assert result.stop_reason == "cancelled" and result.text == ""
@@ -631,3 +632,107 @@ async def test_reset_asks_the_application_for_the_profile_of_an_agent_that_has_n
         await fresh.close()
     assert [e["sessionId"] for e in _noted(log, "delete_session")] == [opened["sessionId"]]
     assert not fresh.has_memory("assistant", "assistant--c1")
+
+
+class _Person:
+    """A UiBridge that answers as told, in order, and keeps what it was asked."""
+
+    def __init__(self, *answers: UiOutcome) -> None:
+        self.asked: list[tuple[str, UiRequest]] = []
+        self._answers = list(answers)
+
+    async def request(self, runtime_session_id: str, req: UiRequest) -> UiOutcome:
+        self.asked.append((runtime_session_id, req))
+        return self._answers.pop(0) if self._answers else UiOutcome(cancelled=True)
+
+
+def _ask(*questions: dict[str, Any], **spec: Any) -> str:
+    return "ask " + json.dumps({"questions": list(questions), **spec})
+
+
+_WHICH_DB = {"question": "Which database?", "header": "DB", "options": ["Postgres", "SQLite"]}
+
+
+async def test_a_question_the_model_asks_is_put_to_the_person_and_answered(tmp_path: Path) -> None:
+    person = _Person(UiOutcome(value="SQLite"))
+    runtime, log = _runtime(tmp_path, ui_bridge=person)
+    profile = _profile(tmp_path, tools=("read", "ask_user_confirm"))
+    try:
+        result = await runtime.run_stateful(profile, "assistant--c1", _ask(_WHICH_DB))
+    finally:
+        await runtime.close()
+    # The adapter is told forms can be filled, and the model has the tool.
+    assert _noted(log, "initialize")[0]["clientCapabilities"]["elicitation"] == {"form": {}}
+    assert "AskUserQuestion" in _noted(log, "new_session")[0]["meta"]["claudeCode"]["options"]["tools"]
+    # One card in the conversation, in the question's words; the pick's value back.
+    assert [(sid, req.method, req.title, req.options) for sid, req in person.asked] == [
+        ("assistant--c1", "select", "Which database?", ("Postgres", "SQLite")),
+    ]
+    assert result.text == 'answered: {"action": "accept", "content": {"question_0": "SQLite"}}'
+
+
+async def test_the_turn_s_clock_stands_while_the_person_answers(tmp_path: Path) -> None:
+    class _Slow(_Person):
+        async def request(self, runtime_session_id: str, req: UiRequest) -> UiOutcome:
+            await asyncio.sleep(1.5)
+            return await super().request(runtime_session_id, req)
+
+    runtime, _ = _runtime(tmp_path, ui_bridge=_Slow(UiOutcome(value="Postgres")))
+    profile = _profile(tmp_path, tools=("ask_user_confirm",), timeout=1.0)
+    try:
+        result = await runtime.run_stateful(profile, "assistant--c1", _ask(_WHICH_DB))
+    finally:
+        await runtime.close()
+    assert result.text == 'answered: {"action": "accept", "content": {"question_0": "Postgres"}}'
+
+
+async def test_each_field_of_a_form_is_a_question_of_its_own(tmp_path: Path) -> None:
+    person = _Person(UiOutcome(value="Postgres"), UiOutcome(value="logs"), UiOutcome(confirmed=True))
+    runtime, _ = _runtime(tmp_path, ui_bridge=person)
+    profile = _profile(tmp_path, tools=("ask_user_confirm",))
+    sources = {"question": "What to read?", "header": "Src", "options": ["logs", "metrics"], "multiSelect": True}
+    try:
+        result = await runtime.run_stateful(profile, "assistant--c1", _ask(_WHICH_DB, sources, flag="Go ahead?"))
+    finally:
+        await runtime.close()
+    assert [(req.method, req.title or req.message) for _, req in person.asked] == [
+        ("select", "Which database?"), ("select", "What to read?"), ("confirm", "Go ahead?"),
+    ]
+    assert json.loads(result.text.removeprefix("answered: ")) == {
+        "action": "accept", "content": {"question_0": "Postgres", "question_1": ["logs"], "flag": True},
+    }
+
+
+async def test_a_form_is_declined_unless_the_person_answers_a_question_of_the_model_s(tmp_path: Path) -> None:
+    declined = 'answered: {"action": "decline"}'
+    # Nobody answers (the card timed out): declined, the model told so.
+    person = _Person()
+    runtime, _ = _runtime(tmp_path, ui_bridge=person)
+    asking = _profile(tmp_path, tools=("ask_user_confirm",))
+    try:
+        assert (await runtime.run_stateful(asking, "assistant--c1", _ask(_WHICH_DB))).text == declined
+        assert len(person.asked) == 1
+        # A pick the form did not offer.
+        person._answers.append(UiOutcome(value="MySQL"))
+        assert (await runtime.run_stateful(asking, "assistant--c1", _ask(_WHICH_DB))).text == declined
+        # The program's own question, of no call: not the person's to answer.
+        assert (await runtime.run_stateful(asking, "assistant--c1", _ask(_WHICH_DB, tool=None))).text == declined
+        # A call of a tool the profile does not allow.
+        other = _profile(tmp_path, tools=("read",))
+        assert (await runtime.run_stateful(other, "assistant--c2", _ask(_WHICH_DB))).text == declined
+        # A run with no conversation has nobody to ask.
+        assert (await runtime.run_stateless(asking, _ask(_WHICH_DB))).text == declined
+    finally:
+        await runtime.close()
+    assert len(person.asked) == 2
+
+
+async def test_without_a_person_to_ask_no_form_is_offered(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path)
+    profile = _profile(tmp_path, tools=("ask_user_confirm",))
+    try:
+        result = await runtime.run_stateful(profile, "assistant--c1", _ask(_WHICH_DB))
+    finally:
+        await runtime.close()
+    assert "elicitation" not in _noted(log, "initialize")[0]["clientCapabilities"]
+    assert result.text == 'answered: {"action": "decline"}'

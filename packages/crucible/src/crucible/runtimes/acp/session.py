@@ -4,8 +4,9 @@ One session = one conversation = one adapter process with one ACP session open
 in it. The engine is the ACP *client*: it opens the session (new, or resumed
 from the id it remembered for the conversation), sends each turn as a prompt,
 answers the adapter's questions on the way — may this tool run, what does the
-engine's tool server say — and reads the turn's result off the prompt's
-response. Only one turn runs at a time; the pool serialises the rest.
+person say to a form the model put to them — and reads the turn's result off
+the prompt's response. Only one turn runs at a time; the pool serialises the
+rest.
 
 The engine's tools reach the model through the tool server, as an MCP server
 the session is told about (``engine_server``): the HTTP door pi's bridge posts
@@ -27,11 +28,15 @@ from typing import Any, cast
 from acp import PROTOCOL_VERSION, Client, RequestError
 from acp.client.connection import ClientSideConnection
 from acp.schema import (
+    AcceptElicitationResponse,
     AcpMcpServer,
     AllowedOutcome,
     ClientCapabilities,
     DeclineElicitationResponse,
     DeniedOutcome,
+    ElicitationCapabilities,
+    ElicitationFormCapabilities,
+    ElicitationFormSessionMode,
     HttpMcpServer,
     ImageContentBlock,
     Implementation,
@@ -46,6 +51,7 @@ from crucible.confinement import ProcessScope
 from crucible.ports.agent.envelope import ENVELOPE_NOTE
 from crucible.ports.agent.runtime import EventCallback, PromptImage
 from crucible.ports.agent.spec import SYSTEM_PROMPT_FILE
+from crucible.ports.agent.ui import UiBridge, UiOutcome
 from crucible.private_files import private_dir, write_private
 from crucible.runtimes.acp.adapters import Adapter
 from crucible.runtimes.acp.errors import (
@@ -56,6 +62,7 @@ from crucible.runtimes.acp.errors import (
     AcpUnavailable,
 )
 from crucible.runtimes.acp.events import AcpResult, PromptTurn
+from crucible.runtimes.acp.forms import form_questions
 from crucible.runtimes.acp.permissions import choose_permission, tool_name
 from crucible.runtimes.acp.profiles import AcpProfile
 from crucible.runtimes.common.limits import (
@@ -116,6 +123,7 @@ class AcpSession:
         version: str = "",
         engine_server: HttpMcpServer | None = None,
         proof_session_id: str = "",
+        ui_bridge: UiBridge | None = None,
     ) -> None:
         self._process = process
         self._profile = profile
@@ -137,6 +145,9 @@ class AcpSession:
         # process (the pool's to do): the conversation's id, or a memoryless
         # run's own.
         self.proof_session_id = proof_session_id
+        # How a form the model puts to the person reaches them; None = no
+        # person to ask, and the adapter is not told forms can be filled.
+        self._ui = ui_bridge
         # The runtime's own names for the built-ins the profile allows: what a
         # permission request is answered from.
         self._allowed = frozenset(adapter.builtin_tools(profile.tools, skills=bool(profile.skills)))
@@ -229,7 +240,10 @@ class AcpSession:
         try:
             init = await conn.initialize(
                 protocol_version=PROTOCOL_VERSION,
-                client_capabilities=ClientCapabilities(terminal=False),
+                client_capabilities=ClientCapabilities(
+                    terminal=False,
+                    elicitation=ElicitationCapabilities(form=ElicitationFormCapabilities()) if self._ui is not None else None,
+                ),
                 client_info=Implementation(name=CLIENT_NAME, version=self._version or UNVERSIONED),
             )
         except (RequestError, ConnectionError, OSError) as exc:
@@ -360,6 +374,44 @@ class AcpSession:
         logger.info("agent %s: tool %s: %s", self._profile.name, name, kind)
         return RequestPermissionResponse(outcome=AllowedOutcome(option_id=chosen))
 
+    async def form(self, message: str, mode: Any) -> AcceptElicitationResponse | DeclineElicitationResponse:
+        """A form the adapter asks the person to fill. Put to them only when it
+        is the model's, through a tool its allowlist names — a call of the
+        turn in flight, of a tool the profile allows; the program's own
+        questions (another model to fall back to, a file to fetch) are not
+        the person's to answer here, and what the agent may do is the
+        profile's to say. Each question is one card, the turn's clock stopped
+        meanwhile; a question left unanswered declines the form, which the model
+        is told as the person not answering."""
+        turn = self._turn
+        call_id = mode.tool_call_id if isinstance(mode, ElicitationFormSessionMode) else None
+        started = turn.tool_started.get(call_id) if turn is not None and call_id else None
+        if not isinstance(mode, ElicitationFormSessionMode) or mode.session_id != self._acp_session_id:
+            logger.info("agent %s: a form not of this session; declined", self._profile.name)
+            return DeclineElicitationResponse(action="decline")
+        if started is None or started[0] not in self._allowed:
+            logger.info("agent %s: a form of no tool the agent may use (%s); declined", self._profile.name, call_id or "none")
+            return DeclineElicitationResponse(action="decline")
+        questions = form_questions(message, mode.requested_schema)
+        if self._ui is None or not self._session_id or not questions:
+            logger.info("agent %s: tool %s: a form with no person or no question to put; declined", self._profile.name, started[0])
+            return DeclineElicitationResponse(action="decline")
+        content: dict[str, Any] = {}
+        async with self.pause_clock():
+            for question in questions:
+                try:
+                    outcome = await self._ui.request(self._session_id, question.request(f"{call_id}:{question.key}"))
+                except Exception:
+                    logger.exception("agent %s: the question could not be put; declined", self._profile.name)
+                    outcome = UiOutcome(cancelled=True)
+                value = question.answer(outcome)
+                if value is None:
+                    logger.info("agent %s: tool %s: the person did not answer", self._profile.name, started[0])
+                    return DeclineElicitationResponse(action="decline")
+                content[question.key] = value
+        logger.info("agent %s: tool %s: answered", self._profile.name, started[0])
+        return AcceptElicitationResponse(action="accept", content=content)
+
     async def update(self, session_id: str, update: Any) -> None:
         turn = self._turn
         if turn is None or session_id != self._acp_session_id:
@@ -482,10 +534,10 @@ class _EngineSide:
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         await self._session.update(session_id, update)
 
-    async def create_elicitation(self, **kwargs: Any) -> DeclineElicitationResponse:
-        # A form or a link to follow is a person's to answer, and no person is
-        # at this end: declined, and the model is told as much by the adapter.
-        return DeclineElicitationResponse()
+    async def create_elicitation(
+        self, message: str, mode: Any, **kwargs: Any,
+    ) -> AcceptElicitationResponse | DeclineElicitationResponse:
+        return await self._session.form(message, mode)
 
     async def complete_elicitation(self, elicitation_id: str, **kwargs: Any) -> None:
         return None

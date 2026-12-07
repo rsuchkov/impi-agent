@@ -207,7 +207,9 @@ conversation's ACP session — the handshake, the system prompt (the profile's
 `SYSTEM.md`, in place of the program's own or after it), a prompt and its
 updates read into the port's turn events (`events`), the program's permission
 questions answered from the engine's allowlist once either way (`permissions`),
-a session resumed by the id the engine keeps beside the conversation's memory;
+a form the model puts to the person (an ACP elicitation) asked through the
+`UiBridge` port, a card a question (`forms`), a session resumed by the id the
+engine keeps beside the conversation's memory;
 the engine's tools reach the model as an MCP server at the tool server
 (`POST /mcp`, `crucible.tools.mcp_route`), the session told where with the
 agent's token and the process's session proof (`AcpProfile.tool_door`, a

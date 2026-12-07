@@ -150,8 +150,12 @@ each runtime has its own names for them, and the adapter translates:
 | `grep` | `grep` | `Grep` |
 | `find`, `ls` | `find`, `ls` | `Glob` (the one tool lists and finds) |
 | `web_search`, `web_fetch` | — (a browser is a skill, [browsing](skills.md)) | `WebSearch`, `WebFetch` |
+| `ask_user_confirm` | the engine's yes/no card | `AskUserQuestion` (a question with choices) |
 
-A skill needs `read` and `bash` on both; on `claude` the adapter adds its
+`ask_user_confirm` asks the person mid-turn and waits for the answer: on pi a
+yes/no card; on `claude` Claude Code's own question tool, each question a card
+of its choices — on a gateway someone can click back from, either way
+([runtime-notes.md](runtime-notes.md#claude-code-acp)). A skill needs `read` and `bash` on both; on `claude` the adapter adds its
 `Skill` tool when the agent has any, and the engine hands the agent's skills
 to Claude Code as a plugin of its own, under the agent's name
 (`<agent>:<skill>` to the model).

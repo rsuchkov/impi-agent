@@ -30,7 +30,11 @@ when a release is cut, and `impi update` shows the target version's section.
   session resumed by the id the engine keeps under `{DATA_DIR}/sessions`, a
   message joined to the turn read when the model begins a message after it
   (the adapter interrupts the answer being written, which goes out as it
-  stands, and echoes nothing back), a runtime's own files in a per-agent home. What the pi driver has and this
+  stands, and echoes nothing back), a question the model asks
+  (`ask_user_confirm`, Claude Code's `AskUserQuestion`) put to the person as a
+  card through the engine's `UiBridge` (`AcpRuntime(ui_bridge=)`; the ACP form
+  read by `crucible.runtimes.acp.forms`) and the adapter's own questions
+  declined, a runtime's own files in a per-agent home. What the pi driver has and this
   runtime has not — `runtime.provider` other than `anthropic`, `loop_guard`,
   `fallback_models`, `models`, `budget.tokens_per_turn`, thinking `off` and
   `minimal` — refuses the profile at build. The engine still runs every agent

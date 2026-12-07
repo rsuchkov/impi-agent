@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from acp.schema import ElicitationSchema
 
 from crucible.ports.agent import AgentSpec
 from crucible.ports.agent.spec import Budget, ModelOption
+from crucible.ports.agent.ui import UiOutcome, UiRequest
 from crucible.ports.tool_service import ToolDoor
 from crucible.runtimes.acp import (
     AcpProfile,
@@ -22,6 +24,7 @@ from crucible.runtimes.acp import (
     require_acp_profile,
     spawn_fingerprint,
 )
+from crucible.runtimes.acp.forms import form_questions
 from crucible.runtimes.acp.permissions import (
     ENGINE_SERVER_NAME,
     choose_permission,
@@ -331,3 +334,47 @@ def test_auth_status_reads_the_clis_answer_and_never_raises(tmp_path: Path, monk
     (home / "noisy").chmod(0o755)
     noisy = auth_status(str(home / "noisy"), base)
     assert not noisy.logged_in and noisy.error.endswith("auth status said: not json")
+
+
+def test_a_form_is_read_as_the_questions_a_card_can_ask() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "question_0": {"type": "string", "title": "DB", "description": "Which database?",
+                           "oneOf": [{"const": "pg", "title": "Postgres"}, {"const": "lite", "title": "SQLite"}]},
+            "question_0_custom": {"type": "string", "title": "Other"},
+            "question_1": {"type": "array", "description": "What to read?", "items": {"enum": ["logs", "metrics"]}},
+            "go": {"type": "boolean", "title": "Go ahead?"},
+            "count": {"type": "integer", "title": "How many?"},
+        },
+    }
+    questions = form_questions("Please answer the following questions.", ElicitationSchema.model_validate(schema))
+    assert questions is not None
+    assert [(f.key, f.method, f.prompt, f.choices) for f in questions] == [
+        ("question_0", "select", "Which database?", (("Postgres", "pg"), ("SQLite", "lite"))),
+        ("question_1", "select", "What to read?", (("logs", "logs"), ("metrics", "metrics"))),
+        ("go", "confirm", "Go ahead?", ()),
+    ]
+    # A pick by its title answers the value; a list field, a list of the one pick.
+    assert questions[0].answer(UiOutcome(value="SQLite")) == "lite"
+    assert questions[1].answer(UiOutcome(value="logs")) == ["logs"]
+    assert questions[2].answer(UiOutcome(confirmed=False)) is False
+    # What the field does not offer, or no answer at all, is none.
+    assert questions[0].answer(UiOutcome(value="MySQL")) is None
+    assert questions[0].answer(UiOutcome(cancelled=True)) is None
+    assert questions[0].request("r1") == UiRequest(request_id="r1", method="select", title="Which database?", options=("Postgres", "SQLite"))
+    assert questions[2].request("r2") == UiRequest(request_id="r2", method="confirm", message="Go ahead?")
+
+
+def test_a_lone_question_is_asked_in_the_form_s_words_and_a_form_needing_typing_is_not_asked() -> None:
+    lone = {"properties": {"question_0": {"type": "string", "title": "DB", "oneOf": [{"const": "pg", "title": "pg"}]},
+                           "question_0_custom": {"type": "string", "title": "Other"}}}
+    questions = form_questions("Which database?", ElicitationSchema.model_validate(lone))
+    assert questions is not None and [f.prompt for f in questions] == ["Which database?"]
+    # A required field to type in cannot be put on a card; nor can a form with no question.
+    pick = {"type": "string", "oneOf": [{"const": "pg", "title": "pg"}]}
+    typed = {"properties": {"db": pick, "name": {"type": "string", "title": "Name"}}, "required": ["name"]}
+    assert form_questions("Who?", ElicitationSchema.model_validate(typed)) is None
+    assert form_questions("Who?", ElicitationSchema.model_validate({**typed, "required": []})) is not None
+    assert form_questions("Who?", ElicitationSchema.model_validate({"properties": {"name": {"type": "string"}}})) is None
+    assert form_questions("Who?", ElicitationSchema()) is None

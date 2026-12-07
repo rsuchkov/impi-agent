@@ -298,6 +298,20 @@ message back; the engine counts it read when the model begins a message after
 it, or a tool call. A turn stopped before then hands it on to the next turn,
 as on pi.
 
+**A question to the person.** `ask_user_confirm` in `tools` is Claude Code's
+`AskUserQuestion`: the model asks a question with choices and waits. The
+adapter puts it to the engine as an ACP form (`elicitation/create`), and
+offers the tool only to a client that says it fills forms — which the engine
+says when it has somebody to ask. Each question is a card in the
+conversation, as pi's are (a dropdown of the choices; a question taking
+several takes one pick; the free-text "Other" is not offered), the turn's
+clock stands while it waits, and a question left unanswered declines the
+form — the model is told the person did not answer. Only a form of a call of
+the turn, of a tool the profile allows, reaches the person: the adapter's
+own questions — Claude Code's offer to retry a refused request on another
+model, its confirmations — are declined, since what the agent may do is the
+profile's to say.
+
 **The session.** Each conversation is an ACP session; the engine keeps its id
 beside the conversation's memory (`{DATA_DIR}/sessions/<agent>/<conversation>/acp-session.json`)
 and resumes it on the next turn (`session/load`), so the transcript — which

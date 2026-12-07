@@ -16,6 +16,12 @@ asks for.
                               does not echo it
     steer-quiet            -> waits for a steering message and ends the turn
                               without a word more
+    ask <json>             -> asks the person as Claude's adapter asks for
+                              AskUserQuestion: the call surfaced first, then a
+                              form under its id (``questions``: question,
+                              header, options, multiSelect; ``tool``: the
+                              call's tool, null for a form of no call;
+                              ``flag``: a yes/no field beside); says what came
 
 Knobs, from the environment the driver hands the process (``extra_env`` in a
 test): FAKE_ACP_LOG (where every request is noted, one JSON object a line),
@@ -38,6 +44,8 @@ from acp.schema import (
     AgentMessageChunk,
     Cost,
     DeleteSessionResponse,
+    ElicitationFormSessionMode,
+    ElicitationSchema,
     Implementation,
     InitializeResponse,
     LoadSessionResponse,
@@ -212,6 +220,8 @@ class FakeAgent:
             sys.stderr.write("fatal: scripted death\n")
             sys.stderr.flush()
             os._exit(3)
+        if text.startswith("ask "):
+            return await self._ask(session_id, json.loads(text[len("ask "):]))
         if text == "steer-quiet":
             await self._say(session_id, "Once upon", message_id="msg-1")
             try:
@@ -251,6 +261,39 @@ class FakeAgent:
         said = result["content"][0]["text"] if result.get("content") else json.dumps(answer.get("error"))
         await self._conn.session_update(session_id=session_id, update=ToolCallProgress(tool_call_id=call_id, status="failed" if is_error else "completed"))
         await self._say(session_id, f"tool said: {said}")
+        return self._end()
+
+    async def _ask(self, session_id: str, spec: dict[str, Any]) -> PromptResponse:
+        questions = spec["questions"]
+        tool = spec.get("tool", "AskUserQuestion")
+        call_id = "toolu-ask"
+        if tool:
+            await self._conn.session_update(session_id=session_id, update=ToolCallStart(
+                tool_call_id=call_id, title=tool, status="pending", raw_input={"questions": questions},
+                field_meta={"claudeCode": {"toolName": tool}},
+            ))
+        single = len(questions) == 1
+        properties: dict[str, Any] = {}
+        for index, question in enumerate(questions):
+            options = [{"const": option, "title": option} for option in question["options"]]
+            described = {} if single else {"description": question["question"]}
+            if question.get("multiSelect"):
+                properties[f"question_{index}"] = {"type": "array", **described, "items": {"anyOf": options}}
+            else:
+                properties[f"question_{index}"] = {"type": "string", "title": question.get("header", "Q"), **described, "oneOf": options}
+            properties[f"question_{index}_custom"] = {"type": "string", "title": "Other", "description": "Type your own answer (optional)."}
+        if spec.get("flag"):
+            properties["flag"] = {"type": "boolean", "title": spec["flag"]}
+        mode = ElicitationFormSessionMode(
+            session_id=session_id, tool_call_id=call_id if tool else None,
+            requested_schema=ElicitationSchema.model_validate({"type": "object", "properties": properties}),
+        )
+        message = questions[0]["question"] if single else "Please answer the following questions."
+        response = dump(await self._conn.create_elicitation(message=message, mode=mode))
+        note("elicitation", response=response)
+        if tool:
+            await self._conn.session_update(session_id=session_id, update=ToolCallProgress(tool_call_id=call_id, status="completed"))
+        await self._say(session_id, "answered: " + json.dumps(response, sort_keys=True))
         return self._end()
 
     async def _run_builtin(self, session_id: str, name: str) -> PromptResponse:

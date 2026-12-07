@@ -338,6 +338,7 @@ def build_runtime(
         version=__version__,
         pool=pool,
         profile_of=profile_of,
+        ui_bridge=ui_bridge,
     )
     return RuntimeRouter(
         {RUNTIME_PI: pi, RUNTIME_CLAUDE: claude}, pool=pool, default=settings.default_runtime, kind_of=kind_of,

@@ -108,6 +108,8 @@ both kinds side by side. Say what changes before writing one:
 - the built-ins in `tools` keep the engine's names (`read`, `bash`, `find`,
   …); the adapter translates them to Claude Code's (`Read`, `Bash`, `Glob`,
   …). `web_search` and `web_fetch` exist here and not on pi;
+  `ask_user_confirm` is Claude Code's question tool — a question with
+  choices, each a card the turn waits on;
 - no container of its own and no `impi escape` yet: it runs in the engine's
   process.
 
