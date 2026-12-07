@@ -2,19 +2,23 @@
 one conversation.
 
 A tool call comes to the engine through some door — the HTTP tool server a
-runtime's extension posts to, a server the driver answers for on the runtime's
-own connection — and whichever door it is, what happens next is the same: the
-agent's allowlist, the conversation's, the gateway's capabilities, the
-confirmation a tool declares, the tool itself, the notes put beside its
-result. That is this port. A door identifies the caller — which agent, which
-conversation — in its own way (a token and a proof, a connection) and hands
-the rest to a ``ToolService``; the implementation lives in the tool layer
-(``crucible.tools``), and a driver sees only this protocol.
+runtime's extension posts to or its model speaks MCP with, the engine's own
+door for a turn it started — and whichever door it is, what happens next is
+the same: the agent's allowlist, the conversation's, the gateway's
+capabilities, the confirmation a tool declares, the tool itself, the notes
+put beside its result. That is this port. A door identifies the caller —
+which agent, which conversation — in its own way and hands the rest to a
+``ToolService``; the implementation lives in the tool layer
+(``crucible.tools``).
+
+The HTTP door's words are here too (``ToolDoor``): a driver that hands its
+runtime the door — as an MCP server the runtime is told about, say — names
+where it is and what a process presents at it, and the door reads the same.
 """
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 # How a call ended, as the engine files it (telemetry's ``ToolCalled.outcome``,
@@ -36,6 +40,40 @@ OUTCOME_NO_APPROVER = "no_approver"  # nobody to ask
 OUTCOME_ABANDONED = "abandoned"  # approved, but the caller had gone
 OUTCOME_ERROR = "error"  # the tool refused (``ToolError``)
 OUTCOME_CRASHED = "crashed"  # the tool raised
+
+# The HTTP door (``crucible.tools.server``), as a runtime process presents
+# itself at it: the agent's token, which says which agent calls; the session
+# the call is for, the conversation's ``runtime_session_id`` byte for byte;
+# and the proof issued for that session when its process was started, which
+# makes the session a fact rather than a claim. ``TOOL_MCP_PATH`` is the route a
+# runtime that speaks MCP is pointed at, past the same three.
+TOOL_TOKEN_HEADER = "X-Tool-Token"
+RUNTIME_SESSION_HEADER = "X-Runtime-Session"
+SESSION_PROOF_HEADER = "X-Session-Proof"
+TOOL_MCP_PATH = "/mcp"
+
+
+@dataclass(frozen=True)
+class ToolDoor:
+    """The HTTP door as one agent's processes reach it: where the tool server
+    is and the agent's token. A process adds its session and the proof issued
+    for it (``headers``); the token is left out of the repr, which a log line
+    may carry."""
+
+    url: str  # the tool server's base, http://127.0.0.1:<port>
+    token: str = field(repr=False)
+
+    @property
+    def mcp_url(self) -> str:
+        return self.url.rstrip("/") + TOOL_MCP_PATH
+
+    def headers(self, runtime_session_id: str, proof: str = "") -> dict[str, str]:
+        """What a process presents with every request: the token, the session,
+        and its proof — left out when the engine issues none."""
+        presented = {TOOL_TOKEN_HEADER: self.token, RUNTIME_SESSION_HEADER: runtime_session_id}
+        if proof:
+            presented[SESSION_PROOF_HEADER] = proof
+        return presented
 
 
 @dataclass(frozen=True)

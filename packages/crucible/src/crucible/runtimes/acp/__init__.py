@@ -4,8 +4,9 @@ Protocol over stdio — Claude Code through ``claude-agent-acp`` today.
 Layers: adapters (what one program needs that the protocol does not say) ->
 session (one conversation's ACP session: the handshake,
 the prompt, the adapter's questions answered) -> runtime (the pool of sessions
-and the port). The engine's tools reach the model as an MCP server on the ACP
-connection itself (``engine_server``), and the engine's allowlist answers every
+and the port). The engine's tools reach the model as an MCP server at the tool
+server, the session told where and handed the agent's token and its own proof
+(``AcpProfile.tool_door``), and the engine's allowlist answers every
 permission the adapter asks (``permissions``).
 """
 

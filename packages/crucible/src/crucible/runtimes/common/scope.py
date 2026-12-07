@@ -45,6 +45,7 @@ def runtime_scope(
     mkdir_only: Iterable[Path] = (),
     granted: Mapping[str, str],
     env: Mapping[str, str],
+    urls: Iterable[str] = (),
 ) -> ProcessScope:
     """The application's scope plus what the process needs to run: the system,
     its program and node, ``readable`` (what the driver hands it: the profile,
@@ -54,14 +55,16 @@ def runtime_scope(
     them, quietly. Where the application restricts the network, the services
     the process is pointed at by a URL in its environment (``env``, what it is
     started with) are services it was meant to reach — the tool server, a
-    browser, a broker, a proxy — and their ports are added."""
+    browser, a broker, a proxy — and their ports are added, as are those of
+    ``urls``: services the driver points it at some other way (a server named
+    over its connection)."""
     reads = [Path(p) for p in SYSTEM_READABLE]
     reads += install_roots(program)
     reads += list(readable)
     reads += [Path(v) for v in granted.values() if v.startswith("/") and Path(v).is_file()]
     ports = list(application.tcp_ports)
     if ports:
-        for value in env.values():
+        for value in (*env.values(), *urls):
             port = url_port(value)
             if port is not None and port not in ports:
                 ports.append(port)

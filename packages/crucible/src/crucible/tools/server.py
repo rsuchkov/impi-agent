@@ -1,12 +1,14 @@
 """ToolServer: a localhost HTTP door to the engine's tools, the one a runtime's
-tool extension posts to.
+tool extension posts to and a runtime that speaks MCP is pointed at.
 
 `POST /tool/{name}` with header `X-Tool-Token` (a per-agent secret the engine
-minted and forwarded into that agent's runtime env). The token both authenticates
-the caller and identifies WHICH agent is calling, so a tool acts as that agent
-and a stray local process without the token can't reach the endpoint. Bound to
-127.0.0.1 only. What happens once the caller is known — the allowlists, the
-confirmation, the tool — is the ``ToolRunner``'s, shared with every other door.
+minted and handed to that agent's runtime). The token both authenticates the
+caller and identifies WHICH agent is calling, so a tool acts as that agent and
+a stray local process without the token can't reach the endpoint. `POST /mcp`
+is the same door for a model that speaks MCP (``mcp_route``): the same token,
+session and proof, the request a JSON-RPC one. Bound to 127.0.0.1 only. What
+happens once the caller is known — the allowlists, the confirmation, the tool —
+is the ``ToolRunner``'s, shared with every other door.
 
 Secrets are deliberately absent. They used to be served from here, and the
 reason they are not is the same reason this port binds loopback: loopback is
@@ -31,25 +33,21 @@ from crucible.ports.tool_service import (
     OUTCOME_OK,
     OUTCOME_UNAUTHORIZED,
     OUTCOME_UNKNOWN_TOOL,
+    RUNTIME_SESSION_HEADER,
+    SESSION_PROOF_HEADER,
+    TOOL_MCP_PATH,
+    TOOL_TOKEN_HEADER,
     ToolAnswer,
 )
 from crucible.ports.turn import TurnScopes, connection_credential
+from crucible.tools import mcp_route
 from crucible.tools.proofs import SessionProofBook
 from crucible.tools.runner import ToolRunner
 
 logger = logging.getLogger(__name__)
 
-_TOKEN_HEADER = "X-Tool-Token"
-# The engine ↔ tool-extension contract (not the runtime's — it only relays
-# the env we inject). The engine sets RUNTIME_SESSION_ID in the runtime's child
-# env; the extension forwards it as this header; here it becomes the
-# runtime_session_id the store keys on. Part of the contract: the value IS the
-# session record's ``runtime_session_id``, byte for byte — a tool, or whatever
-# an application keeps per running turn, may look the conversation up by it.
-_SESSION_HEADER = "X-Runtime-Session"
-# The session's own secret, issued to its process at spawn: with a proof book
-# wired, a session id is believed only when this matches what was issued.
-_PROOF_HEADER = "X-Session-Proof"
+
+_ORIGIN_HEADER = "Origin"
 
 UNAUTHORIZED_ERROR = "unauthorized"
 SESSION_REQUIRED_ERROR = "session required"
@@ -112,6 +110,7 @@ class ToolServer:
     async def start(self) -> None:
         app = web.Application()
         app.router.add_post("/tool/{name}", self._handle)
+        app.router.add_post(TOOL_MCP_PATH, self._mcp)
         if self._model_proxy is not None:
             app.router.add_route("*", MODEL_PROXY_PATH + "/{connection}/{tail:.*}", self._model_call)
         # A caller that hangs up cancels its handler: the runtime's extension
@@ -141,7 +140,7 @@ class ToolServer:
 
     async def _handle(self, request: web.Request) -> web.Response:
         name = request.match_info["name"]
-        agent = self._agent_for_token(request.headers.get(_TOKEN_HEADER, ""))
+        agent = self._agent_for_token(request.headers.get(TOOL_TOKEN_HEADER, ""))
         if agent is None:
             return _response(self._runner.refuse("", name, outcome=OUTCOME_UNAUTHORIZED, error=UNAUTHORIZED_ERROR))
         runtime_session_id, refused = self._proven_session(request, agent, f"tool {name}")
@@ -161,11 +160,36 @@ class ToolServer:
         )
         return _response(answer)
 
+    async def _mcp(self, request: web.Request) -> web.Response:
+        """A request from a model that speaks MCP: the door's checks, then the
+        route's (``mcp_route``) — and the same word, as for a post, when the
+        caller hangs up before an approved call runs."""
+        if _ORIGIN_HEADER in request.headers:
+            # A runtime's process sends no Origin; a browser always does — a
+            # page that rebound its name to this address, say. MCP asks a
+            # server to refuse an origin it does not expect, and here none is.
+            logger.warning("mcp: a request with Origin %r refused", request.headers[_ORIGIN_HEADER])
+            return web.json_response({"error": "origin not allowed"}, status=403)
+        agent = self._agent_for_token(request.headers.get(TOOL_TOKEN_HEADER, ""))
+        if agent is None:
+            return await mcp_route.refuse(
+                request, self._runner, agent="", outcome=OUTCOME_UNAUTHORIZED, error=UNAUTHORIZED_ERROR, status=401,
+            )
+        runtime_session_id, refused = self._proven_session(request, agent, "mcp")
+        if refused is not None:
+            return await mcp_route.refuse(
+                request, self._runner, agent=agent, outcome=OUTCOME_NO_SESSION, error=refused, status=403,
+            )
+        return await mcp_route.answer(
+            request, self._runner, agent=agent, runtime_session_id=runtime_session_id,
+            abandoned=lambda: request.transport is None or request.transport.is_closing(),
+        )
+
     def _proven_session(self, request: web.Request, agent: str, what: str) -> tuple[str, str | None]:
         """The session the call names, once proven: "" and no refusal when the
         server keeps no proofs and none was named; a refusal when the server
         does and the call names none, or names one without its proof."""
-        runtime_session_id = request.headers.get(_SESSION_HEADER, "")
+        runtime_session_id = request.headers.get(RUNTIME_SESSION_HEADER, "")
         if self._proofs is not None and not runtime_session_id:
             # Every process the runtime starts names a session and proves it,
             # a memoryless run included. A call naming none did not come from
@@ -174,7 +198,7 @@ class ToolServer:
             logger.warning("%s: agent %s called without a session; refused", what, agent)
             return "", SESSION_REQUIRED_ERROR
         if runtime_session_id and self._proofs is not None:
-            if not self._proofs.verify(runtime_session_id, request.headers.get(_PROOF_HEADER, "")):
+            if not self._proofs.verify(runtime_session_id, request.headers.get(SESSION_PROOF_HEADER, "")):
                 logger.warning("%s: agent %s named session %s without its proof; refused", what, agent, runtime_session_id)
                 return "", SESSION_NOT_PROVEN_ERROR
         return runtime_session_id, None
@@ -183,7 +207,7 @@ class ToolServer:
         """A model request from a conversation's process, to be signed with the
         person's account: the same doors as a tool call, then the proxy's."""
         assert self._model_proxy is not None
-        agent = self._agent_for_token(request.headers.get(_TOKEN_HEADER, ""))
+        agent = self._agent_for_token(request.headers.get(TOOL_TOKEN_HEADER, ""))
         if agent is None:
             return web.json_response({"error": UNAUTHORIZED_ERROR}, status=401)
         connection = request.match_info["connection"]

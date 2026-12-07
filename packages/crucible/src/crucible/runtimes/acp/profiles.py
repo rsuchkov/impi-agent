@@ -18,6 +18,7 @@ from pathlib import Path
 from crucible.ports.agent import AgentProfile, AgentSpec
 from crucible.ports.agent.runtime import MODEL_PROXY_ENV
 from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S, SYSTEM_PROMPT_OVERRIDE
+from crucible.ports.tool_service import ToolDoor
 
 # The one model provider this runtime calls. ``runtime.provider`` may name it
 # or say nothing; anything else is another runtime's.
@@ -66,6 +67,10 @@ class AcpProfile:
     # (0 = never).
     idle_timeout: float = DEFAULT_IDLE_TIMEOUT_S
     wrap_up_after: float = 0.0
+    # Where the engine's typed tools are served and the agent's token for it:
+    # handed to the session as an MCP server, never put in the process's
+    # environment. None = the agent has no typed tools.
+    tool_door: ToolDoor | None = None
 
 
 def build_acp_profile(spec: AgentSpec, *, adapter: str) -> AcpProfile:
@@ -174,5 +179,6 @@ def spawn_fingerprint(profile: AcpProfile) -> str:
         "append_system_prompt": profile.append_system_prompt,
         "envelope_note": profile.envelope_note,
         "thinking": profile.thinking,
+        "tool_door": [profile.tool_door.url, profile.tool_door.token] if profile.tool_door else None,
     }
     return hashlib.sha256(json.dumps(baked, sort_keys=True).encode()).hexdigest()

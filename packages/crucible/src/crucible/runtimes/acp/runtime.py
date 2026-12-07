@@ -8,18 +8,26 @@ opens over the process's stdio.
 """
 
 import logging
+import secrets
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from acp.schema import HttpHeader, HttpMcpServer
+
 from crucible.ports.agent import AgentProfile
 from crucible.ports.agent.confinement import ProcessScopes
-from crucible.ports.agent.runtime import EventCallback, PromptImage, RuntimeStats
-from crucible.ports.tool_service import ToolService
+from crucible.ports.agent.runtime import (
+    EventCallback,
+    PromptImage,
+    RuntimeStats,
+    SessionProofs,
+)
 from crucible.runtimes.acp.adapters import Adapter
 from crucible.runtimes.acp.errors import AcpUnavailable
 from crucible.runtimes.acp.events import AcpResult
+from crucible.runtimes.acp.permissions import ENGINE_SERVER_NAME
 from crucible.runtimes.acp.profiles import (
     AcpProfile,
     require_acp_profile,
@@ -57,7 +65,7 @@ class AcpRuntime:
         *,
         session_dir: str,
         homes_dir: str,
-        tools: ToolService | None = None,
+        session_proofs: SessionProofs | None = None,
         max_concurrent_sessions: int = 4,
         max_sessions_per_agent: int = 0,
         idle_ttl: float = 1800.0,
@@ -81,9 +89,10 @@ class AcpRuntime:
         # the login, and in the agent's tree.
         self._session_dir = Path(session_dir).resolve()
         self._homes_dir = Path(homes_dir).resolve()
-        # The engine's tools, served to every session on its own connection;
-        # None = the agents have no typed tools.
-        self._tools = tools
+        # Issues each process the proof of its session that the tool server
+        # asks for beside the agent's token (the profile's ``tool_door``);
+        # None = the server keeps no proofs.
+        self._proofs = session_proofs
         # Forwarded into every process: what the engine grants its agents (the
         # model key among it, which the adapter puts under its own name).
         self._extra_env = extra_env or {}
@@ -107,15 +116,9 @@ class AcpRuntime:
             acquire_timeout=acquire_timeout,
             evict_idle_on_pressure=evict_idle_on_pressure,
             cancel_grace=cancel_grace,
-            proofs=None,
+            proofs=session_proofs,
             scopes=scopes,
         )
-
-    def serve(self, tools: ToolService | None) -> None:
-        """The engine's tools, served to every session opened from now on — for
-        an application whose tools are built over its running agents, after the
-        runtime they run on. None: no typed tools."""
-        self._tools = tools
 
     # -- AgentRuntime ------------------------------------------------------------
 
@@ -263,6 +266,12 @@ class AcpRuntime:
             inherit=(*self._inherit, *profile.inherit), inherit_all=profile.inherit_all,
         )
         memory_dir = conversation_memory_dir(self._session_dir, profile.name, safe_id) if safe_id else None
+        # The engine's tools are the tool server's, reached as an MCP server
+        # the session is told about. The process proves its session there, a
+        # memoryless run under an id of its own that no conversation resolves
+        # to, as pi's processes do.
+        door = profile.tool_door
+        proof_id = (safe_id or safe_session_id(f"{profile.name}--oneshot-{secrets.token_hex(6)}")) if door else ""
         # Absolute, as the protocol asks of a session's cwd.
         working_dir = (Path(cwd) if cwd else profile.config_dir).resolve()
         application = await self._scopes.scope_for(profile.name, safe_id, cwd=cwd) if self._scopes else None
@@ -271,7 +280,7 @@ class AcpRuntime:
                 application, program=self._adapter.program,
                 readable=[profile.config_dir, *(Path(skill) for skill in profile.skills), *([kit] if kit else [])],
                 writable=[home, *([memory_dir] if memory_dir else [])],
-                granted=granted, env=env,
+                granted=granted, env=env, urls=[door.url] if door else [],
             )
             if application is not None else None
         )
@@ -291,14 +300,24 @@ class AcpRuntime:
             if self._scopes is not None and scope is not None:
                 self._scopes.release(profile.name, scope)
             raise
+        engine_server: HttpMcpServer | None = None
+        if door is not None:
+            proof = self._proofs.issue(proof_id) if self._proofs is not None else ""
+            engine_server = HttpMcpServer(
+                type="http", name=ENGINE_SERVER_NAME, url=door.mcp_url,
+                headers=[HttpHeader(name=name, value=value) for name, value in door.headers(proof_id, proof).items()],
+            )
         session = AcpSession(
-            process, profile=profile, adapter=self._adapter, tools=self._tools, session_id=safe_id or "",
+            process, profile=profile, adapter=self._adapter, session_id=safe_id or "",
             memory_dir=memory_dir, cwd=working_dir, skills_kit=kit, process_scope=scope, version=self._version,
+            engine_server=engine_server, proof_session_id=proof_id,
         )
         try:
             await session.open()
         except BaseException:
             await session.close()
+            if self._proofs is not None and proof_id:
+                self._proofs.revoke(proof_id)
             if self._scopes is not None and scope is not None:
                 self._scopes.release(profile.name, scope)
             raise

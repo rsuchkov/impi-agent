@@ -7,17 +7,17 @@ answers the adapter's questions on the way — may this tool run, what does the
 engine's tool server say — and reads the turn's result off the prompt's
 response. Only one turn runs at a time; the pool serialises the rest.
 
-What the connection carries is what every other door has to prove: the process
-is the agent's because the engine started it, and the session is the
-conversation's because the engine opened it. The engine's tools are served on
-this same connection (``EngineServer``), so the session needs no token.
+The engine's tools reach the model through the tool server, as an MCP server
+the session is told about (``engine_server``): the HTTP door pi's bridge posts
+to, past the same token, session and proof. The adapter hands that server on
+to the runtime over its own stdio, so none of it is in the process's
+environment.
 """
 
 import asyncio
 import base64
 import json
 import logging
-import secrets
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timezone
@@ -35,8 +35,6 @@ from acp.schema import (
     HttpMcpServer,
     ImageContentBlock,
     Implementation,
-    McpErrorResponse,
-    McpResultResponse,
     McpServerStdio,
     RequestPermissionResponse,
     SseMcpServer,
@@ -48,10 +46,8 @@ from crucible.confinement import ProcessScope
 from crucible.ports.agent.envelope import ENVELOPE_NOTE
 from crucible.ports.agent.runtime import EventCallback, PromptImage
 from crucible.ports.agent.spec import SYSTEM_PROMPT_FILE
-from crucible.ports.tool_service import ToolService
 from crucible.private_files import private_dir, write_private
 from crucible.runtimes.acp.adapters import Adapter
-from crucible.runtimes.acp.engine_server import ENGINE_SERVER_NAME, EngineServer
 from crucible.runtimes.acp.errors import (
     AcpError,
     AcpProcessError,
@@ -106,24 +102,20 @@ def system_prompt_text(profile: AcpProfile) -> str:
 class AcpSession:
     """Owns an adapter process and one ACP session in it (``RuntimeSession``)."""
 
-    # No proof: the connection is the process's own, and the engine's tools
-    # are served on it (there is no shared token a session id could be
-    # claimed with).
-    proof_session_id = ""
-
     def __init__(
         self,
         process: RuntimeProcess,
         *,
         profile: AcpProfile,
         adapter: Adapter,
-        tools: ToolService | None,
         session_id: str,
         memory_dir: Path | None,
         cwd: Path,
         skills_kit: Path | None = None,
         process_scope: ProcessScope | None = None,
         version: str = "",
+        engine_server: HttpMcpServer | None = None,
+        proof_session_id: str = "",
     ) -> None:
         self._process = process
         self._profile = profile
@@ -138,13 +130,13 @@ class AcpSession:
         self._cwd = cwd
         self.process_scope = process_scope
         self._version = version
-        self._engine = (
-            EngineServer(
-                tools, agent=profile.name, runtime_session_id=session_id,
-                server_id=f"{ENGINE_SERVER_NAME}-{secrets.token_hex(4)}", version=version,
-            )
-            if tools is not None else None
-        )
+        # The engine's tools, as the MCP server the session is told about;
+        # None = the agent has no typed tools.
+        self._engine_server = engine_server
+        # The session the process proves at the tool server, revoked with the
+        # process (the pool's to do): the conversation's id, or a memoryless
+        # run's own.
+        self.proof_session_id = proof_session_id
         # The runtime's own names for the built-ins the profile allows: what a
         # permission request is answered from.
         self._allowed = frozenset(adapter.builtin_tools(profile.tools, skills=bool(profile.skills)))
@@ -231,8 +223,8 @@ class AcpSession:
         """Handshake, then the conversation's session: resumed from the id the
         engine remembered, or new. Raises ``AcpUnavailable`` when the adapter
         cannot do what the engine needs of it."""
-        # The engine's tool server and the adapter's questions about a login
-        # come over routes the SDK still gates as unstable.
+        # Some of what the engine needs — the adapter's questions about a
+        # login among it — comes over routes the SDK still gates as unstable.
         conn = ClientSideConnection(
             cast(Client, _EngineSide(self)), self._process.writer, self._process.reader, use_unstable_protocol=True,
         )
@@ -249,9 +241,9 @@ class AcpSession:
             ) from exc
         response = init.model_dump(exclude_none=True, by_alias=True)
         caps: dict[str, Any] = response.get("agentCapabilities") or {}
-        if self._engine is not None and not (caps.get("mcpCapabilities") or {}).get("acp"):
+        if self._engine_server is not None and not (caps.get("mcpCapabilities") or {}).get("http"):
             raise AcpUnavailable(
-                f"agent {self._profile.name}: this adapter cannot take the engine's tools over the connection (no MCP over ACP)"
+                f"agent {self._profile.name}: this adapter takes no MCP server over HTTP, so the engine's tools could not reach it"
             )
         session_caps: dict[str, Any] = caps.get("sessionCapabilities") or {}
         if session_caps.get("systemPrompt") is None:
@@ -261,7 +253,7 @@ class AcpSession:
         self._can_delete = session_caps.get("delete") is not None
         self._steering = _steering_supported(response, caps)
         servers: list[HttpMcpServer | SseMcpServer | AcpMcpServer | McpServerStdio] = (
-            [AcpMcpServer(name=ENGINE_SERVER_NAME, server_id=self._engine.server_id)] if self._engine else []
+            [self._engine_server] if self._engine_server is not None else []
         )
         prompt = SystemPrompt(
             mode=self._profile.system_prompt_mode, content=[TextContentBlock(text=system_prompt_text(self._profile))],
@@ -376,15 +368,6 @@ class AcpSession:
         if turn is None or session_id != self._acp_session_id:
             return  # a replay on load, or something between turns
         await turn.take(update.model_dump(exclude_none=True, by_alias=True))
-
-    async def mcp(
-        self, server_id: str, method: str, params: Mapping[str, Any], session_id: str | None,
-    ) -> McpResultResponse | McpErrorResponse:
-        if self._engine is None or server_id != self._engine.server_id:
-            raise RequestError.invalid_params({"serverId": server_id, "reason": "not a server of this session's"})
-        if session_id is not None and session_id != self._acp_session_id:
-            raise RequestError.invalid_params({"sessionId": session_id, "reason": "not this session"})
-        return await self._engine.serve(method, params)
 
     # -- internals ----------------------------------------------------------------
 
@@ -501,12 +484,6 @@ class _EngineSide:
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         await self._session.update(session_id, update)
-
-    async def mcp_message(
-        self, server_id: str, request_id: str, method: str, params: dict[str, Any] | None = None,
-        session_id: str | None = None, tool_call_id: str | None = None, **kwargs: Any,
-    ) -> McpResultResponse | McpErrorResponse:
-        return await self._session.mcp(server_id, method, params or {}, session_id)
 
     async def create_elicitation(self, **kwargs: Any) -> DeclineElicitationResponse:
         # A form or a link to follow is a person's to answer, and no person is

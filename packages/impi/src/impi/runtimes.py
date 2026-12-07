@@ -41,7 +41,6 @@ from crucible.ports.agent.runtime import (
 )
 from crucible.ports.agent.ui import UiBridge
 from crucible.ports.entitlement import ModelNotAllowed
-from crucible.ports.tool_service import ToolService
 from crucible.runtimes.acp import (
     AcpProfile,
     AcpRuntime,
@@ -130,11 +129,13 @@ class ProfileBuilder:
         hint = self.hints.get(spec.name, "")
         engine_owned = spec.name in self._engine_owned
         if (spec.runtime or self._default_runtime) == RUNTIME_CLAUDE:
-            # The adapter serves the engine's tools on its own connection: the
-            # HTTP door's token and manifest have no reader in its process.
+            # The engine's tools reach a claude agent as an MCP server its
+            # session is told about, not through its environment: the door
+            # goes on the profile, and its variables stay out of the process.
             base = build_acp_profile(spec, adapter=CLAUDE_ADAPTER)
             return dataclasses.replace(
                 base, append_system_prompt=hint, inherit_all=engine_owned, env=without_door(env) or {},
+                tool_door=self._tools.door(spec.name),
             )
         base = build_pi_profile(spec)
         # The runtime tells every agent how its prompt is framed; what is
@@ -311,9 +312,8 @@ def build_runtime(
     profile_of: Callable[[str], AgentProfile | None],
 ) -> RuntimeRouter:
     """The runtime every agent runs on: both drivers over one pool, behind the
-    router. The engine's tools reach the ACP driver afterwards
-    (``serve_tools``): they are built over the running agents, which are
-    built over this."""
+    router, both proving their processes' sessions to the tool server with
+    ``session_proofs``."""
     pool = build_session_pool(settings, session_proofs=session_proofs, scopes=scopes)
     pi = PiRuntime(
         pi_bin=settings.pi_bin,
@@ -331,6 +331,7 @@ def build_runtime(
         ClaudeAdapter(program=settings.claude_acp_bin),
         session_dir=str(settings.resolved_session_dir),
         homes_dir=str(settings.resolved_homes_dir),
+        session_proofs=session_proofs,
         extra_env=build_model_env(settings),
         inherit=settings.runtime_env_names(),
         scopes=scopes,
@@ -341,15 +342,6 @@ def build_runtime(
     return RuntimeRouter(
         {RUNTIME_PI: pi, RUNTIME_CLAUDE: claude}, pool=pool, default=settings.default_runtime, kind_of=kind_of,
     )
-
-
-def serve_tools(runtime: RuntimeRouter, tools: ToolService | None) -> None:
-    """Hand the engine's tools to the driver that serves them on its own
-    connection — once the tools exist, which is after the agents they are
-    built over. None: the agents have no typed tools."""
-    claude = runtime._drivers[RUNTIME_CLAUDE]  # noqa: SLF001 - the one caller that composes the router
-    assert isinstance(claude, AcpRuntime)
-    claude.serve(tools)
 
 
 def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSpec | None]) -> ForgetMemory:
@@ -599,5 +591,4 @@ __all__ = [
     "memory_forgetter",
     "prepare_runtime_files",
     "runtime_captions",
-    "serve_tools",
 ]

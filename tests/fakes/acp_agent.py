@@ -3,8 +3,9 @@ stdio the way the SDK's agent side does, and acts out what the prompt text
 asks for.
 
     echo (anything else)   -> one message chunk "echo: <text>", usage, end_turn
-    use tool <name> [json] -> the engine's MCP server: discover, list, call;
-                              a tool_call/tool_call_update around the call
+    use tool <name> [json] -> the engine's MCP server, over HTTP at the URL and
+                              with the headers the session was given: discover,
+                              list, call; a tool_call/tool_call_update around it
     run builtin <Name>     -> asks permission for <Name>, runs or not by the answer
     sleep <seconds>        -> waits; a cancel ends it as "cancelled"
     max_tokens             -> a chunk, then stop reason max_tokens
@@ -25,6 +26,7 @@ import secrets
 import sys
 from typing import Any
 
+import httpx
 from acp import RequestError, run_agent
 from acp.schema import (
     AgentCapabilities,
@@ -100,7 +102,7 @@ class FakeAgent:
         )
         caps = AgentCapabilities(
             load_session=True,
-            mcp_capabilities=McpCapabilities(acp=not NO_MCP),
+            mcp_capabilities=McpCapabilities(http=not NO_MCP, acp=True),
             session_capabilities=SessionCapabilities(
                 system_prompt=None if NO_SYSTEM_PROMPT else SessionSystemPromptCapabilities(),
                 resume=SessionResumeCapabilities(), delete=SessionDeleteCapabilities(),
@@ -113,7 +115,10 @@ class FakeAgent:
 
     def _open(self, session_id: str, mcp_servers: Any) -> None:
         self._sessions[session_id] = {
-            "servers": [s.server_id for s in (mcp_servers or []) if getattr(s, "server_id", None)],
+            "servers": [
+                {"url": s.url, "headers": {h.name: h.value for h in s.headers}}
+                for s in (mcp_servers or []) if getattr(s, "type", None) == "http"
+            ],
             "cancelled": asyncio.Event(), "steered": [], "steer_event": asyncio.Event(),
         }
 
@@ -254,13 +259,14 @@ class FakeAgent:
         await self._say(session_id, f"ran {name}" if allowed else f"refused {name}")
         return self._end()
 
-    async def _mcp(self, session_id: str, server_id: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def _mcp(self, session_id: str, server: dict[str, Any], method: str, params: dict[str, Any]) -> dict[str, Any]:
         self._requests += 1
-        response = await self._conn.mcp_message(
-            server_id=server_id, request_id=f"r{self._requests}", method=method, params=params, session_id=session_id,
-        )
-        answer = dump(response)
-        note("mcp", method=method, params=params, response=answer)
+        headers = {**server["headers"], "MCP-Protocol-Version": MCP_VERSION, "Mcp-Method": method}
+        body = {"jsonrpc": "2.0", "id": self._requests, "method": method, "params": params}
+        async with httpx.AsyncClient() as http:
+            response = await http.post(server["url"], json=body, headers=headers)
+        answer = response.json()
+        note("mcp", method=method, params=params, status=response.status_code, response=answer)
         return answer
 
     async def _say(self, session_id: str, text: str) -> None:

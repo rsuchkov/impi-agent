@@ -32,6 +32,7 @@ from crucible.ports.conversation import ConversationResolver
 from crucible.ports.delegation import DelegationService
 from crucible.ports.tasks import TaskService
 from crucible.ports.telemetry import CONTENT_NONE, Telemetry
+from crucible.ports.tool_service import ToolDoor
 from crucible.ports.turn import TurnScopes
 from crucible.tool_manifests import (
     DEFERRED_ENV,
@@ -304,6 +305,15 @@ class ToolWiring:
         # separate from enroll's typed-tool half, which is skipped when the
         # registry is off.
         self.envs.setdefault(name, {}).update(env)
+
+    def door(self, agent: str) -> ToolDoor | None:
+        """The HTTP door as ``agent``'s processes reach it — for a runtime
+        handed it some other way than its environment (an MCP server named on
+        its connection). None when tools are off or the agent is not enrolled."""
+        token = self._token_of.get(agent)
+        if self.registry is None or token is None:
+            return None
+        return ToolDoor(url=self._tools.server_url, token=token)
 
     def profile_env(self, spec: AgentSpec) -> dict[str, str] | None:
         if self.registry is None:

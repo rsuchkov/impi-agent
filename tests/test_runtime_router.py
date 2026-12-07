@@ -74,17 +74,21 @@ async def test_two_agents_on_two_runtimes_share_one_engine_and_one_pool(tmp_path
         assert app.runtime.driver_for("nobody") is pi  # an agent nobody knows runs on the default
         # One pool: the deployment's bounds are the machine's, not each runtime's.
         assert pi._pool is claude._pool and app.runtime.stats().capacity == 4
-        assert claude._tools is app.tool_runner  # the engine's tools, served on the adapter's connection
+        # Both drivers prove their processes' sessions with the book the tool server checks.
+        assert claude._proofs is pi._proofs and claude._proofs is not None
         # Each agent's profile is its runtime's.
         assistant, coder = units["assistant"].flow.profile, units["coder"].flow.profile
         assert isinstance(assistant, PiProfile) and assistant.model == "gpt-5.5"
         assert isinstance(coder, AcpProfile) and coder.model == "sonnet" and coder.adapter == "claude"
         assert coder.tools == ("read", "list_agents") and coder.config_dir == Path(app.settings.agents_path) / "agents" / "coder"
-        # The ACP process is handed no HTTP door: no token, no manifest, no URL
-        # — the pi process is; what the engine hands either way stays.
+        # The pi process finds the HTTP door in its environment; the ACP
+        # process is handed it as an MCP server instead, the same server and
+        # the same agent token, nothing of it in its environment.
         assert {"TOOL_TOKEN", "TOOL_URL"} <= set(assistant.env) and assistant.env_files["TOOL_MANIFEST"]
         assert not {"TOOL_TOKEN", "TOOL_URL", "TOOL_MANIFEST"} & set(coder.env)
+        assert coder.tool_door is not None and coder.tool_door.url == assistant.env["TOOL_URL"]
         assert app.tools is not None and "list_agents" in app.tools.allowlists["coder"]
+        assert app.tools.door("coder") == coder.tool_door and coder.tool_door.token not in repr(coder)
         # The gateway's formatting hint reaches both the same way.
         assert coder.append_system_prompt == assistant.append_system_prompt
     finally:

@@ -71,12 +71,16 @@ shell run as the same user in the same container reads every neighbour's
 `/proc/<pid>/environ` — unless the kernel refuses it, which is what
 confinement is for. That is the next boundary.
 
-An agent on `claude` crosses this boundary differently: the engine's tools
-reach its model as an MCP server on the process's own stdio connection, so
-there is no HTTP door, no token and no proof in its environment — the
-connection is the proof, and a neighbour that reads its environment finds
-nothing to call the tool server with. What the process does hold is its way
-to the model: the sign-in in its home (`{DATA_DIR}/homes/<agent>/claude/`,
+An agent on `claude` reaches the same door another way: its adapter is told
+about the tool server as an MCP server (`POST /mcp`, past the same token,
+session and proof as a post to `/tool/{name}`) over its stdio, and hands it on
+to Claude Code over Claude Code's own stdin. None of the three is in the
+process's environment or on its command line, so a shell the model opens
+inherits nothing to call the server with; they are in the process's memory,
+which that shell could read — and what that buys is the tools the model
+already has, for its own conversation. Under confinement the process connects
+to the tool server's port, as pi's does, and listens on none. What the process
+does hold beyond that is its way to the model: the sign-in in its home (`{DATA_DIR}/homes/<agent>/claude/`,
 0700, the operator's `impi runtime login`) or the key the engine hands it
 (`LLM_API_KEY` as `ANTHROPIC_API_KEY`), readable by an unconfined neighbour
 of the same user like any file or environment of its — the same standing as
@@ -112,8 +116,9 @@ an agent other people talk to is better on a key
 
 ### What an agent's process can see of the tool server
 
-The tool server knows a caller by two secrets in the runtime process's
-environment: the agent's token and the session's proof. On their own they
+The tool server knows a caller by two secrets the runtime process holds — in
+its environment on pi, in its memory on `claude`: the agent's token and the
+session's proof. On their own they
 defeat a claim made from knowledge — a model naming a conversation it was
 never told about, an agent with only typed tools naming any — and nothing
 more: any unconfined process of the same user in the same container reads

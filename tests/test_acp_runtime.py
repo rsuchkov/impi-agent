@@ -1,16 +1,18 @@
 """The ACP driver against a real adapter process: ``tests/fakes/acp_agent.py``
 speaks the protocol on its stdio as the SDK's agent side does, and acts out
-what the prompt asks for. The runtime, the session, the engine's MCP server
-and the permission answers are exercised as they would be with the real
-adapter; what the fake notes of each request is read back from its log."""
+what the prompt asks for. The runtime, the session, the engine's tools at a
+real tool server and the permission answers are exercised as they would be
+with the real adapter; what the fake notes of each request is read back from
+its log."""
 
 import asyncio
 import json
 import stat
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -23,7 +25,7 @@ from crucible.ports.agent.events import (
     ToolStarted,
 )
 from crucible.ports.agent.runtime import PromptImage
-from crucible.ports.tool_service import OUTCOME_UNKNOWN_TOOL, DeclaredTool, ToolAnswer
+from crucible.ports.tool_service import ToolDoor
 from crucible.runtimes.acp import (
     SESSION_MAP_FILE,
     AcpProcessError,
@@ -34,26 +36,46 @@ from crucible.runtimes.acp import (
     ClaudeAdapter,
 )
 from crucible.runtimes.common.homes import HOME_MODE
+from crucible.tools import SessionProofBook
+from crucible.tools.base import Tool, ToolContext
+from crucible.tools.registry import ToolRegistry
+from crucible.tools.runner import ToolRunner
+from crucible.tools.server import ToolServer
 
 FAKE = Path(__file__).parent / "fakes" / "acp_agent.py"
 
 
-class FakeTools:
-    """A ``ToolService`` with one tool, remembering what it was asked."""
+class _Whoami(Tool):
+    name: ClassVar[str] = "whoami"
+    description: ClassVar[str] = "Says who called."
+    parameters: ClassVar[dict[str, Any]] = {"type": "object", "properties": {"q": {"type": "integer"}}}
 
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str, str, dict[str, Any]]] = []
-        self.declared_for: list[tuple[str, str]] = []
+    async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+        return {"you": ctx.agent_name, "session": ctx.runtime_session_id, "args": args}
 
-    def declared(self, agent: str, runtime_session_id: str) -> Sequence[DeclaredTool]:
-        self.declared_for.append((agent, runtime_session_id))
-        return (DeclaredTool(name="whoami", description="Says who called.", parameters={"type": "object", "properties": {"q": {"type": "integer"}}}, destructive=False),)
 
-    async def call(self, agent: str, runtime_session_id: str, name: str, args: Mapping[str, Any]) -> ToolAnswer:
-        self.calls.append((agent, runtime_session_id, name, dict(args)))
-        if name != "whoami":
-            return ToolAnswer(error="unknown tool", outcome=OUTCOME_UNKNOWN_TOOL)
-        return ToolAnswer(result={"you": agent, "session": runtime_session_id, "args": dict(args)}, note="")
+class _Directory:
+    def list_agents(self) -> list:
+        return []
+
+
+@asynccontextmanager
+async def _tool_server(port: int, book: SessionProofBook) -> AsyncIterator[ToolDoor]:
+    """The engine's HTTP door with one tool for the assistant, proofs checked:
+    the door the agent's profile names."""
+    server = ToolServer(
+        ToolRunner(
+            ToolRegistry((_Whoami(),)),  # type: ignore[arg-type]
+            directory=_Directory(),  # type: ignore[arg-type]
+            admins={}, allowlists={"assistant": frozenset({"whoami"})},
+        ),
+        tokens={"tok-assistant": "assistant"}, port=port, session_proofs=book,
+    )
+    await server.start()
+    try:
+        yield ToolDoor(url=f"http://127.0.0.1:{port}", token="tok-assistant")
+    finally:
+        await server.stop()
 
 
 def _wrapper(tmp_path: Path) -> Path:
@@ -65,11 +87,11 @@ def _wrapper(tmp_path: Path) -> Path:
     return program
 
 
-def _runtime(tmp_path: Path, *, tools: FakeTools | None = None, env: dict[str, str] | None = None, **kwargs: Any) -> tuple[AcpRuntime, Path]:
+def _runtime(tmp_path: Path, *, env: dict[str, str] | None = None, **kwargs: Any) -> tuple[AcpRuntime, Path]:
     log = tmp_path / "fake.log"
     runtime = AcpRuntime(
         ClaudeAdapter(program=str(_wrapper(tmp_path))),
-        session_dir=str(tmp_path / "sessions"), homes_dir=str(tmp_path / "homes"), tools=tools,
+        session_dir=str(tmp_path / "sessions"), homes_dir=str(tmp_path / "homes"),
         extra_env={"FAKE_ACP_LOG": str(log), "LLM_API_KEY": "k-123", "LLM_BASE_URL": "http://llm.local/v1", **(env or {})},
         acquire_timeout=5.0, cancel_grace=2.0, version="test", **kwargs,
     )
@@ -108,8 +130,9 @@ async def _wait_for(log: Path, kind: str, *, timeout: float = 5.0) -> None:
 
 
 async def test_a_turn_runs_in_the_agents_home_with_the_profile_baked_into_the_session(tmp_path: Path) -> None:
-    runtime, log = _runtime(tmp_path, tools=FakeTools())
-    profile = _profile(tmp_path)
+    book = SessionProofBook()
+    runtime, log = _runtime(tmp_path, session_proofs=book)
+    profile = _profile(tmp_path, tool_door=ToolDoor(url="http://127.0.0.1:8422", token="tok-assistant"))
     events: list[Any] = []
     try:
         result = await runtime.run_stateful(profile, "assistant--c1", "hello there", on_event=events.append)
@@ -147,7 +170,15 @@ async def test_a_turn_runs_in_the_agents_home_with_the_profile_baked_into_the_se
         "tools": ["Bash", "Read", "Skill"], "settingSources": [], "strictMcpConfig": True, "plugins": [{"type": "local", "path": str(kit)}],
     }}}
     assert {o["configId"]: o["value"] for o in opened["configOptions"]} == {"mode": "default", "model": "sonnet", "effort": "high"}
-    assert [s["name"] for s in opened["mcpServers"]] == ["engine"] and opened["mcpServers"][0]["type"] == "acp"
+    # The engine's tools: the tool server, as an MCP server the session is
+    # told about, with the agent's token, the conversation's session and the
+    # proof issued for it — handed over the connection, not the environment.
+    [server] = opened["mcpServers"]
+    assert (server["name"], server["type"], server["url"]) == ("engine", "http", "http://127.0.0.1:8422/mcp")
+    presented = {h["name"]: h["value"] for h in server["headers"]}
+    assert presented["X-Tool-Token"] == "tok-assistant" and presented["X-Runtime-Session"] == "assistant--c1"
+    # The proof dies with the process.
+    assert not book.verify("assistant--c1", presented["X-Session-Proof"])
     # The engine noted which session the conversation is.
     noted = json.loads((tmp_path / "sessions" / "assistant" / "assistant--c1" / SESSION_MAP_FILE).read_text())
     assert noted["sessionId"] == opened["sessionId"] and noted["cwd"] == str(profile.config_dir)
@@ -199,18 +230,25 @@ async def test_a_confined_process_runs_in_the_scopes_scratch_not_the_engines(tmp
 
     class Scopes:
         async def scope_for(self, agent: str, session_id: str | None, *, cwd: str | None = None) -> ProcessScope:
-            return ProcessScope(writable=(scratch,), env={"TMPDIR": str(scratch / "tmp"), "HOME": str(scratch / "home")})
+            return ProcessScope(
+                writable=(scratch,), env={"TMPDIR": str(scratch / "tmp"), "HOME": str(scratch / "home")}, tcp_ports=(443,),
+            )
 
         def release(self, agent: str, scope: ProcessScope) -> None:
             seen.setdefault("released", []).append(scope)
 
     runtime, _log = _runtime(tmp_path, scopes=Scopes())
-    profile = _profile(tmp_path)
+    profile = _profile(tmp_path, tool_door=ToolDoor(url="http://127.0.0.1:8422", token="tok-assistant"))
     try:
         assert (await runtime.run_stateful(profile, "assistant--c1", "hello")).text == "echo: hello"
     finally:
         await runtime.close()
     assert seen["env"]["TMPDIR"] == str(scratch / "tmp") and seen["env"]["HOME"] == str(scratch / "home")
+    # The tool server is reachable from the scope, on its port alone — beside
+    # the model's endpoint, named in the environment — and its token is
+    # nowhere in the process's environment: the session carries it.
+    assert seen["scope"].tcp_ports == (443, 80, 8422)
+    assert not any("tok-assistant" in value for value in seen["env"].values())
     # The adapter's own variables stay: the home is still where its files are.
     assert seen["env"]["CLAUDE_CONFIG_DIR"] == str(tmp_path / "homes" / "assistant" / "claude")
     assert scratch in seen["scope"].writable and tmp_path / "homes" / "assistant" / "claude" in seen["scope"].writable
@@ -289,24 +327,27 @@ async def test_a_session_that_cannot_be_resumed_starts_afresh(tmp_path: Path) ->
     assert noted["sessionId"] == second["sessionId"]
 
 
-async def test_an_engine_tool_is_served_on_the_connection(tmp_path: Path) -> None:
-    tools = FakeTools()
-    runtime, log = _runtime(tmp_path, tools=tools)
-    profile = _profile(tmp_path)
+async def test_an_engine_tool_is_called_at_the_tool_server_as_the_conversation(tmp_path: Path) -> None:
+    book = SessionProofBook()
     events: list[Any] = []
-    try:
-        result = await runtime.run_stateful(profile, "assistant--c1", 'use tool whoami {"q": 7}', on_event=events.append)
-        refused = await runtime.run_stateful(profile, "assistant--c1", "use tool nothing")
-    finally:
-        await runtime.close()
-    assert tools.calls == [("assistant", "assistant--c1", "whoami", {"q": 7}), ("assistant", "assistant--c1", "nothing", {})]
+    async with _tool_server(8644, book) as door:
+        runtime, log = _runtime(tmp_path, session_proofs=book)
+        profile = _profile(tmp_path, tool_door=door)
+        try:
+            result = await runtime.run_stateful(profile, "assistant--c1", 'use tool whoami {"q": 7}', on_event=events.append)
+            refused = await runtime.run_stateful(profile, "assistant--c1", "use tool nothing")
+            # A memoryless run proves an id of its own, which no conversation is.
+            once = await runtime.run_stateless(profile, "use tool whoami")
+        finally:
+            await runtime.close()
     assert result.text == 'tool said: {"you": "assistant", "session": "assistant--c1", "args": {"q": 7}}'
+    assert once.text.startswith('tool said: {"you": "assistant", "session": "assistant--oneshot-')
     assert result.tool_calls == ["whoami"]
     started = [e for e in events if isinstance(e, ToolStarted)]
     finished = [e for e in events if isinstance(e, ToolFinished)]
     assert [(e.tool, e.args) for e in started] == [("whoami", {"q": 7})]
     assert [(e.tool, e.is_error) for e in finished] == [("whoami", False)] and finished[0].call_id == started[0].call_id
-    assert refused.text == "tool said: tool error: unknown tool" and refused.tool_calls == ["nothing"]
+    assert refused.text.startswith("tool said: tool error: ") and refused.tool_calls == ["nothing"]
     discover, listed, called = _noted(log, "mcp")[:3]
     assert discover["response"]["result"]["supportedVersions"] == ["2026-07-28"]
     assert discover["response"]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "engine"
@@ -314,11 +355,10 @@ async def test_an_engine_tool_is_served_on_the_connection(tmp_path: Path) -> Non
         {"name": "whoami", "description": "Says who called.", "inputSchema": {"type": "object", "properties": {"q": {"type": "integer"}}}}
     ]
     assert called["response"]["result"]["isError"] is False and "structuredContent" not in called["response"]["result"]
-    assert ("assistant", "assistant--c1") in tools.declared_for
 
 
 async def test_permissions_are_answered_from_the_allowlist(tmp_path: Path) -> None:
-    runtime, log = _runtime(tmp_path, tools=FakeTools())
+    runtime, log = _runtime(tmp_path)
     profile = _profile(tmp_path, tools=("bash", "whoami"))
     events: list[Any] = []
     try:
@@ -446,12 +486,13 @@ async def test_an_adapter_without_a_login_is_unavailable(tmp_path: Path) -> None
         await runtime.close()
 
 
-@pytest.mark.parametrize(("knob", "said"), [("FAKE_ACP_NO_MCP", "no MCP over ACP"), ("FAKE_ACP_NO_SYSTEM_PROMPT", "no system prompt")])
+@pytest.mark.parametrize(("knob", "said"), [("FAKE_ACP_NO_MCP", "no MCP server over HTTP"), ("FAKE_ACP_NO_SYSTEM_PROMPT", "no system prompt")])
 async def test_an_adapter_short_of_what_the_engine_needs_is_refused_at_the_handshake(tmp_path: Path, knob: str, said: str) -> None:
-    runtime, _ = _runtime(tmp_path, tools=FakeTools(), env={knob: "1"})
+    runtime, _ = _runtime(tmp_path, env={knob: "1"})
+    profile = _profile(tmp_path, tool_door=ToolDoor(url="http://127.0.0.1:8422", token="tok-assistant"))
     try:
         with pytest.raises(AcpUnavailable, match=said):
-            await runtime.run_stateful(_profile(tmp_path), "assistant--c1", "hi")
+            await runtime.run_stateful(profile, "assistant--c1", "hi")
         assert runtime.stats().alive == 0
     finally:
         await runtime.close()

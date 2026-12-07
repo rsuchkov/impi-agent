@@ -208,12 +208,14 @@ conversation's ACP session — the handshake, the system prompt (the profile's
 updates read into the port's turn events (`events`), the program's permission
 questions answered from the engine's allowlist once either way (`permissions`),
 a session resumed by the id the engine keeps beside the conversation's memory;
-`engine_server` serves the engine's tools to the model as an MCP server on the
-connection itself, through the neutral `ToolService` port
-(`crucible.ports.tool_service`: `declared`, `call`, `ToolAnswer`, the closed
-`OUTCOME_*` words), so a tool call takes the same path as one through the HTTP
-tool server — `ToolRunner` (`crucible.tools.runner`) is that path, and
-`ToolServer` only the HTTP door over it. `runtime` is the port over the shared
+the engine's tools reach the model as an MCP server at the tool server
+(`POST /mcp`, `crucible.tools.mcp_route`), the session told where with the
+agent's token and the process's session proof (`AcpProfile.tool_door`, a
+`ToolDoor` of `crucible.ports.tool_service`, which also names the door's
+headers), so a tool call takes the same door and the same path as one from
+pi's bridge — `ToolRunner` (`crucible.tools.runner`) is that path, behind the
+neutral `ToolService` port (`declared`, `call`, `ToolAnswer`, the closed
+`OUTCOME_*` words), and `ToolServer` the HTTP door over it. `runtime` is the port over the shared
 pool, and `profiles` says what of a neutral `AgentSpec` this runtime cannot
 honour (a profile asking for it is refused at build, not quietly run without).
 A runtime's own files — its sign-in, its transcripts — live in a per-agent

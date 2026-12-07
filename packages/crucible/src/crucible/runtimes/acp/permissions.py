@@ -3,8 +3,8 @@
 ACP asks the client before a tool use (``session/request_permission``), with
 the options the adapter offers: allow once or always, reject once or always.
 The engine answers from the agent's allowlist and nothing else: a typed tool of
-the engine's own server may run (the ``ToolService`` behind it decides the
-rest, as behind every door), a built-in the profile named may run, and anything
+the engine's own server may run (the tool server behind it decides the rest,
+as behind every door), a built-in the profile named may run, and anything
 else is refused — a tool of another server, a built-in the profile left out, a
 name the engine does not know. Always "once": the allowlist is the engine's to
 remember, not the adapter's.
@@ -14,10 +14,11 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from crucible.runtimes.acp.adapters import Adapter
-from crucible.runtimes.acp.engine_server import ENGINE_SERVER_NAME
 
-# How the adapter names a tool of the engine's server: the SDK's name for an
-# MCP tool, and the title form the ACP update carries.
+# The name the session knows the engine's server by: a tool is
+# ``mcp__engine__<name>`` to the model, ``engine: <name>`` in a call's title —
+# the SDK's name for an MCP tool, and the title form the ACP update carries.
+ENGINE_SERVER_NAME = "engine"
 _ENGINE_PREFIX = f"mcp__{ENGINE_SERVER_NAME}__"
 _ENGINE_TITLE = f"{ENGINE_SERVER_NAME}: "
 

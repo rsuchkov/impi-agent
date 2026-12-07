@@ -11,8 +11,7 @@ when a release is cut, and `impi update` shows the target version's section.
   goes through — the agent's allowlist, the conversation's, the gateway's
   capabilities, the confirmation, the tool, the notes beside its result, the
   telemetry — and `ToolServer` is now the HTTP door alone: a token, a session
-  proof, the model proxy, and the runner for the rest. A runtime driver that
-  serves the tools on its own connection takes the runner through the neutral
+  proof, the model proxy, and the runner for the rest, behind the neutral
   `ToolService` port (`crucible.ports.tool_service`: `declared`, `call`,
   `DeclaredTool`, `ToolAnswer` and the closed set of `OUTCOME_*` words every
   door files a call under). No behaviour changes for a deployment.
@@ -25,8 +24,8 @@ when a release is cut, and `impi update` shows the target version's section.
 - **A second runtime driver, not yet wired: ACP.** `crucible.runtimes.acp`
   runs an agent on any program speaking the Agent Client Protocol over its
   stdio — Claude Code through `claude-agent-acp` first (`ClaudeAdapter`): the
-  profile's `SYSTEM.md` as the whole system prompt, the engine's tools served
-  to the model as an MCP server on the ACP connection itself, every permission
+  profile's `SYSTEM.md` as the whole system prompt, the engine's tools reached
+  at the tool server as an MCP server (below), every permission
   the adapter asks answered from the agent's allowlist, a conversation's
   session resumed by the id the engine keeps under `{DATA_DIR}/sessions`, a
   runtime's own files in a per-agent home. What the pi driver has and this
@@ -44,8 +43,13 @@ when a release is cut, and `impi update` shows the target version's section.
   (`override`, as before; on pi, `--append-system-prompt` with the file). The
   engine routes each agent's turns, memory questions and resets to its driver,
   keeps one session pool for both (the `RUNTIME_MAX_*` bounds are the
-  deployment's, not each runtime's), serves its tools to a Claude agent on the
-  ACP connection and hands it no HTTP door, forgets a conversation the way its
+  deployment's, not each runtime's), hands a Claude agent the tool server as an
+  MCP server rather than through its environment (`POST /mcp`: the same door
+  as pi's bridge — the agent's token, the conversation's session and the proof
+  issued for the process — in MCP's 2026-07-28 revision; the adapter passes it
+  to Claude Code over its stdin, nothing of it in the process's environment or
+  command line, and a confined process reaches the tool server's port and
+  binds none), forgets a conversation the way its
   runtime does — a Claude session is deleted on the adapter's side, by the
   retention sweep, by `impi sessions delete` and `purge-idle` alike — and
   keeps the adapters' own files under `{DATA_DIR}/homes`. An agent asking for
@@ -61,9 +65,12 @@ when a release is cut, and `impi update` shows the target version's section.
   deployment has not refuses the profile. For an application built on
   crucible: `FsProfileStore(runtimes=, default_runtime=)` and
   `AgentSpec.runtime`/`system_prompt_mode`; `PiRuntime(pool=)`,
-  `AcpRuntime(pool=, profile_of=)` and `AcpRuntime.serve(tools)` for tools
-  built after the driver; `purge_idle`, `cmd_delete`, `cmd_purge_idle` and
-  `prepare_runtime_storage` take `forget=`; `ToolWiring.without_door`.
+  `AcpRuntime(pool=, profile_of=, session_proofs=)`, `AcpProfile.tool_door`
+  and `ToolWiring.door(agent)` for it (`ToolDoor`, with the door's header
+  words, in `crucible.ports.tool_service`); `ToolServer` answers MCP at
+  `/mcp` (`crucible.tools.mcp_route`); `purge_idle`, `cmd_delete`,
+  `cmd_purge_idle` and `prepare_runtime_storage` take `forget=`;
+  `ToolWiring.without_door`.
 - **The operator's side of a second runtime.** The engine image ships the
   Claude Code ACP adapter (`@agentclientprotocol/claude-agent-acp` 0.115.0,
   under `/opt/acp` from `deploy/acp/package-lock.json`, Claude Code itself the

@@ -332,11 +332,17 @@ servers it names (`strictMcpConfig`), and the process runs with
 translated to Claude Code's names (`read` → `Read`, `find`/`ls` → `Glob`, …;
 the table in [creating-agents.md](creating-agents.md#which-runtime)) and
 handed as the session's allowed tools; the engine's typed tools reach the
-model as an **MCP server on the ACP connection itself** — the adapter asks the
-engine over the same stdio, the call takes the same path as one from pi's
-bridge (`ToolRunner`: allowlists, gateway capabilities, confirmation,
-telemetry) — so a `claude` agent's process has **no HTTP tool door**: no tool
-token, no session proof in its environment. Permission: the adapter runs in
+model as an **MCP server at the engine's tool server** — `POST /mcp` on
+`TOOL_SERVER_PORT`, MCP revision 2026-07-28 — which the session is told about
+with the agent's token, the conversation's session and the proof issued for
+the process as headers: the door pi's bridge posts to, and the same path
+behind it (`ToolRunner`: allowlists, gateway capabilities, confirmation,
+telemetry). The adapter hands the server to Claude Code over Claude Code's
+stdin, so neither the token nor the proof is in the process's environment or
+on its command line; confined, the process connects to the tool server's port
+and binds none. (The adapter can also serve a server the engine answers on
+the ACP connection itself, but only through a local listener of its own on a
+random port — which confinement refuses, rightly.) Permission: the adapter runs in
 its `default` mode, which asks the client about every tool use that is not
 read-only, and the engine answers from the allowlist — allowed once for the
 session, or refused — so the model is never asked a permission question and

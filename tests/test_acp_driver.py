@@ -1,10 +1,10 @@
 """The ACP driver's parts without a process: the profile built from the neutral
 spec and what it refuses, the Claude adapter's translation of the port's words,
-the permission rule, and the engine's MCP server over the ToolService port."""
+and the permission rule."""
 
+import dataclasses
 import json
 import shutil
-from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +12,7 @@ import pytest
 
 from crucible.ports.agent import AgentSpec
 from crucible.ports.agent.spec import Budget, ModelOption
-from crucible.ports.tool_service import OUTCOME_ERROR, DeclaredTool, ToolAnswer
+from crucible.ports.tool_service import ToolDoor
 from crucible.runtimes.acp import (
     AcpProfile,
     ClaudeAdapter,
@@ -22,12 +22,8 @@ from crucible.runtimes.acp import (
     require_acp_profile,
     spawn_fingerprint,
 )
-from crucible.runtimes.acp.engine_server import (
-    ENGINE_SERVER_NAME,
-    MCP_VERSION,
-    EngineServer,
-)
 from crucible.runtimes.acp.permissions import (
+    ENGINE_SERVER_NAME,
     choose_permission,
     is_engine_tool,
     tool_name,
@@ -105,8 +101,13 @@ def test_the_fingerprint_follows_what_is_baked_in_and_not_the_timeout() -> None:
         build_acp_profile(_spec(system_prompt_mode="append"), adapter="claude"),
         narrow_acp_profile(base, tools=None, instructions="x", env=None),
         narrow_acp_profile(base, tools=None, instructions="", env={"A": "1"}),
+        dataclasses.replace(base, tool_door=ToolDoor(url="http://127.0.0.1:8422", token="t")),
     ):
         assert spawn_fingerprint(other) != spawn_fingerprint(base)
+    # A session holds its door's token: a new token is a new process.
+    with_door = dataclasses.replace(base, tool_door=ToolDoor(url="http://127.0.0.1:8422", token="t"))
+    assert spawn_fingerprint(with_door) != spawn_fingerprint(dataclasses.replace(with_door, tool_door=ToolDoor(url="http://127.0.0.1:8422", token="u")))
+    assert narrow_acp_profile(with_door, tools=None, instructions="x", env=None).tool_door == with_door.tool_door
     assert "sonnet" not in spawn_fingerprint(base)  # a digest, not the values
 
 
@@ -244,54 +245,6 @@ def test_the_allowlist_answers_once_either_way() -> None:
     # Nothing of the kind to answer with.
     assert choose({"name": "Edit"}, _OPTIONS[:2], {"Bash"}) is None
     assert choose({"name": "Bash"}, [], {"Bash"}) is None
-
-
-# --- the engine's MCP server -----------------------------------------------------------
-
-
-class _Tools:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str, str, dict[str, Any]]] = []
-
-    def declared(self, agent: str, runtime_session_id: str) -> Sequence[DeclaredTool]:
-        return (DeclaredTool(name="whoami", description="Who.", parameters={"type": "object"}, destructive=False),)
-
-    async def call(self, agent: str, runtime_session_id: str, name: str, args: Mapping[str, Any]) -> ToolAnswer:
-        self.calls.append((agent, runtime_session_id, name, dict(args)))
-        if name == "fails":
-            return ToolAnswer(error="no such channel", outcome=OUTCOME_ERROR)
-        return ToolAnswer(result={"ok": True}, note="You already spoke.")
-
-
-def _versioned(**params: Any) -> dict[str, Any]:
-    return {**params, "_meta": {"io.metacontextprotocol/protocolVersion".replace("meta", "model"): MCP_VERSION}}
-
-
-async def test_the_server_discovers_lists_and_calls_over_the_port() -> None:
-    tools = _Tools()
-    server = EngineServer(tools, agent="assistant", runtime_session_id="assistant--c1", server_id="engine-1", version="0.63")
-    found = (await server.serve("server/discover", {})).model_dump(by_alias=True, exclude_none=True)["result"]
-    assert found["supportedVersions"] == [MCP_VERSION] and found["resultType"] == "complete" and found["capabilities"] == {"tools": {}}
-    assert found["_meta"]["io.modelcontextprotocol/serverInfo"] == {"name": "engine", "version": "0.63"}
-    listed = (await server.serve("tools/list", _versioned())).model_dump(by_alias=True, exclude_none=True)["result"]
-    assert listed["tools"] == [{"name": "whoami", "description": "Who.", "inputSchema": {"type": "object"}}]
-    called = (await server.serve("tools/call", _versioned(name="whoami", arguments={"q": 1}))).model_dump(by_alias=True, exclude_none=True)["result"]
-    assert called == {"resultType": "complete", "content": [{"type": "text", "text": '{"ok": true}\n\nYou already spoke.'}], "isError": False}
-    failed = (await server.serve("tools/call", _versioned(name="fails"))).model_dump(by_alias=True, exclude_none=True)["result"]
-    assert failed["isError"] is True and failed["content"][0]["text"] == "tool error: no such channel"
-    assert tools.calls == [("assistant", "assistant--c1", "whoami", {"q": 1}), ("assistant", "assistant--c1", "fails", {})]
-
-
-async def test_the_server_refuses_another_revision_a_nameless_call_and_an_unknown_method() -> None:
-    server = EngineServer(_Tools(), agent="assistant", runtime_session_id="", server_id="engine-1")
-    old = (await server.serve("tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": "2025-11-25"}})).model_dump(by_alias=True, exclude_none=True)
-    assert old["error"]["code"] == -32022 and old["error"]["data"] == {"supported": [MCP_VERSION], "requested": "2025-11-25"}
-    unversioned = (await server.serve("tools/list", {})).model_dump(by_alias=True, exclude_none=True)
-    assert unversioned["error"]["code"] == -32022
-    nameless = (await server.serve("tools/call", _versioned(arguments={}))).model_dump(by_alias=True, exclude_none=True)
-    assert nameless["error"]["code"] == -32602
-    unknown = (await server.serve("resources/list", _versioned())).model_dump(by_alias=True, exclude_none=True)
-    assert unknown["error"]["code"] == -32601
 
 
 def test_a_profile_is_a_plain_record(tmp_path: Path) -> None:

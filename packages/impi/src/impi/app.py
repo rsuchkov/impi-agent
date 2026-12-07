@@ -146,7 +146,6 @@ from impi.runtimes import (
     kind_lookup,
     prepare_runtime_files,
     runtime_captions,
-    serve_tools,
 )
 from impi.scheduling import PresenceNotifier, RuntimePromptRunner, SinkTurnDispatcher
 from impi.skill_screen import SkillScreen
@@ -954,9 +953,6 @@ def build_app(settings: ImpiSettings) -> App:
         clock=runtime,
         turns=turns,
     )
-    # The ACP driver serves the engine's tools on its own connection; the HTTP
-    # door below is the pi bridge's.
-    serve_tools(runtime, tool_runner)
     tool_server = (
         tools.build_server(
             tool_runner, session_proofs=session_proofs, model_proxy=model_proxy,
