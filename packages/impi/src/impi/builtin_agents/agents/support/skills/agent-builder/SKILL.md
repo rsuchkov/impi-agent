@@ -97,6 +97,9 @@ both kinds side by side. Say what changes before writing one:
 - it has to be signed in on its own: the operator runs `impi runtime login
   <name>` (a Claude subscription or Console account, kept in that agent's
   home) or sets `AGENTS_LLM_API_KEY__<NAME>` (read as `ANTHROPIC_API_KEY`).
+  For an agent other people talk to, recommend the key: on a personal
+  subscription Claude Code puts the signed-in person's email in the model's
+  context, and anyone the agent answers can ask for it.
   Until then the agent is up and every turn fails with "Authentication
   required" — the start-up report and `impi health` say so and name the command;
 - it refuses, at start, `loop_guard`, `fallback_models`, `models`,

@@ -367,8 +367,12 @@ which each agent has:
   container, with you at the terminal: a Claude subscription (claude.ai) or a
   Console account. The login lands in `{DATA_DIR}/homes/<agent>/claude/` and
   reaches no other agent — each signs in on its own. A subscription is a
-  consumer agreement: the report warns once that an agent on one runs on it
-  rather than on an API agreement, which is yours to weigh.
+  consumer agreement, and it is a person's: Claude Code puts the signed-in
+  person's email in the model's context, and no setting of its own turns
+  that off, so anyone the agent answers can ask whose account it runs on and
+  get the address. The report warns once about both, which are yours to
+  weigh; for an agent other people talk to, a key is the way in that
+  carries no person.
 - **A key** — `LLM_API_KEY` (or `AGENTS_LLM_API_KEY__<AGENT>`), which the
   adapter reads as `ANTHROPIC_API_KEY`; `LLM_BASE_URL` as `ANTHROPIC_BASE_URL`.
   With a key in the environment, Claude Code uses it over a sign-in.

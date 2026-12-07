@@ -100,6 +100,16 @@ refreshes the login itself), unlike pi's `auth.json`. For a `claude` agent
 the boundary is the agent: one that talks to many people shares its memory
 of them among its own processes, and the rows below say so.
 
+A sign-in with a personal Claude subscription brings two things of the
+person's along. Their claude.ai connectors — mail, documents, calendar — are
+not loaded: the session keeps to the MCP servers it names, and the process
+runs with `ENABLE_CLAUDEAI_MCP_SERVERS=false`. Their email is: Claude Code
+puts the signed-in person's address in the model's context, no setting of
+its own turns that off, and so anyone the agent answers can ask whose
+account it runs on and get the address. The start-up report warns about it;
+an agent other people talk to is better on a key
+(`AGENTS_LLM_API_KEY__<AGENT>`), which carries no person.
+
 ### What an agent's process can see of the tool server
 
 The tool server knows a caller by two secrets in the runtime process's

@@ -79,7 +79,9 @@ when a release is cut, and `impi update` shows the target version's section.
   agent, which of the two it has — `<agent>: a Claude subscription (<plan>)`,
   `<agent>: an API key`, or `<agent> is not signed in — run: impi runtime login
   <agent>` — name the adapter and its version, warn once that an agent on a
-  subscription runs on a consumer agreement rather than an API one, and, under
+  subscription runs on a consumer agreement rather than an API one, with the
+  signed-in person's email in the model's context for anyone the agent
+  answers to ask (a key carries neither), and, under
   `JOIN_RUNNING_TURNS`, that a message during a `claude` agent's turn joins it
   only where the adapter takes steering. `impi agent add --runtime claude` and
   `create_agent(runtime=)` write the profile; `impi agent sync` leaves a
@@ -113,7 +115,11 @@ when a release is cut, and `impi update` shows the target version's section.
   a path that is no link (`private_dir`, `write_private`), and refuses a link
   planted where the skills kit or the note goes; a call's input no longer
   says which tool it is (the model writes it), only the protocol's fields and
-  the adapter's own metadata do. What the home does not give, and
+  the adapter's own metadata do. Nor does the process load a signed-in
+  claude.ai account's connectors — the person's mail, documents, calendar:
+  the session keeps to the MCP servers it names (`strictMcpConfig`) and the
+  process runs with `ENABLE_CLAUDEAI_MCP_SERVERS=false`, so the agent's tools
+  are what `runtime.tools` lists. What the home does not give, and
   `security.md` now says: every conversation of a `claude` agent shares the
   home and the transcripts in it, so at `confinement: conversation` the
   boundary is the agent, not the conversation — pi's rows hold as before. For

@@ -254,7 +254,8 @@ def test_the_report_says_how_each_claude_agent_gets_in_and_warns_about_the_rest(
     lines, warnings = claude_report(settings, list(specs.values()), join_running_turns=True)
     assert lines[0] == f"runtime claude: {adapter} 0.115.0; coder: a Claude subscription (max); scribe: an API key"
     assert lines[1].startswith("JOIN_RUNNING_TURNS: a message during a claude agent's turn joins it only where")
-    assert len(warnings) == 1 and warnings[0].endswith("rather than an API agreement: coder")
+    assert len(warnings) == 1 and warnings[0].endswith("(an API key carries neither): coder")
+    assert "rather than an API agreement" in warnings[0] and "that person's email in the model's context" in warnings[0]
     assert "nobody@example.invalid" not in " ".join(lines + warnings)  # whose account it is stays in the home
     # No claude agents: nothing said. No adapter: one warning naming the setting.
     assert claude_report(settings, [specs["assistant"]], join_running_turns=True) == ([], [])

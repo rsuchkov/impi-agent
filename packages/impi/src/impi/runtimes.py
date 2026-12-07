@@ -532,8 +532,10 @@ def claude_report(
     lines = [f"runtime claude: {settings.claude_acp_bin} {version}" + (f"; {'; '.join(said)}" if said else "")]
     if on_subscription:
         warnings.append(
-            "signed in with a personal Claude subscription, so answering as the person who signed in and "
-            "under that subscription's terms rather than an API agreement: " + ", ".join(on_subscription)
+            "signed in with a personal Claude subscription, so answering as the person who signed in, "
+            "under that subscription's terms rather than an API agreement, and with that person's email "
+            "in the model's context for anyone the agent answers to ask (an API key carries neither): "
+            + ", ".join(on_subscription)
         )
     if join_running_turns:
         lines.append(
