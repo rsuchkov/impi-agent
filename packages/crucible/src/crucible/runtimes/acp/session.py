@@ -177,9 +177,7 @@ class AcpSession:
         turn = self._turn
         if turn is None or turn.future.done() or not self._steering or self._conn is None:
             return False
-        # Noted before it is sent: the adapter may show the model reading it
-        # before its answer to this request comes back.
-        turn.steers.append(text)
+        turn.steer_sent(text)
         try:
             answer = await self._conn.ext_method(
                 STEERING_METHOD, {"sessionId": self._acp_session_id, "prompt": [{"type": "text", "text": text}]},
@@ -188,8 +186,7 @@ class AcpSession:
             logger.info("agent %s: steering refused (%s)", self._profile.name, exc)
             answer = {}
         if answer.get("outcome") != STEERING_INJECTED:
-            if text in turn.steers:
-                turn.steers.remove(text)
+            turn.steer_refused(text)
             return False
         return True
 

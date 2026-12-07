@@ -28,7 +28,9 @@ when a release is cut, and `impi update` shows the target version's section.
   at the tool server as an MCP server (below), every permission
   the adapter asks answered from the agent's allowlist, a conversation's
   session resumed by the id the engine keeps under `{DATA_DIR}/sessions`, a
-  runtime's own files in a per-agent home. What the pi driver has and this
+  message joined to the turn read when the model begins a message after it
+  (the adapter interrupts the answer being written, which goes out as it
+  stands, and echoes nothing back), a runtime's own files in a per-agent home. What the pi driver has and this
   runtime has not — `runtime.provider` other than `anthropic`, `loop_guard`,
   `fallback_models`, `models`, `budget.tokens_per_turn`, thinking `off` and
   `minimal` — refuses the profile at build. The engine still runs every agent

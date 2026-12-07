@@ -7,6 +7,11 @@ the port's events on the way: text written before a tool call is progress, not
 the answer; a call is ``ToolStarted``/``ToolFinished`` by the engine's name for
 the tool; the model's spend is one ``ModelCallEnded`` when the turn ends, since
 ACP has no boundary between the model's calls within a turn.
+
+A message put to the turn (steering) is not echoed back: the model answers it
+in a message of its own after the one it was writing, which the adapter names
+by a new ``messageId`` — the moment it is read, and what the model wrote before
+it is its answer to what came before.
 """
 
 import asyncio
@@ -38,7 +43,6 @@ STOP_REFUSAL = "refusal"
 
 UPDATE_MESSAGE = "agent_message_chunk"
 UPDATE_THOUGHT = "agent_thought_chunk"
-UPDATE_USER_MESSAGE = "user_message_chunk"
 UPDATE_TOOL_CALL = "tool_call"
 UPDATE_TOOL_CALL_UPDATE = "tool_call_update"
 UPDATE_USAGE = "usage_update"
@@ -83,9 +87,13 @@ class PromptTurn:
         self.tool_started: dict[str, tuple[str, float]] = {}
         self.last_event_at = asyncio.get_running_loop().time()
         self.wrapped_up = False
-        # Messages put to the turn and not yet seen read by the model; and
-        # whether an answer already went out before one was read.
+        # Messages put to the turn and not yet read by the model, the message
+        # it was writing when the first of them was put (the adapter's id for
+        # it, "" before the model has begun one), and whether an answer
+        # already went out before one was read.
         self.steers: list[str] = []
+        self.message_id = ""
+        self.steered_during = ""
         self.answered_before = False
         self.model = ""
         self.cost_usd = 0.0
@@ -105,28 +113,49 @@ class PromptTurn:
         except Exception:
             logger.exception("event callback failed for %s", type(event).__name__)
 
+    def steer_sent(self, text: str) -> None:
+        """A message is being put to the turn — noted before it is sent, since
+        the model may start on it before the adapter's answer comes back."""
+        if not self.steers:
+            self.steered_during = self.message_id
+        self.steers.append(text)
+
+    def steer_refused(self, text: str) -> None:
+        if text in self.steers:
+            self.steers.remove(text)
+
+    async def _read_steers(self) -> None:
+        """The model has read the messages put to the turn: what it had
+        written before is its answer to what came before."""
+        written = "".join(self.text_parts).strip()
+        self.text_parts.clear()
+        if written:
+            self.answered_before = True
+            await self.notify(Answered(written))
+        self.wrapped_up = False
+        read, self.steers = self.steers, []
+        for text in read:
+            await self.notify(MessageRead(text))
+
     async def take(self, update: Mapping[str, Any]) -> None:
         """One session update of this turn's, as a dict by the wire's names."""
         self.last_event_at = asyncio.get_running_loop().time()
         kind = update.get("sessionUpdate")
+        if kind in (UPDATE_MESSAGE, UPDATE_THOUGHT):
+            message_id = str(update.get("messageId") or "")
+            if message_id:
+                if self.steers and message_id != self.steered_during:
+                    await self._read_steers()
+                self.message_id = message_id
         if kind == UPDATE_MESSAGE:
             text = _text_of(update.get("content"))
             if text:
                 self.text_parts.append(text)
-        elif kind == UPDATE_USER_MESSAGE:
-            read = _text_of(update.get("content"))
-            if read in self.steers:
-                # The model picked up a message put to the turn: what it had
-                # written before is its answer to what came before.
-                self.steers.remove(read)
-                written = "".join(self.text_parts).strip()
-                self.text_parts.clear()
-                if written:
-                    self.answered_before = True
-                    await self.notify(Answered(written))
-                self.wrapped_up = False
-                await self.notify(MessageRead(read))
         elif kind == UPDATE_TOOL_CALL:
+            if self.steers:
+                # A call begun after a message was put to the turn: the model
+                # is past the point of reading it.
+                await self._read_steers()
             call_id = str(update.get("toolCallId") or "")
             name = tool_name(update, self._adapter)
             remark = "".join(self.text_parts).strip()
@@ -170,7 +199,9 @@ class PromptTurn:
             model=model,
             truncated=stop_reason == STOP_MAX_TOKENS,
             usage=usage,
-            unread=tuple(self.steers),
+            # The adapter settles a steered turn once the model has answered
+            # what was put to it; only a cancelled turn leaves any unread.
+            unread=tuple(self.steers) if stop_reason == STOP_CANCELLED else (),
         )
 
     def model_call_ended(self, result: AcpResult) -> ModelCallEnded:

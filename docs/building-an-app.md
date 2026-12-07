@@ -978,7 +978,8 @@ credential, is another user's credential.
   instead of queueing it: the flow renders it as the speaker line a prompt
   would carry and hands it to `RuntimeControl.join_turn`; the model reads it before
   its next call (after the tool calls in flight, or after the answer it is
-  writing) and the turn goes on to answer it. The flow posts what the model had
+  writing — at once, where the runtime cuts that answer short:
+  [runtime-notes.md](runtime-notes.md)) and the turn goes on to answer it. The flow posts what the model had
   written before the read as an answer of its own (`Answered`), asks the
   model to wrap up again if the turn is already past its wrap-up time (the clock
   stays the turn's), and a message the turn ends without reading comes

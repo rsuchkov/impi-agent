@@ -10,7 +10,12 @@ asks for.
     sleep <seconds>        -> waits; a cancel ends it as "cancelled"
     max_tokens             -> a chunk, then stop reason max_tokens
     die                    -> exits with code 3 mid-turn
-    steer-wait             -> waits for a steering message, echoes what came
+    steer-wait             -> writes the start of an answer, waits for a steering
+                              message and answers it in a message of its own;
+                              the steer is not echoed back, as Claude's adapter
+                              does not echo it
+    steer-quiet            -> waits for a steering message and ends the turn
+                              without a word more
 
 Knobs, from the environment the driver hands the process (``extra_env`` in a
 test): FAKE_ACP_LOG (where every request is noted, one JSON object a line),
@@ -51,7 +56,6 @@ from acp.schema import (
     ToolCallUpdate,
     Usage,
     UsageUpdate,
-    UserMessageChunk,
 )
 
 LOG = os.environ.get("FAKE_ACP_LOG", "")
@@ -208,14 +212,23 @@ class FakeAgent:
             sys.stderr.write("fatal: scripted death\n")
             sys.stderr.flush()
             os._exit(3)
-        if text == "steer-wait":
+        if text == "steer-quiet":
+            await self._say(session_id, "Once upon", message_id="msg-1")
             try:
                 await asyncio.wait_for(session["steer_event"].wait(), 5.0)
             except asyncio.TimeoutError:
                 pass
-            for steered in session["steered"]:
-                await self._conn.session_update(session_id=session_id, update=UserMessageChunk(content=TextContentBlock(text=steered)))
-            await self._say(session_id, "heard: " + "; ".join(session["steered"]))
+            return self._end()
+        if text == "steer-wait":
+            await self._say(session_id, "Once upon", message_id="msg-1")
+            try:
+                await asyncio.wait_for(session["steer_event"].wait(), 5.0)
+            except asyncio.TimeoutError:
+                pass
+            # Claude Code's answer to the first message is cut where the steer
+            # came in; the rest of that message may still be on the wire.
+            await self._say(session_id, " a time", message_id="msg-1")
+            await self._say(session_id, "heard: " + "; ".join(session["steered"]), message_id="msg-2")
             return self._end()
         await self._say(session_id, f"echo: {text}")
         await self._usage(session_id)
@@ -269,8 +282,10 @@ class FakeAgent:
         note("mcp", method=method, params=params, status=response.status_code, response=answer)
         return answer
 
-    async def _say(self, session_id: str, text: str) -> None:
-        await self._conn.session_update(session_id=session_id, update=AgentMessageChunk(content=TextContentBlock(text=text)))
+    async def _say(self, session_id: str, text: str, *, message_id: str | None = None) -> None:
+        await self._conn.session_update(
+            session_id=session_id, update=AgentMessageChunk(content=TextContentBlock(text=text), message_id=message_id),
+        )
 
     async def _usage(self, session_id: str) -> None:
         await self._conn.session_update(session_id=session_id, update=UsageUpdate(

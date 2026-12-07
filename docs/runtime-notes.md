@@ -289,6 +289,15 @@ conversation in the shared pool, the limits (`timeout`, `idle_timeout`,
 `wrap_up_after`, the daily budgets), the envelope the flow wraps a prompt in,
 a message joined to a running turn when the adapter takes steering.
 
+**A message joined to the turn.** Claude's adapter takes steering, and the
+model reads a joined message at once, not after the answer it is writing:
+Claude Code stops writing and answers the message in a new message of its
+own. What it had written goes out as it stands — cut where the message came
+in — and the answer follows in the same turn. The adapter does not echo the
+message back; the engine counts it read when the model begins a message after
+it, or a tool call. A turn stopped before then hands it on to the next turn,
+as on pi.
+
 **The session.** Each conversation is an ACP session; the engine keeps its id
 beside the conversation's memory (`{DATA_DIR}/sessions/<agent>/<conversation>/acp-session.json`)
 and resumes it on the next turn (`session/load`), so the transcript — which

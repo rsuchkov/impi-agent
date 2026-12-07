@@ -18,6 +18,7 @@ import pytest
 
 from crucible.ports.agent.envelope import ENVELOPE_NOTE
 from crucible.ports.agent.events import (
+    Answered,
     MessageRead,
     ModelCallEnded,
     TextProgress,
@@ -427,9 +428,44 @@ async def test_a_message_joins_the_running_turn_where_the_adapter_takes_steering
         assert await runtime.join_turn("assistant--c1", "late") is False
     finally:
         await runtime.close()
+    # Read when the model began a message after it — not echoed, and not
+    # glued to what it was writing before, which went out as its own answer.
     assert result.text == "heard: and this too" and result.unread == ()
     assert [e.text for e in events if isinstance(e, MessageRead)] == ["and this too"]
+    assert [e.text for e in events if isinstance(e, Answered)] == ["Once upon a time"]
     assert _noted(log, "steering")[0]["text"] == "and this too"
+
+
+async def test_a_turn_that_ends_on_its_own_has_answered_what_was_put_to_it(tmp_path: Path) -> None:
+    # The adapter settles a steered turn only once the model has answered the
+    # steer — here with nothing more to say: not a message to run again.
+    runtime, log = _runtime(tmp_path, env={"FAKE_ACP_STEERING": "1"})
+    profile = _profile(tmp_path)
+    try:
+        turn = asyncio.create_task(runtime.run_stateful(profile, "assistant--c1", "steer-quiet"))
+        await _wait_for(log, "prompt")
+        assert await runtime.join_turn("assistant--c1", "never mind") is True
+        result = await turn
+    finally:
+        await runtime.close()
+    assert result.stop_reason == "end_turn" and result.text == "Once upon" and result.unread == ()
+
+
+async def test_a_message_the_model_never_read_is_unread_when_the_turn_is_stopped(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path, env={"FAKE_ACP_STEERING": "1"})
+    profile = _profile(tmp_path)
+    events: list[Any] = []
+    try:
+        turn = asyncio.create_task(runtime.run_stateful(profile, "assistant--c1", "sleep 5", on_event=events.append))
+        await _wait_for(log, "prompt")
+        assert await runtime.join_turn("assistant--c1", "and this too") is True
+        assert await runtime.cancel("assistant--c1") is True
+        result = await turn
+    finally:
+        await runtime.close()
+    # The flow makes a turn of it, as on pi.
+    assert result.stop_reason == "cancelled" and result.unread == ("and this too",)
+    assert not [e for e in events if isinstance(e, MessageRead)]
 
 
 async def test_without_steering_a_message_cannot_join(tmp_path: Path) -> None:
