@@ -41,6 +41,8 @@ def test_a_private_file_keeps_its_content_and_loses_its_readers(tmp_path: Path) 
     path.chmod(0o644)
     assert _mode(private_file(path)) == 0o600 and path.read_text() == "kept"
     assert _mode(write_private(tmp_path / "new", "x")) == 0o600
+    assert write_private(tmp_path / "new", "longer").read_text() == "longer"
+    assert write_private(tmp_path / "new", "s").read_text() == "s"  # replaced, not overwritten in part
 
 
 def test_conversation_memory_is_the_owners_alone(tmp_path: Path) -> None:
@@ -87,4 +89,6 @@ def test_a_planted_link_is_not_written_through(tmp_path: Path) -> None:
     (tmp_path / "f").symlink_to(target / "victim")
     with pytest.raises(OSError):
         private_file(tmp_path / "f")
+    with pytest.raises(OSError):
+        write_private(tmp_path / "f", "planted")  # refused at the open the write goes through
     assert not (target / "victim").exists()

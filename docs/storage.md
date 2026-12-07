@@ -56,7 +56,9 @@ of it (pi's files; a `claude` agent's session, deleted on the adapter's side)
 and the files it received, what `impi sessions purge-idle --days N`
 does by hand (`impi sessions delete` takes the conversation's scheduled tasks
 along too; the purge leaves them). An agent in a container of its own keeps its memory in that
-container's volume; only its record and its attachments are forgotten there.
+container's volume, and its container is asked to forget it; while the
+container does not answer the conversation is kept, record and all, and the
+next sweep tries again.
 A conversation an agent with `delegation_session: per_conversation` keeps for
 another's tasks (`delegated:<asker>-<digest>` in `impi sessions list`) idles
 and is forgotten on its own clock; `impi sessions delete` of the asking

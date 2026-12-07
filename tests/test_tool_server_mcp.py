@@ -9,8 +9,9 @@ from typing import Any, ClassVar
 
 import aiohttp
 
+from crucible.mcp import protocol as mcp_protocol
 from crucible.ports.tool_service import ToolDoor
-from crucible.tools import SessionProofBook
+from crucible.tools import SessionProofBook, mcp_route
 from crucible.tools.base import Tool, ToolContext, ToolError
 from crucible.tools.registry import ToolRegistry
 from crucible.tools.runner import ToolRunner
@@ -199,3 +200,16 @@ def test_the_door_keeps_its_token_out_of_its_repr() -> None:
     assert "s3cret-token" not in repr(door) and door.mcp_url == "http://127.0.0.1:8422/mcp"
     assert door.headers("assistant--a") == {"X-Tool-Token": "s3cret-token", "X-Runtime-Session": "assistant--a"}
     assert door.headers("assistant--a", "p")["X-Session-Proof"] == "p"
+
+
+def test_the_door_speaks_the_words_the_engine_s_mcp_client_does() -> None:
+    """The door and the client keep their own copies of the spec's words — the
+    tool layer may not import the MCP client — so the copies are held equal
+    here: a revision moved on one side and not the other fails this test, not
+    a deployment."""
+    assert mcp_route.MCP_VERSION == mcp_protocol.MODERN_VERSION
+    for word in (
+        "PROTOCOL_VERSION_HEADER", "METHOD_HEADER", "META_PROTOCOL_VERSION", "META_SERVER_INFO",
+        "RESULT_COMPLETE", "ERROR_HEADER_MISMATCH", "ERROR_UNSUPPORTED_VERSION",
+    ):
+        assert getattr(mcp_route, word) == getattr(mcp_protocol, word), word

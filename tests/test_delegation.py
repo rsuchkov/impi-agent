@@ -34,7 +34,7 @@ from crucible.interactions.delegation import (
     EngineDelegationService,
     TrustedLinkRegistry,
 )
-from crucible.ports.agent.errors import TURN_END_NOTICES
+from crucible.ports.agent.errors import TURN_END_NOTICES, AgentUnavailable
 from crucible.ports.agent.events import (
     CallAwaiting,
     TextProgress,
@@ -970,9 +970,10 @@ async def test_a_trusted_agent_keeps_one_session_per_asking_conversation_when_it
 class _Control:
     """The runtime's control side (``RuntimeControl``), as far as forgetting goes: which sessions it remembers."""
 
-    def __init__(self, remembered: set[str], *, sees: bool = True) -> None:
+    def __init__(self, remembered: set[str], *, sees: bool = True, unreachable: bool = False) -> None:
         self.remembered = remembered
         self.sees = sees  # False: memory kept where this runtime cannot see it — everything counts as remembered
+        self.unreachable = unreachable  # True: where it is kept does not answer
         self.reset_calls: list[tuple[str, str]] = []
 
     def has_memory(self, agent: str, session_id: str) -> bool:
@@ -983,6 +984,8 @@ class _Control:
 
     async def reset(self, agent: str, session_id: str) -> None:
         self.reset_calls.append((agent, session_id))
+        if self.unreachable:
+            raise AgentUnavailable(f"{agent}'s runtime host is not reachable")
         self.remembered.discard(session_id)
 
     async def drop_session(self, agent: str, session_id: str) -> bool:
@@ -1063,10 +1066,13 @@ async def test_a_conversation_forgotten_takes_the_asked_agents_memory_of_it_and_
     assert forgotten == ["coder"] and control.reset_calls == [("coder", derive_runtime_session_id("coder", key))]
     assert derive_runtime_session_id("coder", key) not in control.remembered and len(control.remembered) == 2
     # A conversation that was asked but whose memory the runtime cannot see (an agent hosted elsewhere) is reset
-    # all the same — the host's to honour — and one the runtime knows nothing of is not reset for nothing.
+    # all the same — the runtime asks the host — and one the runtime knows nothing of is not reset for nothing.
     blind = _Control(set(), sees=False)
     svc._control = blind  # noqa: SLF001 - the same service, another runtime
     assert await svc.forget("assistant", "d1") == ["coder"] and blind.reset_calls == [("coder", derive_runtime_session_id("coder", key))]
+    # A host that does not answer: said, not raised, and the agent is not counted.
+    svc._control = _Control(set(), sees=False, unreachable=True)  # noqa: SLF001
+    assert await svc.forget("assistant", "d1") == []
     svc._control = _Control(set())  # noqa: SLF001
     assert await svc.forget("assistant", "d1") == ["coder"] and svc._control.reset_calls == []  # noqa: SLF001
     # The task still running from the conversation was called off, with why.

@@ -180,8 +180,11 @@ process with a note.
 - "pi process exited unexpectedly" — the error carries the exit code and the
   last stderr lines; read them. Usual causes: a custom endpoint that is down,
   a provider/model the backend does not have, a missing `models.json`.
-- The model says a tool was denied — that is pi's own permission system, not the
-  engine's allowlist. See `docs/troubleshooting.md`.
+- The model says a tool was denied — on pi that is pi's own permission system,
+  not the engine's allowlist. See `docs/troubleshooting.md`. On a `claude` agent
+  it IS the allowlist: the adapter asks the engine about every call, and the
+  log says `agent <name>: tool <tool>: reject_once` for one `runtime.tools`
+  does not name (Claude Code's name for a built-in — `Bash`, `Read`, …).
 - A conversation that fails on **every** turn after someone sent a picture: the
   session replays its history. Reset just that conversation:
   `impi sessions delete <agent> <conversation>`.
@@ -255,7 +258,11 @@ process with a note.
   forgotten it at startup: the log says `forgot N conversation(s) idle for D+
   days`, and only idle ones go. Memory lives under `{DATA_DIR}/sessions/<agent>/`
   (`pi-sessions/` before v0.62.0 — moved at the first start, the log says
-  `moved conversation memory from … to …`).
+  `moved conversation memory from … to …`); a `claude` agent keeps only a note
+  of its session there, the transcript itself in its home
+  (`{DATA_DIR}/homes/<agent>/claude/`); an agent in a container of its own,
+  in that container's volume — `impi sessions list` says `memory=yes|no` for
+  each, or `unknown` with why when the container does not answer.
 - **`PI_… is not read any more — the setting is RUNTIME_…`** in the log or
   from `impi health` — a setting renamed in v0.62.0 is still in `.env` under
   its old name; its value is ignored (the default applies) until the line is
@@ -454,7 +461,8 @@ And from the session check:
   tasks still running from the conversation and what each agent is doing, a message a person sent while a turn ran
   that got no answer until the next one (`JOIN_RUNNING_TURNS` is off, the default — on, it joins the running turn
   and the log says `a message joined the running turn in <agent>/<conversation>`; one the turn never read is
-  queued as the next turn), `conversation_forgotten` (the application
+  queued as the next turn; a `claude` agent's turn takes one only where its adapter takes steering, which the
+  start-up report says), `conversation_forgotten` (the application
   started the asking conversation over while the task ran — `impi` itself never does; log
   `conversation <id> of <asker> forgotten: <agents> forgot their tasks from it`), a trusted agent's turn that ended
   `empty_answer`, `truncated`, `timeout` or failed posts **no notice** to the person — the code is the `notice`

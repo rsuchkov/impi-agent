@@ -7,6 +7,7 @@ import dataclasses
 from pathlib import Path
 
 import pytest
+from aiohttp import web
 
 from crucible.ports.entitlement import ModelNotAllowed
 from crucible.runtimes.acp import AcpProfile, AcpRuntime
@@ -15,7 +16,14 @@ from crucible.runtimes.pi.runtime import PiRuntime
 from crucible.store.sqlite import SqliteSessionStore
 from impi.app import App, build_app
 from impi.config import ImpiSettings as Settings
-from impi.runtimes import RuntimeRouter, kind_lookup, memory_forgetter
+from impi.runtimes import (
+    RuntimeRouter,
+    kept_elsewhere_lookup,
+    memory_forgetter,
+    runtime_lookup,
+)
+from runtime_relay.config import HostConfig
+from runtime_relay.server import RelayServer
 
 ASSISTANT_YAML = """\
 name: assistant
@@ -137,7 +145,7 @@ async def test_narrowing_is_the_drivers_and_the_acp_driver_refuses_what_it_canno
         pi_narrowed = app.runtime.narrow(assistant, tools={"list_agents"}, instructions="", env=env, model="openai/gpt-5.5")
         assert isinstance(pi_narrowed, PiProfile) and pi_narrowed.env["TOOL_TOKEN"] == "t" and pi_narrowed.model == "gpt-5.5"
         with pytest.raises(TypeError, match="no runtime driver"):
-            app.runtime.kind_of_profile(object())  # type: ignore[arg-type]
+            app.runtime.runtime_of_profile(object())  # type: ignore[arg-type]
     finally:
         _close(app)
 
@@ -208,20 +216,21 @@ async def test_outside_the_engine_a_conversation_is_forgotten_the_way_its_runtim
     await forget("assistant", "assistant--c1")
     assert not memory.exists()
     # The adapter's conversation: nothing noted for it, so nothing is asked of a
-    # process — and nothing of pi's is touched either way.
+    # process — and what pi kept there before the agent moved goes with the
+    # directory.
     note = settings.resolved_session_dir / "coder" / "coder--c1"
     note.mkdir(parents=True)
-    (note / "stray.jsonl").write_text("{}")
+    (note / "2026-01-01T00-00_coder--c1.jsonl").write_text("{}")
     await forget("coder", "coder--c1")
-    assert (note / "stray.jsonl").exists()
+    assert not note.exists()
 
 
 def test_the_runtime_word_is_read_live_from_the_specs() -> None:
     specs = {"a": dataclasses.replace(_blank_spec(), runtime="claude")}
-    kind_of = kind_lookup(specs.get)
-    assert kind_of("a") == "claude" and kind_of("b") is None
+    runtime_of = runtime_lookup(specs.get)
+    assert runtime_of("a") == "claude" and runtime_of("b") is None
     specs["a"] = dataclasses.replace(specs["a"], runtime="pi")
-    assert kind_of("a") == "pi"
+    assert runtime_of("a") == "pi"
 
 
 def _blank_spec():
@@ -291,3 +300,37 @@ def test_signing_in_runs_the_clis_login_in_the_agents_home_and_nowhere_else(tmp_
     assert env["CLAUDE_CONFIG_DIR"] == str(home) and env["DISABLE_TELEMETRY"] == "1"
     # The deployment's key is not what a sign-in is for: the login is the person's own.
     assert "ANTHROPIC_API_KEY" not in env and env["PATH"]
+
+
+async def test_outside_the_engine_an_agent_in_its_own_container_is_asked_what_it_keeps_and_to_forget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sessions CLI reaches an agent's container the way the engine does —
+    its host's address and token from the deployment's settings — and asks it
+    what it remembers and to forget a conversation; an agent in the engine has
+    nothing to ask."""
+    relay_sessions = tmp_path / "relay-sessions"
+    (relay_sessions / "assistant--c1").mkdir(parents=True)
+    (relay_sessions / "assistant--c1" / "2026-01-01_assistant--c1.jsonl").write_text("{}")
+    config = HostConfig(
+        agent="assistant", token="host-token", profile_dir=tmp_path, library_dir=None,
+        session_dir=relay_sessions, work_dir=tmp_path / "work", runtime_bin="pi", extensions=(),
+    )
+    runner = web.AppRunner(RelayServer(config).app())
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = runner.addresses[0][1]
+    monkeypatch.setenv("AGENTS_HOST_TOKEN__ASSISTANT", "host-token")
+    monkeypatch.setenv("AGENTS_HOST_URL__ASSISTANT", f"http://127.0.0.1:{port}")
+    settings = _settings(tmp_path, agent_hosts_enabled=True)
+    specs = {spec.name: spec for spec in _specs(settings)}
+    try:
+        kept_elsewhere = kept_elsewhere_lookup(settings)
+        assert await kept_elsewhere("assistant") == {"assistant--c1"}
+        assert await kept_elsewhere("coder") is None
+        await memory_forgetter(settings, spec_of=specs.get)("assistant", "assistant--c1")
+        assert not (relay_sessions / "assistant--c1").exists()
+        assert await kept_elsewhere("assistant") == frozenset()
+    finally:
+        await runner.cleanup()

@@ -328,7 +328,7 @@ class FsProfileStore:
             check_provider_has_model(provider or "", model or "", "runtime.provider", "runtime.model")
         except ValueError as exc:
             raise ProfileError(f"{manifest}: {exc} (or the deployment's default model)") from exc
-        fallback_models = self._fallback_models(name, runtime, manifest)
+        fallback_models = self._fallback_models(name, runtime, manifest, on_default=not kind or kind == self._default_runtime)
         fallback_on = _fallback_on(runtime, manifest)
         idle_timeout = runtime.get("idle_timeout", DEFAULT_IDLE_TIMEOUT_S)
         if not isinstance(idle_timeout, (int, float)) or idle_timeout < 0:
@@ -403,9 +403,11 @@ class FsProfileStore:
         offered = ", ".join(self._runtimes) if self._runtimes else "none — this application runs agents on one runtime"
         raise ProfileError(f"{manifest}: runtime.kind {kind!r} is not one of the runtimes here: {offered}")
 
-    def _fallback_models(self, name: str, runtime: dict, manifest: Path) -> tuple[str, ...]:
+    def _fallback_models(self, name: str, runtime: dict, manifest: Path, *, on_default: bool) -> tuple[str, ...]:
         """The list as configured, each entry checked; what the runtime makes
-        of it (skipping the agent's own model, repeats) is the runtime's."""
+        of it (skipping the agent's own model, repeats) is the runtime's. The
+        deployment's default list is its default runtime's, as its default
+        model is: an agent on another runtime is not handed it."""
         overridden = _read_override(self._fallback_models_override, name)
         if overridden is not None:
             refs, where = overridden, "the override"  # checked already, under its own key
@@ -414,8 +416,10 @@ class FsProfileStore:
             if not isinstance(raw, list) or not all(isinstance(r, str) for r in raw):
                 raise ProfileError(f"{manifest}: runtime.fallback_models must be a list of provider/model")
             refs, where = tuple(raw), f"{manifest}: runtime.fallback_models"
-        else:
+        elif on_default:
             refs, where = self._default_fallback_models, "the default fallback models"
+        else:
+            refs, where = (), "the default fallback models"
         try:
             return tuple(check_model_ref(ref) for ref in refs)
         except ValueError as exc:

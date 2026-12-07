@@ -203,8 +203,20 @@ started, and the fix is a deployment one rather than a model one:
 - **an agent runs in the engine although the axis is on** — no
   `AGENTS_HOST_TOKEN__<AGENT>`, which means it was never synced. The engine
   names such agents at boot.
+- **keeps no memory it can be asked about — its image is older than the
+  engine's** — from `impi sessions` or a reset: the container's host predates
+  the requests that list and forget a conversation's memory. `impi agent sync`
+  rebuilds it. Until then `impi sessions list` says `memory=unknown` for that
+  agent, `impi sessions delete` keeps the conversation, and the retention
+  sweep keeps it for the next start.
 
 ## The model says a tool was denied / "blocked by security policy"
+
+On a `claude` agent this is the engine's allowlist: the adapter asks the engine
+about every call, and the log says `agent <name>: tool <tool>: reject_once` for
+a tool `runtime.tools` does not name (Claude Code's name for a built-in —
+`Bash`, `Read`, …). Add the engine's name for it (`bash`, `read`, …). The rest
+of this section is about pi.
 
 The agent answers that it is not allowed to use its tools, or logs show
 `User denied tool '<name>'`. That denial comes from **pi's permission system**,
@@ -362,6 +374,16 @@ does not reach an agent. See [configuration.md](configuration.md).
 The call named no session: every process the engine starts names one, so
 something else called the tool server by hand with an agent's token. Not a
 configuration problem — the log names the agent whose token it was.
+
+## `mcp: a request with Origin … refused`
+
+Something reached the tool server's MCP route (`POST /mcp`, where a `claude`
+agent's model calls the engine's tools) from a browser: a browser always
+sends an `Origin`, a runtime's process never does, so the route refuses any
+request carrying one (403) before reading it. A page that pointed a name of
+its own at the tool server's address is what this stops; nothing to change
+unless something of yours means to call the route from a browser, which it
+cannot.
 
 ## `Read-only file system`
 

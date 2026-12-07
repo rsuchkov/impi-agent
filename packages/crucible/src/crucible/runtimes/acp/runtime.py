@@ -7,7 +7,6 @@ runtime's is the adapter — which program, in which home — and the session it
 opens over the process's stdio.
 """
 
-import contextlib
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Sequence
@@ -39,7 +38,11 @@ from crucible.runtimes.acp.session import SESSION_MAP_FILE, AcpSession
 from crucible.runtimes.common.environment import process_environment
 from crucible.runtimes.common.homes import runtime_home, skills_kit
 from crucible.runtimes.common.limits import TurnLimits
-from crucible.runtimes.common.memory import conversation_memory_dir, safe_session_id
+from crucible.runtimes.common.memory import (
+    conversation_memory_dir,
+    forget_conversation_memory,
+    safe_session_id,
+)
 from crucible.runtimes.common.pool import SessionPool
 from crucible.runtimes.common.process import RuntimeProcess
 from crucible.runtimes.common.scope import runtime_scope
@@ -226,21 +229,14 @@ class AcpRuntime:
             )
         async with self._pool.lock(session_id):
             await self._pool.drop(session_id)
-            self._map_of(agent, session_id).unlink(missing_ok=True)
-            with contextlib.suppress(OSError):  # gone already, or holds something not ours
-                conversation_memory_dir(self._session_dir, agent, session_id).rmdir()
+            # The note, and whatever another runtime kept here before the
+            # agent moved to this one.
+            forget_conversation_memory(self._session_dir, agent, session_id)
         logger.info("reset session %s", session_id)
 
     async def drop_session(self, agent: str, session_id: str) -> bool:
-        """End the conversation's live process, keeping its memory
-        (``RuntimeControl``): after a turn running on it, under its lock."""
-        session_id = safe_session_id(session_id)
-        if not self._pool.holds(session_id):
-            return False
-        async with self._pool.lock(session_id):
-            held = self._pool.holds(session_id)
-            await self._pool.drop(session_id)
-        return held
+        """End the conversation's live process, keeping its memory (``RuntimeControl``)."""
+        return await self._pool.drop_live(safe_session_id(session_id))
 
     async def join_turn(self, session_id: str, text: str) -> bool:
         return await self._pool.join(safe_session_id(session_id), text)

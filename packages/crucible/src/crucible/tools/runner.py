@@ -1,15 +1,14 @@
 """ToolRunner: a tool call, from "this agent, this conversation, this tool"
 to the answer the model reads — behind every door there is.
 
-The doors differ in how they learn who is calling: the HTTP tool server reads
-a token and a session proof, a runtime driver serving the engine's tools on the
-runtime's own connection knows the conversation the connection belongs to.
-What comes after is the same, and lives here once: the agent's allowlist, the
+The doors differ in how a call reaches them — a post to the tool's own route,
+or MCP's ``tools/call`` — and each learns who is calling the same way, from a
+token and a session proof. What comes after is the same, and lives here once: the agent's allowlist, the
 conversation's own set, the capabilities of the gateway the conversation is
 in, the confirmation a tool declares (asked through the one gate the
 composition wired, with the turn's clock paused), the tool's run shielded from
 a caller that hangs up, the notes the engine puts beside a result, and the
-``ToolCalled`` the telemetry gets. The port is ``crucible.ports.tool_service``.
+``ToolCalled`` the telemetry gets. Its words are ``crucible.ports.tool_service``.
 """
 
 import asyncio
@@ -146,9 +145,9 @@ def _now() -> str:
 
 
 class ToolRunner:
-    """``ToolService`` over the deployment's registry and the live engine state
-    a tool runs against. One for the whole engine; every door hands its calls
-    here."""
+    """The engine's tools over the deployment's registry and the live engine
+    state a tool runs against. One for the whole engine; every door hands its
+    calls here."""
 
     def __init__(
         self,
@@ -183,7 +182,7 @@ class ToolRunner:
         self._gateway_admins = gateway_admins or {}
         self._gateway_caps = gateway_caps or {}
         self._allowlists = allowlists
-        # The second door, behind the agent's: a conversation entitled to fewer
+        # The second check, behind the agent's: a conversation entitled to fewer
         # tools than its agent has an entry here (runtime session id -> its
         # tools), kept current by whoever builds the conversation's profile.
         # Checked once the session id is believed, so a process cannot step
@@ -236,7 +235,7 @@ class ToolRunner:
         self._record(agent, name, answer, None, started=time.monotonic(), started_at=_now())
         return answer
 
-    # -- ToolService -------------------------------------------------------------
+    # -- what a door asks ---------------------------------------------------------
 
     def declared(self, agent: str, runtime_session_id: str) -> Sequence[DeclaredTool]:
         allowed = self._allowed(agent, runtime_session_id)

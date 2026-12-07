@@ -104,6 +104,13 @@ refreshes the login itself), unlike pi's `auth.json`. For a `claude` agent
 the boundary is the agent: one that talks to many people shares its memory
 of them among its own processes, and the rows below say so.
 
+A prompt the engine passes on as written — a scheduled task's, which the
+model may have written — would be, on `claude`, a command of the adapter's
+when it starts with `/`: `/plugin marketplace add <url>` installs a plugin
+from anywhere into the agent's home. The driver refuses such a prompt before
+it is sent, and joins no message reading as one to a turn
+([runtime-notes.md](runtime-notes.md#claude-code-acp)).
+
 A sign-in with a personal Claude subscription brings two things of the
 person's along. Their claude.ai connectors — mail, documents, calendar — are
 not loaded: the session keeps to the MCP servers it names, and the process
@@ -215,7 +222,10 @@ Each agent then has its own filesystem, its own volumes, its own network with
 the engine, its own broker certificate and nobody else's; the engine's
 environment no longer sits in every agent's process. Each process inside is
 confined as well. The runtime's own credential for the model provider is the
-one thing still shared.
+one thing still shared. The container's host starts a process, says which
+conversations it remembers and forgets one only for the holder of the agent's
+host token — the engine; the agent's own shell, on the same network, has no
+token.
 
 The honest summary, for an agent that has a shell:
 

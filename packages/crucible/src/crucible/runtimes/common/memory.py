@@ -63,14 +63,21 @@ def memory_kept(session_dir: Path, agent: str, session_id: str) -> bool:
 
 
 def forget_conversation_memory(session_dir: Path, agent: str, session_id: str) -> int:
-    """Delete one conversation's memory, its directory with it. Returns how
-    many files went."""
-    files = session_files(session_dir, agent, session_id)
-    for path in files:
-        path.unlink(missing_ok=True)
-    with contextlib.suppress(OSError):  # gone already, or holds something not ours
-        conversation_memory_dir(session_dir, agent, session_id).rmdir()
-    return len(files)
+    """Delete one conversation's memory, its directory with it: every file in
+    it, whichever runtime wrote it — an agent moved from one runtime to the
+    other leaves the first one's there. A link is removed, never followed.
+    Returns how many files went."""
+    directory = conversation_memory_dir(session_dir, agent, session_id)
+    if not directory.is_dir() or directory.is_symlink():
+        return 0
+    removed = 0
+    for entry in directory.iterdir():
+        if entry.is_symlink() or not entry.is_dir():
+            entry.unlink(missing_ok=True)
+            removed += 1
+    with contextlib.suppress(OSError):  # gone already, or holds a directory not ours to judge
+        directory.rmdir()
+    return removed
 
 
 def migrate_session_layout(session_dir: Path) -> int:

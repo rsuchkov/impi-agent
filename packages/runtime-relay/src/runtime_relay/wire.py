@@ -11,6 +11,12 @@ before writing any line. After that either side may send lines until this host
 sends ``exit`` (the process ended, with the detail that says why) or the socket
 closes.
 
+Beside the sessions, plain HTTP past the same token: the conversations whose
+memory the host keeps (``GET MEMORY_PATH``), and one of them forgotten
+(``DELETE MEMORY_PATH/<session_id>``) — the engine holds the inventory, the
+host the memory, so a conversation deleted, reset or idle past the retention
+is forgotten on the host's side too.
+
 This is a copy. The engine's driver declares the same constants, and this
 package deliberately does not import them: it ships inside the agent's image,
 and depending on the engine's library would put the engine's whole dependency
@@ -26,6 +32,7 @@ PROTOCOL_VERSION = 4
 # Endpoints.
 SESSION_PATH = "/session"
 HEALTH_PATH = "/health"
+MEMORY_PATH = "/memory"
 
 # The shared secret, per agent. The host is reachable only from the engine's
 # side of a private network, but the agent's own shell is on that network too —
@@ -60,6 +67,9 @@ KEY_ENV = "env"
 KEY_ENV_FILES = "env_files"
 KEY_MESSAGE = "message"
 KEY_DETAIL = "detail"
+# The memory answers: the session ids remembered, and how many files went.
+KEY_SESSIONS = "sessions"
+KEY_REMOVED = "removed"
 
 # A skill reference on the wire: which mounted root it lives under, and where
 # beneath it. Never an absolute path — the two sides do not share a filesystem,

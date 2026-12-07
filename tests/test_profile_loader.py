@@ -689,20 +689,23 @@ def test_a_system_prompt_mode_that_is_not_one_is_refused(tmp_path: Path) -> None
 
 
 def test_the_deployments_default_provider_and_model_are_the_default_runtimes(tmp_path: Path) -> None:
-    """DEFAULT_PROVIDER/DEFAULT_MODEL describe the default runtime's backend. An
-    agent on another runtime is left to that runtime's own default rather than
-    handed a provider it cannot call; one on the default runtime, or on none
-    named, gets them as before."""
+    """DEFAULT_PROVIDER/DEFAULT_MODEL and DEFAULT_FALLBACK_MODELS describe the
+    default runtime's backend. An agent on another runtime is left to that
+    runtime's own default rather than handed a provider it cannot call, or a
+    list to fall back on that it would be refused for; one on the default
+    runtime, or on none named, gets them as before."""
     _write_agent(tmp_path, "assistant", "name: assistant\nrole: r\n")
     _write_agent(tmp_path, "coder", "name: coder\nrole: r\nruntime:\n  kind: other\n")
     _write_agent(tmp_path, "scribe", "name: scribe\nrole: r\nruntime:\n  kind: one\n")
     store = FsProfileStore(
         tmp_path, library=None, runtimes=("one", "other"), default_runtime="one",
-        default_provider="openai-codex", default_model="gpt-5.5",
+        default_provider="openai-codex", default_model="gpt-5.5", default_fallback_models=("local/small",),
     )
     assert (store.get("assistant").provider, store.get("assistant").model) == ("openai-codex", "gpt-5.5")
     assert (store.get("scribe").provider, store.get("scribe").model) == ("openai-codex", "gpt-5.5")
     assert (store.get("coder").provider, store.get("coder").model) == (None, None)
+    assert store.get("assistant").fallback_models == store.get("scribe").fallback_models == ("local/small",)
+    assert store.get("coder").fallback_models == ()
     # Its own words are its own, wherever it runs.
     _write_agent(tmp_path, "poet", "name: poet\nrole: r\nruntime:\n  kind: other\n  provider: anthropic\n  model: opus\n")
     store.reload()

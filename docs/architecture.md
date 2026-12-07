@@ -215,9 +215,10 @@ the engine's tools reach the model as an MCP server at the tool server
 agent's token and the process's session proof (`AcpProfile.tool_door`, a
 `ToolDoor` of `crucible.ports.tool_service`, which also names the door's
 headers), so a tool call takes the same door and the same path as one from
-pi's bridge — `ToolRunner` (`crucible.tools.runner`) is that path, behind the
-neutral `ToolService` port (`declared`, `call`, `ToolAnswer`, the closed
-`OUTCOME_*` words), and `ToolServer` the HTTP door over it. `runtime` is the port over the shared
+pi's bridge — `ToolRunner` (`crucible.tools.runner`) is that path, the words
+a door and a driver share in `crucible.ports.tool_service` (`DeclaredTool`,
+`ToolAnswer`, the closed `OUTCOME_*` words), and `ToolServer` the HTTP door
+over it. `runtime` is the port over the shared
 pool, and `profiles` says what of a neutral `AgentSpec` this runtime cannot
 honour (a profile asking for it is refused at build, not quietly run without).
 A runtime's own files — its sign-in, its transcripts — live in a per-agent
@@ -350,7 +351,7 @@ its server when run — the same registry, the same server, the same gate;
   session id only when its proof matches (the token is shared by every process
   of the agent, so without the proof any of them could name another
   conversation), refuses a tool outside the proven session's own set when it
-  has one (`not available in this conversation` — the second door, behind
+  has one (`not available in this conversation` — the second check, behind
   the agent's), builds a `ToolContext` scoped to that agent and that turn (its
   own `ChatAdmin`, the directory, the widget/form services, the turn's scope,
   the conversation's files directory),

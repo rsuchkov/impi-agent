@@ -57,6 +57,7 @@ from crucible.runtimes.acp.adapters import Adapter
 from crucible.runtimes.acp.errors import (
     AcpError,
     AcpProcessError,
+    AcpSlashCommandRefused,
     AcpStalled,
     AcpTimeout,
     AcpUnavailable,
@@ -74,6 +75,13 @@ from crucible.runtimes.common.limits import (
 from crucible.runtimes.common.process import RuntimeProcess
 
 logger = logging.getLogger(__name__)
+
+
+def is_slash_command(text: str) -> bool:
+    """Whether the program reads ``text`` as a command of its own — a slash
+    command, the adapter's or Claude Code's — rather than a message to the
+    model: as the adapter does, past the leading whitespace."""
+    return text.lstrip().startswith("/")
 
 # The engine's note of which ACP session a conversation is, in the
 # conversation's memory directory: the adapter keeps the transcript itself,
@@ -187,6 +195,9 @@ class AcpSession:
         caller then makes a turn of it."""
         turn = self._turn
         if turn is None or turn.future.done() or not self._steering or self._conn is None:
+            return False
+        if is_slash_command(text):
+            logger.warning("agent %s: a message reading as a command is not put to the turn", self._profile.name)
             return False
         turn.steer_sent(text)
         try:
@@ -318,6 +329,11 @@ class AcpSession:
             raise AcpProcessError("Session is poisoned after a timeout; discard it and spawn a fresh one")
         if self._turn is not None:
             raise RuntimeError("A turn is already in flight on this session")
+        if is_slash_command(message):
+            raise AcpSlashCommandRefused(
+                f"agent {self._profile.name}: a prompt starting with '/' would be the program's own command, "
+                "not a message to the model; refused"
+            )
         turn = PromptTurn(self._adapter, on_event)
         self._turn = turn
         # This turn's accounting starts now. A wait already open (a gate

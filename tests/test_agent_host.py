@@ -922,3 +922,85 @@ def test_the_prompt_mode_crosses_the_wire_and_both_hosts_spell_the_same_flag(tmp
     payload[engine_wire.KEY_SYSTEM_PROMPT_MODE] = "replace"
     with pytest.raises(SpawnRejected, match="system_prompt: 'replace' is not one of override, append"):
         host_parse(payload, config)
+
+
+# --- the conversations' memory, kept in the agent's container -------------------
+
+
+async def test_the_host_says_what_it_remembers_and_forgets_a_conversation_ending_its_process_first(tmp_path: Path) -> None:
+    """The engine holds the inventory, the container the memory: a
+    conversation deleted, reset or idle past the retention is forgotten there
+    too, and a process still serving it is stopped first so nothing writes
+    the memory back."""
+    rig = await _serve(tmp_path)
+    profile, library = _dirs(tmp_path)
+    host = RemoteHost(url=rig.url, token="shared", library_root=library)
+    sessions = tmp_path / "sessions"
+    request = _request(profile, library, skills=())
+    sid = request.session_id
+    assert sid is not None
+    try:
+        transport = await host.open(request)
+        (sessions / sid / f"2026-01-01_{sid}.jsonl").write_text("{}")
+        (sessions / "other--c2").mkdir()
+        (sessions / "other--c2" / "x.jsonl").write_text("{}")
+        (sessions / "empty--c3").mkdir()
+        victim = tmp_path / "victim"
+        victim.write_text("kept")
+        (sessions / sid / "planted").symlink_to(victim)
+        assert await host.kept_sessions("assistant") == {sid, "other--c2"}
+
+        assert await host.forget("assistant", sid) == 2
+        assert [line async for line in transport.lines()] == []  # its process was ended
+        assert not (sessions / sid).exists() and victim.read_text() == "kept"
+        assert await host.kept_sessions("assistant") == {"other--c2"}
+        assert await host.forget("assistant", sid) == 0  # nothing left is not an error
+    finally:
+        await host.aclose()
+        await rig.stop()
+
+
+async def test_the_hosts_memory_is_the_tokens_holders_alone_and_takes_only_a_session_id(tmp_path: Path) -> None:
+    rig = await _serve(tmp_path)
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "keep.jsonl").write_text("{}")
+    try:
+        async with aiohttp.ClientSession() as client:
+            for method, path in (("GET", "/memory"), ("DELETE", "/memory/assistant--c1")):
+                async with client.request(method, rig.url + path, headers={host_wire.TOKEN_HEADER: "wrong"}) as answer:
+                    assert answer.status == 401
+            for name in ("..%2Foutside", ".hidden", "%2E%2E"):
+                async with client.delete(f"{rig.url}/memory/{name}", headers={host_wire.TOKEN_HEADER: "shared"}) as answer:
+                    assert answer.status in (400, 404)
+        assert (tmp_path / "outside" / "keep.jsonl").exists()
+    finally:
+        await rig.stop()
+
+
+async def test_a_host_that_cannot_answer_about_memory_says_why(tmp_path: Path) -> None:
+    """Unreachable, a wrong token, or an image older than the engine's: each
+    is the host's error, with the agent named — never a quiet "nothing kept"."""
+    rig = await _serve(tmp_path)
+    async def health(_request: web.Request) -> web.Response:
+        return web.json_response({})
+
+    old = web.Application()  # a relay from before the memory requests
+    old.router.add_get(host_wire.HEALTH_PATH, health)
+    old_runner = web.AppRunner(old)
+    await old_runner.setup()
+    old_port = _free_port()
+    await web.TCPSite(old_runner, "127.0.0.1", old_port).start()
+    hosts = {
+        "its container may not be running": RemoteHost(url=f"http://127.0.0.1:{_free_port()}", token="shared", connect_timeout=2),
+        "check its token": RemoteHost(url=rig.url, token="wrong", connect_timeout=2),
+        "older than the engine's": RemoteHost(url=f"http://127.0.0.1:{old_port}", token="shared", connect_timeout=2),
+    }
+    try:
+        for said, host in hosts.items():
+            for ask in (host.kept_sessions("assistant"), host.forget("assistant", "assistant--c1")):
+                with pytest.raises(PiHostError, match=f"assistant's runtime host.*{said}"):
+                    await ask
+            await host.aclose()
+    finally:
+        await old_runner.cleanup()
+        await rig.stop()

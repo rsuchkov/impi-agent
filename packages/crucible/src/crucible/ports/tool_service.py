@@ -1,25 +1,22 @@
-"""ToolService: the engine's typed tools, as a runtime driver reaches them for
-one conversation.
+"""The words of a call to the engine's typed tools, shared by the doors it comes
+through and the runtime drivers that point a process at one.
 
-A tool call comes to the engine through some door — the HTTP tool server a
-runtime's extension posts to or its model speaks MCP with, the engine's own
-door for a turn it started — and whichever door it is, what happens next is
-the same: the agent's allowlist, the conversation's, the gateway's
-capabilities, the confirmation a tool declares, the tool itself, the notes
-put beside its result. That is this port. A door identifies the caller —
-which agent, which conversation — in its own way and hands the rest to a
-``ToolService``; the implementation lives in the tool layer
-(``crucible.tools``).
-
-The HTTP door's words are here too (``ToolDoor``): a driver that hands its
-runtime the door — as an MCP server the runtime is told about, say — names
-where it is and what a process presents at it, and the door reads the same.
+A tool call comes to the engine through a door — the HTTP tool server a
+runtime's extension posts to, or its MCP route a runtime's model speaks MCP
+with — and whichever door it is, what happens next is the same and lives in
+the tool layer (``crucible.tools.runner``): the agent's allowlist, the
+conversation's, the gateway's capabilities, the confirmation a tool declares,
+the tool itself, the notes put beside its result. Here are the words both
+sides read: how a call ended (``OUTCOME_*``), a tool as a process is shown it
+(``DeclaredTool``), an answer as the model reads it (``ToolAnswer``), and the
+door as a driver hands it to its runtime (``ToolDoor`` and the headers a
+process presents), which the door reads the same.
 """
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any
 
 # How a call ended, as the engine files it (telemetry's ``ToolCalled.outcome``,
 # a door's status): a closed set. The first two are a door's own findings — the
@@ -112,22 +109,3 @@ class ToolAnswer:
             return f"tool error: {self.error}"
         rendered = json.dumps(self.result, ensure_ascii=False)
         return f"{rendered}\n\n{self.note}" if self.note else rendered
-
-
-class ToolService(Protocol):
-    """The engine's tools for a conversation, behind whatever door the call
-    came through. ``agent`` and ``runtime_session_id`` are the door's findings
-    about the caller — believed here, so a door must have proven them."""
-
-    def declared(self, agent: str, runtime_session_id: str) -> Sequence[DeclaredTool]:
-        """What the conversation's process may call right now: the
-        conversation's own set when it was given one, else its agent's."""
-        ...
-
-    async def call(
-        self, agent: str, runtime_session_id: str, name: str, args: Mapping[str, Any],
-    ) -> ToolAnswer:
-        """Run ``name`` with ``args`` for the conversation, through every door the
-        engine keeps — or say why not. Never raises for a tool's failure: that
-        is an answer the model reads."""
-        ...

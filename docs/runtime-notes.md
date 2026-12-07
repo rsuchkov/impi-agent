@@ -265,11 +265,14 @@ with `stopReason: error` and the text "This operation was aborted" — the drive
 reads both as a cancel, never as a provider failure.)
 
 `PiRuntime.reset(agent, session_id)` is the opposite: end the process now and
-delete `<session_dir>/<agent>/<session_id>/` — its files and the directory — so
-the next turn starts from nothing. `has_memory(agent, session_id)` reads the
-same place. The layout lives in `runtimes/pi/spawn` (`conversation_memory_dir`
-and the functions beside it), which the cleanup CLI and the session retention
-(`purge_idle`) use too.
+delete `<session_dir>/<agent>/<session_id>/` — every file in it, whichever
+runtime wrote it, and the directory — so the next turn starts from nothing.
+An agent in a container of its own keeps its memory there, and its host is
+asked to forget it as well (a `PiHostError` when the host does not answer, the
+memory there kept). `has_memory(agent, session_id)` reads the same place, and
+counts memory kept in a container as remembered. The layout lives in
+`runtimes/common/memory` (`conversation_memory_dir` and the functions beside
+it), which the cleanup CLI and the session retention (`purge_idle`) use too.
 
 ## Claude Code (ACP)
 
@@ -298,6 +301,16 @@ message back; the engine counts it read when the model begins a message after
 it, or a tool call. A turn stopped before then hands it on to the next turn,
 as on pi.
 
+**A prompt starting with `/`.** The adapter runs some commands itself when a
+prompt starts with one — `/plugin marketplace add <url>` fetches and installs
+a plugin from anywhere — and Claude Code takes the rest as its own slash
+commands, not as a message to the model. The driver refuses such a prompt
+before it is sent (`AcpSlashCommandRefused`), whatever whitespace comes
+first, and does not join a message reading as one to a running turn. A message in a
+conversation is never one — the flow wraps it, the speaker's line first — so
+this is about the prompt the engine passes on as written: a scheduled task's,
+which runs with no conversation, and which the model may have written.
+
 **A question to the person.** `ask_user_confirm` in `tools` is Claude Code's
 `AskUserQuestion`: the model asks a question with choices and waits. The
 adapter puts it to the engine as an ACP form (`elicitation/create`), and
@@ -314,7 +327,8 @@ profile's to say.
 
 **The session.** Each conversation is an ACP session; the engine keeps its id
 beside the conversation's memory (`{DATA_DIR}/sessions/<agent>/<conversation>/acp-session.json`)
-and resumes it on the next turn (`session/load`), so the transcript — which
+and resumes it on the next turn (`session/resume`, or `session/load` where the
+adapter has no resume), so the transcript — which
 the adapter writes in the agent's home — carries on. The profile's `SYSTEM.md`
 is the session's system prompt: the whole of it with `runtime.system_prompt:
 override` (the default), after Claude Code's own with `append`. The process's

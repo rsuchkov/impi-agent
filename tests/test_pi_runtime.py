@@ -15,7 +15,11 @@ from crucible.ports.agent.envelope import ENVELOPE_NOTE
 from crucible.ports.agent.errors import AgentBusy
 from crucible.ports.agent.runtime import PromptImage, RuntimeStats
 from crucible.runtimes.common.limits import TurnLimits
-from crucible.runtimes.common.memory import migrate_session_layout, session_files
+from crucible.runtimes.common.memory import (
+    forget_conversation_memory,
+    migrate_session_layout,
+    session_files,
+)
 from crucible.runtimes.common.memory import safe_session_id as _safe_session_id
 from crucible.runtimes.common.pool import ManagedSession
 from crucible.runtimes.pi.errors import PiProcessError
@@ -594,6 +598,22 @@ async def test_has_memory_sees_a_live_session_or_a_file_on_disk(tmp_path: Path) 
     assert rt.has_memory("other", "assistant--c1") is False  # another agent's directory
 
 
+def test_forgetting_a_conversation_takes_every_file_in_its_directory_and_follows_no_link(tmp_path: Path) -> None:
+    """Whichever runtime wrote them — an agent moved from one to the other
+    leaves the first one's files — and a link planted there is removed, not
+    followed."""
+    victim = tmp_path / "victim"
+    victim.write_text("kept")
+    conversation = tmp_path / "assistant" / "assistant--c1"
+    conversation.mkdir(parents=True)
+    (conversation / "2026-01-01_assistant--c1.jsonl").write_text("{}")
+    (conversation / "acp-session.json").write_text("{}")
+    (conversation / "planted").symlink_to(victim)
+    assert forget_conversation_memory(tmp_path, "assistant", "assistant--c1") == 3
+    assert not conversation.exists() and victim.read_text() == "kept"
+    assert forget_conversation_memory(tmp_path, "assistant", "assistant--c1") == 0
+
+
 def test_memory_updated_at_is_the_session_files_own_time(tmp_path: Path) -> None:
     rt = _runtime_with([], session_dir=str(tmp_path))
     assert rt.memory_updated_at("assistant", "assistant--c1") is None  # nothing remembered here
@@ -674,6 +694,45 @@ async def test_reset_ends_the_process_frees_its_slot_and_deletes_the_memory(
     # The slot is free right now, not when the reaper gets to it.
     assert (await rt.run_stateful(_profile(), "assistant--c2", "hi")).text == "ok"
     assert not second.closed
+
+
+async def test_reset_has_the_agents_own_host_forget_what_it_keeps_and_says_when_it_cannot(tmp_path: Path) -> None:
+    """An agent in a container of its own keeps its memory there: a reset asks
+    its host to forget it, after the process here is ended; a host that does
+    not answer is the reset's error, the memory there kept."""
+    from crucible.runtimes.pi.errors import PiHostError
+    from crucible.runtimes.pi.hosts import HostRouter, LocalHost
+
+    class Container:
+        def __init__(self) -> None:
+            self.forgotten: list[tuple[str, str]] = []
+            self.down = False
+
+        async def open(self, request):
+            raise AssertionError("not spawned here")
+
+        async def aclose(self) -> None:
+            pass
+
+        async def kept_sessions(self, agent: str) -> frozenset[str]:
+            return frozenset()
+
+        async def forget(self, agent: str, session_id: str) -> int:
+            if self.down:
+                raise PiHostError(f"{agent}'s runtime host is not reachable")
+            self.forgotten.append((agent, session_id))
+            return 2
+
+    container = Container()
+    rt = _runtime_with([], session_dir=str(tmp_path), hosts=HostRouter(LocalHost(), {"remote": container}))
+    before = _memory_file(tmp_path, "remote", "remote--c1")  # what the engine kept before it moved
+    await rt.reset("remote", "remote--c1")
+    assert container.forgotten == [("remote", "remote--c1")] and not before.exists()
+    await rt.reset("assistant", "assistant--c1")  # an agent run here has no host to ask
+    assert container.forgotten == [("remote", "remote--c1")]
+    container.down = True
+    with pytest.raises(PiHostError, match="not reachable"):
+        await rt.reset("remote", "remote--c2")
 
 
 async def test_dropping_a_session_ends_the_process_and_keeps_the_memory(tmp_path: Path) -> None:

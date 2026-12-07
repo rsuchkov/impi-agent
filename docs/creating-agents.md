@@ -162,7 +162,7 @@ to Claude Code as a plugin of its own, under the agent's name
 
 **`runtime.system_prompt`** says how `SYSTEM.md` reaches the runtime:
 `override` (the default, on both runtimes) hands it as the *whole* system
-prompt — what v0.62.0 did, byte for byte — and `append` hands it *after* the
+prompt, and `append` hands it *after* the
 runtime's own: pi's or Claude Code's built-in prompt first, the personality
 after. `append` buys the runtime's own conventions (how it uses its tools,
 its way of working in a directory) at a price the profile's author carries:
@@ -179,8 +179,10 @@ there without anything being asked again, and the next message starts on the
 agent's own model. A spent quota or a refused key is not such a failure, and
 still ends the turn. Each model needs a login or a definition the runtime has
 where the agent runs (`impi doctor` — `impi health` in a source checkout —
-names one that does not). The deployment can set one list for every agent
-(`DEFAULT_FALLBACK_MODELS`); `AGENTS_FALLBACK_MODELS__<AGENT>` overrides an agent.
+names one that does not). The deployment can set one list for every agent on
+its default runtime (`DEFAULT_FALLBACK_MODELS`; a `claude` agent has no
+fallbacks and is not handed it); `AGENTS_FALLBACK_MODELS__<AGENT>` overrides an
+agent.
 
 `fallback_on` names failures the runtime would not retry but that are, to the
 person, a service that is down: regular expressions over the error's text, and

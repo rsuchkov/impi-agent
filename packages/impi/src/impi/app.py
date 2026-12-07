@@ -143,9 +143,9 @@ from impi.runtimes import (
     build_runtime,
     claude_report,
     fallback_lines,
-    kind_lookup,
     prepare_runtime_files,
     runtime_captions,
+    runtime_lookup,
 )
 from impi.scheduling import PresenceNotifier, RuntimePromptRunner, SinkTurnDispatcher
 from impi.skill_screen import SkillScreen
@@ -205,8 +205,9 @@ class App:
     sessions: Store  # the one store, every facet: sessions, traces, cards, forms...
     registry: RegistryService
     units: list[AgentUnit]
-    # The engine's tools (None when disabled) and the HTTP door the runtimes'
-    # extensions reach them through.
+    # The engine's tools (None when disabled) and the HTTP door the runtimes
+    # reach them through: pi's bridge posts to it, a claude agent's model
+    # speaks MCP with it.
     tool_runner: ToolRunner | None
     tool_server: ToolServer | None
     integrations: InteractionsServer | None
@@ -737,7 +738,7 @@ def build_app(settings: ImpiSettings) -> App:
     # a profile to forget a conversation through comes from its running unit.
     runtime = build_runtime(
         settings, session_proofs=session_proofs, ui_bridge=interactions.ui_bridge,
-        hosts=hosts, scopes=process_scopes, kind_of=kind_lookup(_spec_of),
+        hosts=hosts, scopes=process_scopes, runtime_of=runtime_lookup(_spec_of),
         profile_of=lambda agent: unit.flow.profile if (unit := units_by_name.get(agent)) else None,
     )
     if attachments is not None:

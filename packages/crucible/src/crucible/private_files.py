@@ -41,9 +41,15 @@ def private_file(path: Path) -> Path:
 
 
 def write_private(path: Path, text: str) -> Path:
-    """Write ``text`` to a file only its owner can read."""
-    private_file(path)
-    path.write_text(text, encoding="utf-8")
+    """Write ``text`` to a file only its owner can read — through the one
+    descriptor the file was opened by, so a link planted at ``path`` between
+    a check and a write is never written through."""
+    descriptor = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, FILE_MODE)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        with contextlib.suppress(PermissionError):  # not ours to narrow: the write still says if it matters
+            if (os.fstat(file.fileno()).st_mode & 0o777) != FILE_MODE:
+                os.fchmod(file.fileno(), FILE_MODE)
+        file.write(text)
     return path
 
 

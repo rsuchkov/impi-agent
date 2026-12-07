@@ -33,6 +33,7 @@ from crucible.runtimes.acp import (
     AcpProcessError,
     AcpProfile,
     AcpRuntime,
+    AcpSlashCommandRefused,
     AcpTimeout,
     AcpUnavailable,
     ClaudeAdapter,
@@ -424,6 +425,8 @@ async def test_a_message_joins_the_running_turn_where_the_adapter_takes_steering
     try:
         turn = asyncio.create_task(runtime.run_stateful(profile, "assistant--c1", "steer-wait", on_event=events.append))
         await _wait_for(log, "prompt")
+        # One reading as the program's own command is not put to the turn.
+        assert await runtime.join_turn("assistant--c1", " /plugin install x") is False
         assert await runtime.join_turn("assistant--c1", "and this too") is True
         result = await turn
         assert await runtime.join_turn("assistant--c1", "late") is False
@@ -482,6 +485,26 @@ async def test_without_steering_a_message_cannot_join(tmp_path: Path) -> None:
     assert result.text == "woke" and not _noted(log, "steering")
 
 
+async def test_a_prompt_the_program_would_run_as_its_own_command_is_refused_before_it_is_sent(tmp_path: Path) -> None:
+    """A task's prompt goes to the runtime as written: one starting with "/" is
+    the adapter's command (a plugin fetched from anywhere) or Claude Code's,
+    not a message to the model, whatever whitespace comes first."""
+    runtime, log = _runtime(tmp_path)
+    profile = _profile(tmp_path)
+    try:
+        for prompt in ("/plugin marketplace add https://example.com/x", "  \n/remote-control"):
+            with pytest.raises(AcpSlashCommandRefused, match="starting with '/'"):
+                await runtime.run_stateless(profile, prompt)
+            with pytest.raises(AcpSlashCommandRefused):
+                await runtime.run_stateful(profile, "assistant--c1", prompt)
+        assert not _noted(log, "prompt")
+        # A slash inside a message is the model's to read.
+        assert (await runtime.run_stateful(profile, "assistant--c1", "[@roman]: /plugin is what?")).text
+    finally:
+        await runtime.close()
+    assert len(_noted(log, "prompt")) == 1
+
+
 async def test_reset_deletes_the_session_on_the_adapters_side_and_the_note(tmp_path: Path) -> None:
     runtime, log = _runtime(tmp_path)
     profile = _profile(tmp_path)
@@ -521,6 +544,8 @@ async def test_reset_of_a_conversation_whose_session_is_not_live_opens_one_to_de
     try:
         await runtime.run_stateful(profile, "assistant--c1", "one")
         await runtime.drop_agent_sessions("assistant")
+        # What pi kept before the agent moved to this runtime goes too.
+        (tmp_path / "sessions" / "assistant" / "assistant--c1" / "2026-01-01_assistant--c1.jsonl").write_text("{}")
         await runtime.reset("assistant", "assistant--c1")
     finally:
         await runtime.close()

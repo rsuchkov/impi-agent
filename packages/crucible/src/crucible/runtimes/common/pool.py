@@ -276,6 +276,16 @@ class SessionPool[S: RuntimeSession]:
                 self._proofs.revoke(key)
             await self._close(managed.session, managed.agent)
 
+    async def drop_live(self, key: str) -> bool:
+        """End the live session for ``key``, if there is one — after a turn
+        running on it, under the conversation's lock. False when none was."""
+        if not self.holds(key):
+            return False
+        async with self.lock(key):
+            held = self.holds(key)
+            await self.drop(key)
+        return held
+
     async def drop_idle(self, agent: str) -> int:
         """Drop ``agent``'s idle sessions, so its next turn starts a fresh
         process (what a profile reload needs for what the fingerprint does not

@@ -75,6 +75,7 @@ from crucible.runtimes.pi.runtime import PiRuntime
 from crucible.runtimes.pi.settings import request_idle_timeout_s
 from crucible.runtimes.pi.storage import prepare_runtime_agent_dir
 from crucible.session_retention import ForgetMemory
+from crucible.sessions_cli import KeptElsewhere
 from crucible.tools.wiring import ToolWiring, without_door
 from impi import __version__
 from impi.config import ImpiSettings
@@ -151,7 +152,7 @@ class RuntimeRouter:
     A turn runs on the driver whose profile it carries (``PiProfile``,
     ``AcpProfile``). A question about an agent — its conversations' memory, a
     reset, a reload's drop — goes to the driver the agent's profile names now
-    (``kind_of``; an agent nobody knows is the default's). A question about a
+    (``runtime_of``; an agent nobody knows is the default's). A question about a
     live turn — cancel, join, the clock paused for a person, how full the
     machine is — is the shared pool's, which either driver answers alike.
     """
@@ -162,24 +163,24 @@ class RuntimeRouter:
         *,
         pool: SessionPool[Any],
         default: str,
-        kind_of: Callable[[str], str | None],
+        runtime_of: Callable[[str], str | None],
     ) -> None:
         if default not in drivers:
             raise ValueError(f"the default runtime {default!r} has no driver among {', '.join(drivers)}")
         self._drivers = dict(drivers)
         self._pool = pool
         self._default = drivers[default]
-        self._kind_of = kind_of
+        self._runtime_of = runtime_of
 
     # -- which driver ------------------------------------------------------------------
 
     def driver_for(self, agent: str) -> RuntimeDriver:
         """The driver an agent runs on now, by its profile's word."""
-        kind = self._kind_of(agent)
+        kind = self._runtime_of(agent)
         return self._drivers.get(kind or "", self._default)
 
     @staticmethod
-    def kind_of_profile(profile: AgentProfile) -> str:
+    def runtime_of_profile(profile: AgentProfile) -> str:
         if isinstance(profile, AcpProfile):
             return RUNTIME_CLAUDE
         if isinstance(profile, PiProfile):
@@ -187,7 +188,7 @@ class RuntimeRouter:
         raise TypeError(f"no runtime driver runs a {type(profile).__name__}")
 
     def _by_profile(self, profile: AgentProfile) -> RuntimeDriver:
-        return self._drivers[self.kind_of_profile(profile)]
+        return self._drivers[self.runtime_of_profile(profile)]
 
     def narrow(
         self,
@@ -201,16 +202,15 @@ class RuntimeRouter:
         fallback_models: Collection[str] | None = None,
     ) -> AgentProfile:
         """The ``ProfileNarrowing`` for every driver: the agent's profile as one
-        conversation's process gets it, by the driver whose profile it is. The
-        ACP driver declares every tool (none deferred), is handed no door
-        variables, and refuses a model it cannot run — through the engine's
-        proxy, or another provider's — as the port says: ``ModelNotAllowed``."""
+        conversation's process gets it, by the driver whose profile it is. An
+        ACP process is handed the tool server as its door, so none of the door
+        variables go into its environment; what the ACP driver cannot run is
+        the port's ``ModelNotAllowed``."""
         if isinstance(profile, AcpProfile):
-            if fallback_models:
-                raise ModelNotAllowed(profile.name, model or "", "fallback models are not available on this runtime")
             try:
                 return narrow_acp_profile(
-                    profile, tools=tools, instructions=instructions, env=without_door(env), model=model,
+                    profile, tools=tools, instructions=instructions, env=without_door(env), deferred=deferred,
+                    model=model, fallback_models=fallback_models,
                 )
             except ValueError as exc:
                 raise ModelNotAllowed(profile.name, model or "", str(exc)) from exc
@@ -311,7 +311,7 @@ def build_runtime(
     ui_bridge: UiBridge | None,
     hosts: HostRouter,
     scopes: ProcessScopes,
-    kind_of: Callable[[str], str | None],
+    runtime_of: Callable[[str], str | None],
     profile_of: Callable[[str], AgentProfile | None],
 ) -> RuntimeRouter:
     """The runtime every agent runs on: both drivers over one pool, behind the
@@ -344,18 +344,46 @@ def build_runtime(
         ui_bridge=ui_bridge,
     )
     return RuntimeRouter(
-        {RUNTIME_PI: pi, RUNTIME_CLAUDE: claude}, pool=pool, default=settings.default_runtime, kind_of=kind_of,
+        {RUNTIME_PI: pi, RUNTIME_CLAUDE: claude}, pool=pool, default=settings.default_runtime, runtime_of=runtime_of,
     )
+
+
+def _own_host(settings: ImpiSettings, agent: str) -> RemoteHost | None:
+    """The agent's container's host, where its pi keeps its memory; None for
+    an agent that runs in the engine."""
+    url, token = settings.agent_host_for(agent)
+    if not url:
+        return None
+    return RemoteHost(url=url, token=token, connect_timeout=settings.agent_host_timeout)
+
+
+def kept_elsewhere_lookup(settings: ImpiSettings) -> KeptElsewhere:
+    """What the sessions CLI is told is remembered out of its reach: an agent
+    in a container of its own keeps its conversations' memory there, and its
+    host says which (``PiHostError`` when it does not answer)."""
+
+    async def kept_elsewhere(agent: str) -> frozenset[str] | None:
+        host = _own_host(settings, agent)
+        if host is None:
+            return None
+        try:
+            return await host.kept_sessions(agent)
+        finally:
+            await host.aclose()
+
+    return kept_elsewhere
 
 
 def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSpec | None]) -> ForgetMemory:
     """How a conversation's memory is forgotten outside a running engine — the
-    sessions CLI: a pi conversation is files under the session directory, a
-    Claude one is a session the adapter is asked to delete, from a short-lived
-    process in the agent's home. ``spec_of`` reads an agent's profile as the
-    engine would (None for one it cannot read); which runtime that names, and
-    what its profile is on it, is this module's to know."""
-    kind_of = kind_lookup(spec_of)
+    sessions CLI: a pi conversation is files under the session directory, and
+    in the agent's container when it has one of its own (its host is asked,
+    ``PiHostError`` when it does not answer); a Claude one is a session the
+    adapter is asked to delete, from a short-lived process in the agent's home.
+    ``spec_of`` reads an agent's profile as the engine would (None for one it
+    cannot read); which runtime that names, and what its profile is on it, is
+    this module's to know."""
+    runtime_of = runtime_lookup(spec_of)
 
     def profile_of(agent: str) -> AgentProfile | None:
         spec = spec_of(agent)
@@ -374,21 +402,29 @@ def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSp
     )
 
     async def forget(agent: str, runtime_session_id: str) -> None:
-        if kind_of(agent) == RUNTIME_CLAUDE:
+        if runtime_of(agent) == RUNTIME_CLAUDE:
             await claude.reset(agent, runtime_session_id)
             return
+        # What the engine kept before the agent moved to a container of its own goes too.
         forget_conversation_memory(settings.resolved_session_dir, agent, runtime_session_id)
+        host = _own_host(settings, agent)
+        if host is None:
+            return
+        try:
+            await host.forget(agent, runtime_session_id)
+        finally:
+            await host.aclose()
 
     return forget
 
 
-def kind_lookup(spec_of: Callable[[str], AgentSpec | None]) -> Callable[[str], str | None]:
+def runtime_lookup(spec_of: Callable[[str], AgentSpec | None]) -> Callable[[str], str | None]:
     """An agent's runtime word, live, from wherever the specs are read."""
-    def kind_of(agent: str) -> str | None:
+    def runtime_of(agent: str) -> str | None:
         spec = spec_of(agent)
         return spec.runtime if spec is not None else None
 
-    return kind_of
+    return runtime_of
 
 
 def build_pi_extensions(settings: ImpiSettings) -> list[str]:
@@ -590,9 +626,10 @@ __all__ = [
     "build_session_pool",
     "claude_report",
     "fallback_lines",
-    "kind_lookup",
     "login_command",
+    "kept_elsewhere_lookup",
     "memory_forgetter",
     "prepare_runtime_files",
     "runtime_captions",
+    "runtime_lookup",
 ]

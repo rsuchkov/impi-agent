@@ -1,5 +1,6 @@
 """Forgetting conversations by age, and the runtime's storage at startup."""
 
+import argparse
 import asyncio
 import logging
 import stat
@@ -353,5 +354,82 @@ async def test_memory_is_forgotten_through_the_runtime_when_the_application_says
         )
         await prepare_runtime_storage(settings.model_copy(update={"session_retention_days": 30}), store, forget=forget)
         assert forgotten[-1] == ("assistant", older.runtime_session_id) and await store.list("assistant") == []
+    finally:
+        await store.close()
+
+
+async def test_a_conversation_whose_memory_cannot_be_forgotten_keeps_its_record_for_the_next_purge(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Memory kept where the runtime does not answer now (an agent's own
+    container, down): the record stays, or the memory would be nobody's, and
+    the rest are forgotten all the same."""
+    from crucible.sessions_cli import cmd_delete
+
+    down = {"remote"}
+    forgotten: list[str] = []
+
+    async def forget(agent: str, runtime_session_id: str) -> None:
+        if agent in down:
+            raise RuntimeError(f"{agent}'s runtime host is not reachable")
+        forgotten.append(runtime_session_id)
+
+    settings = Settings(_env_file=None, data_dir=str(tmp_path / "data"))  # pyright: ignore[reportCallIssue]
+    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    try:
+        long_ago = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat(timespec="seconds")
+        for agent in ("remote", "assistant"):
+            await store.get_or_create(agent, "old", "old", KIND_DM)
+        await asyncio.to_thread(store._conn.execute, "UPDATE sessions SET last_active = ?", (long_ago,))
+        with caplog.at_level(logging.WARNING):
+            gone = await purge_idle(settings.resolved_session_dir, store, days=30, forget=forget)
+        assert [r.agent for r in gone] == ["assistant"] and len(forgotten) == 1
+        assert [r.agent for r in await store.list()] == ["remote"]
+        assert "conversation old of remote is kept" in caplog.text and "not reachable" in caplog.text
+        # By hand, the same: said, the row kept, the command failed.
+        assert await cmd_delete(settings, store, argparse.Namespace(agent="remote", conversation_id="old"), forget=forget) == 1
+        assert [r.agent for r in await store.list()] == ["remote"]
+        down.clear()
+        assert await purge_idle(settings.resolved_session_dir, store, days=30, forget=forget) != []
+        assert await store.list() == []
+    finally:
+        await store.close()
+
+
+async def test_memory_kept_out_of_reach_is_listed_and_forgotten_as_its_keeper_says(tmp_path: Path, capsys) -> None:
+    """An agent in a container of its own keeps its memory there: the list
+    asks the container once, says unknown when it does not answer, and a
+    delete says what there was."""
+    from crucible.sessions_cli import cmd_delete, cmd_list
+
+    settings = Settings(_env_file=None, data_dir=str(tmp_path / "data"))  # pyright: ignore[reportCallIssue]
+    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    asked: list[str] = []
+    try:
+        kept, _ = await store.get_or_create("remote", "kept", "kept", KIND_DM)
+        await store.get_or_create("remote", "bare", "bare", KIND_DM)
+        await store.get_or_create("down", "any", "any", KIND_DM)
+        await store.get_or_create("assistant", "here", "here", KIND_DM)
+
+        async def kept_elsewhere(agent: str) -> frozenset[str] | None:
+            asked.append(agent)
+            if agent == "down":
+                raise RuntimeError("down's runtime host is not reachable")
+            return frozenset({kept.runtime_session_id}) if agent == "remote" else None
+
+        await cmd_list(settings, store, argparse.Namespace(agent=None), kept_elsewhere=kept_elsewhere)
+        out, err = capsys.readouterr()
+        said = {line.split()[2]: line.split()[-1] for line in out.splitlines()}
+        assert said == {"kept": "memory=yes", "bare": "memory=no", "any": "memory=unknown", "here": "memory=no"}
+        assert "memory of down's conversations unknown: down's runtime host is not reachable" in err
+        assert sorted(asked) == ["assistant", "down", "remote"]  # once per agent
+
+        async def forget(agent: str, runtime_session_id: str) -> None:
+            pass
+
+        for conversation, memory in (("kept", "forgotten"), ("bare", "none kept")):
+            args = argparse.Namespace(agent="remote", conversation_id=conversation)
+            assert await cmd_delete(settings, store, args, forget=forget, kept_elsewhere=kept_elsewhere) == 0
+            assert f"(memory: {memory}," in capsys.readouterr().out
     finally:
         await store.close()

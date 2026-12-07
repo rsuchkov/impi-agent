@@ -48,6 +48,7 @@ from pathlib import Path
 
 from crucible.interactions.presence import AgentPresence
 from crucible.interactions.service import turn_ref
+from crucible.ports.agent.errors import AgentError
 from crucible.ports.agent.events import (
     CallAwaiting,
     TextProgress,
@@ -607,9 +608,10 @@ class EngineDelegationService:
         (``conversation_forgotten``), and an agent that keeps one conversation
         per asking conversation and was asked from this one — the store has
         its conversation under the key — has its memory of it reset: the
-        runtime's ``reset``, as the application's for the asker's own; memory
-        the runtime cannot see (an agent hosted elsewhere) is that host's to
-        honour. The names of the agents asked. An application that starts a
+        runtime's ``reset``, as the application's for the asker's own, which
+        asks a host the agent's memory is kept on. A reset that fails (that
+        host does not answer) is said in the log and the rest go on. The
+        names of the agents asked, but for one whose reset failed. An application that starts a
         conversation over calls this beside its reset of the asker's session;
         the asked agents' files stay for the attachment sweep."""
         if self._control is None:
@@ -629,7 +631,14 @@ class EngineDelegationService:
             if await self._sessions.get_by_runtime_session(session_id) is None:
                 continue  # never asked from this conversation
             if self._control.has_memory(info.name, session_id):  # a reset the runtime knows is pointless is skipped
-                await self._control.reset(info.name, session_id)
+                try:
+                    await self._control.reset(info.name, session_id)
+                except AgentError as exc:
+                    logger.warning(
+                        "conversation %s of %s forgotten, but not by %s, which keeps its memory of it: %s",
+                        conversation_id, asker, info.name, exc,
+                    )
+                    continue
             forgotten.append(info.name)
         if forgotten:
             logger.info("conversation %s of %s forgotten: %s forgot their tasks from it", conversation_id, asker, ", ".join(forgotten))

@@ -130,18 +130,25 @@ def narrow_acp_profile(
     tools: Collection[str] | None,
     instructions: str,
     env: Mapping[str, str] | None,
+    deferred: Collection[str] | None = None,
     model: str | None = None,
+    fallback_models: Collection[str] | None = None,
 ) -> AcpProfile:
     """This driver's ``ProfileNarrowing``: the agent's profile as one
     conversation's process gets it — the tools kept to the names allowed
     (built-ins included: one list), the instructions after the profile's own
     appended prompt, the env the conversation's, the model (``provider/model``)
     when the conversation runs on one of the provider's. Each is part of what
-    a process is started with, so a change restarts it. ValueError for a model
-    this runtime cannot run: another provider's, or one called through the
-    engine's proxy (``MODEL_PROXY_ENV`` in the env), which the adapter is not
-    pointed at yet."""
+    a process is started with, so a change restarts it. Nothing is deferred:
+    the adapter declares every tool it is handed. ValueError for what this
+    runtime cannot run — models to fall back to, another provider's model, or
+    one called through the engine's proxy (``MODEL_PROXY_ENV`` in the env),
+    which the adapter is not pointed at yet; the application's narrowing says
+    it as the port's ``ModelNotAllowed``, which this driver does not import
+    (the entitlement port speaks of chat)."""
     base = require_acp_profile(profile)
+    if fallback_models:
+        raise ValueError("fallback models are not available on this runtime")
     if model is not None:
         provider, _, name = model.partition("/")
         if env and MODEL_PROXY_ENV in env:

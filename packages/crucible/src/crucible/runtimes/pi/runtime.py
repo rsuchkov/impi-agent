@@ -231,7 +231,9 @@ class PiRuntime:
         """End the process (its slot is free at once) and delete the memory. A
         turn in flight is cancelled first; the conversation's lock then
         serialises this with any turn about to start, so the next one finds
-        nothing and begins afresh."""
+        nothing and begins afresh. An agent whose host keeps its memory (a
+        container of its own) has the host forget it as well —
+        ``PiHostError`` when the host does not answer, the memory there kept."""
         session_id = safe_session_id(session_id)
         await self.cancel(session_id)
         async with self._pool.lock(session_id):
@@ -239,18 +241,14 @@ class PiRuntime:
             removed = 0
             if self._session_dir:
                 removed = forget_conversation_memory(Path(self._session_dir), agent, session_id)
+            keeping = self._hosts.host_keeping_memory(agent)
+            if keeping is not None:
+                removed += await keeping.forget(agent, session_id)
         logger.info("reset session %s (%d memory file(s) removed)", session_id, removed)
 
     async def drop_session(self, agent: str, session_id: str) -> bool:
-        """End the conversation's live process, keeping its memory
-        (``RuntimeControl``): after a turn running on it, under its lock."""
-        session_id = safe_session_id(session_id)
-        if not self._pool.holds(session_id):
-            return False
-        async with self._pool.lock(session_id):
-            held = self._pool.holds(session_id)
-            await self._pool.drop(session_id)
-        return held
+        """End the conversation's live process, keeping its memory (``RuntimeControl``)."""
+        return await self._pool.drop_live(safe_session_id(session_id))
 
     async def join_turn(self, session_id: str, text: str) -> bool:
         """Put ``text`` to the turn running on this conversation (``RuntimeControl``)

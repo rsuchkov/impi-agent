@@ -12,6 +12,12 @@ before writing any line. After that either side may send lines until the host
 sends ``exit`` (the process ended, with the detail that says why) or the socket
 closes.
 
+Beside the sessions, plain HTTP past the same token: the conversations whose
+memory the host keeps (``GET MEMORY_PATH``), and one of them forgotten
+(``DELETE MEMORY_PATH/<session_id>``) — the engine holds the inventory, the
+host the memory, so a conversation deleted, reset or idle past the retention
+is forgotten on the host's side too.
+
 The host declares this same vocabulary in its own package instead of importing
 it from here. It ships inside the agent's image, and making it depend on this
 library would put the engine's whole dependency set back into that image — which
@@ -26,7 +32,8 @@ from crucible.ports.agent.spec import SYSTEM_PROMPT_MODES, THINKING_LEVELS
 # Bumped when a field changes meaning or becomes required — or when the command
 # line a host spells for the same frame changes (3: the personality by
 # --system-prompt and --no-context-files; 4: the personality appended instead
-# when the frame says so). A host that answers with a different number is
+# when the frame says so, and a conversation's memory read and forgotten
+# through the host). A host that answers with a different number is
 # refused rather than half-driven: a spawn that quietly loses its tool
 # allowlist, or its personality, is worse than one that does not happen.
 PROTOCOL_VERSION = 4
@@ -34,6 +41,7 @@ PROTOCOL_VERSION = 4
 # Endpoints.
 SESSION_PATH = "/session"
 HEALTH_PATH = "/health"
+MEMORY_PATH = "/memory"
 
 # The shared secret, per agent. The host is reachable only from the engine's
 # side of a private network, but the agent's own shell is on that network too —
@@ -69,6 +77,9 @@ KEY_ENV = "env"
 KEY_ENV_FILES = "env_files"
 KEY_MESSAGE = "message"
 KEY_DETAIL = "detail"
+# The memory answers: the session ids remembered, and how many files went.
+KEY_SESSIONS = "sessions"
+KEY_REMOVED = "removed"
 
 # A skill reference on the wire: which mounted root it lives under, and where
 # beneath it. Never an absolute path — the two sides do not share a filesystem,

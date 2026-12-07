@@ -67,8 +67,9 @@ logger = logging.getLogger(__name__)
 AGENT_NAME_ENV = "AGENT_NAME"
 # How a process reaches the HTTP door: where it is and the agent's token for
 # it — with the manifest it reads the tools from and the names held back,
-# these are the door's variables. A runtime whose driver serves the tools on
-# its own connection is started without them (``without_door``).
+# these are the door's variables. A runtime whose driver hands it the door
+# another way — as an MCP server the session is told about — is started
+# without them (``without_door``).
 URL_ENV = "TOOL_URL"
 TOKEN_ENV = "TOOL_TOKEN"
 DOOR_ENV = frozenset({URL_ENV, TOKEN_ENV, MANIFEST_ENV, DEFERRED_ENV})
@@ -164,7 +165,7 @@ class ToolWiring:
         self.allowlists: dict[str, frozenset[str]] = {}  # agent -> tools it may call
         # A conversation entitled to less than its agent: runtime session id ->
         # the tools it may call, out of the agent's. The runner checks it as a
-        # second door behind the agent's; a session with no entry has the
+        # second check behind the agent's; a session with no entry has the
         # agent's whole allowlist.
         self.session_allowlists: dict[str, frozenset[str]] = {}
         self.envs: dict[str, dict[str, str]] = {}  # agent -> tool env (stable across reloads)
@@ -394,8 +395,8 @@ class ToolWiring:
         telemetry_content: str = CONTENT_NONE,
     ) -> ToolRunner | None:
         """The engine's tool service over this wiring's registry and live
-        allowlists; None when tools are disabled. Every door (``build_server``,
-        a runtime driver's own) is built over the one runner."""
+        allowlists; None when tools are disabled. The door (``build_server``)
+        is built over it."""
         if self.registry is None:
             return None
         # The capability advertised the tools; the gate is what answers for them.

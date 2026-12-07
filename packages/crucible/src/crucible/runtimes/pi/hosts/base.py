@@ -28,6 +28,22 @@ class RuntimeHost(Protocol):
         """Release whatever the host holds between spawns. Idempotent."""
 
 
+@runtime_checkable
+class MemoryKeepingHost(Protocol):
+    """A host that keeps its agent's conversation memory on its own side,
+    where this process cannot read it: it says which conversations it
+    remembers, and forgets one when asked."""
+
+    async def kept_sessions(self, agent: str) -> frozenset[str]:
+        """The runtime session ids whose memory the host keeps."""
+        ...
+
+    async def forget(self, agent: str, session_id: str) -> int:
+        """Delete one conversation's memory there, ending a process that still
+        serves it first. Returns how many files went."""
+        ...
+
+
 class HostRouter:
     """Which host runs which agent: a default, plus per-agent overrides.
 
@@ -47,6 +63,12 @@ class HostRouter:
 
     def add(self, agent: str, host: RuntimeHost) -> None:
         self._overrides[agent] = host
+
+    def host_keeping_memory(self, agent: str) -> MemoryKeepingHost | None:
+        """The agent's own host when it keeps the agent's memory; None when
+        the memory is this process's to reach."""
+        host = self._overrides.get(agent)
+        return host if isinstance(host, MemoryKeepingHost) else None
 
     @property
     def remote_agents(self) -> tuple[str, ...]:

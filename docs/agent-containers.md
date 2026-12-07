@@ -204,6 +204,16 @@ could ask its host for a runtime with an allowlist nobody granted it — or one
 with no confinement. So none of the host's own variables (`RUNTIME_RELAY_*`, the
 token among them) reaches the process it starts.
 
+The conversations' memory is the container's, so the engine asks for what it
+needs of it past the same token: which conversations the host remembers
+(`impi sessions list` says `memory=yes|no`, or `unknown` with why when the
+container does not answer), and to forget one — a conversation reset, deleted
+with `impi sessions delete`, or idle past `SESSION_RETENTION_DAYS`. A process
+still serving that conversation is ended first, so nothing writes the memory
+back. While the container is down nothing of it is forgotten: the retention
+sweep keeps the conversation's record and tries again at the next start, and
+`impi sessions delete` says so and keeps the row for another try.
+
 On rootless podman each agent's container is given the same user mapping the
 engine has, so a volume they share has one owner rather than two. Without it the
 agent cannot write the directory the engine reads, and cannot read the 0600

@@ -19,7 +19,7 @@ receiver and a store, and no runtime at all.
 |---|---|---|
 | Ports | `crucible.ports.agent`, `crucible.ports.chat`, `crucible.ports.connections`, `crucible.ports.telemetry` | The Protocol contracts everything depends on (no implementations). |
 | Runtime | `crucible.runtimes.pi` | Drives `pi --mode rpc` over line-delimited JSON, one subprocess per conversation. |
-| Runtime | `crucible.runtimes.acp` | Drives any program speaking the Agent Client Protocol over its stdio — Claude Code through `claude-agent-acp` — one subprocess per conversation, the engine's tools served to it as an MCP server on the connection. |
+| Runtime | `crucible.runtimes.acp` | Drives any program speaking the Agent Client Protocol over its stdio — Claude Code through `claude-agent-acp` — one subprocess per conversation, the engine's tools reached at the tool server as an MCP server. |
 | Runtime, shared | `crucible.runtimes.common` | What the drivers share and neither owns: the session pool, a turn's limits, memory and home layout, the child process, environment and scope. |
 | Gateways | `crucible.gateways` | The platform adapters (`mattermost`, `slack`) — the only code that imports a platform SDK — and three for your own programs: `ws` (a duplex socket), `http` (a request/turn API) and `mcp` (the engine as an MCP server for an agent outside). |
 | Flows | `crucible.flows` | Conversation orchestration: `AgentFlow` (a batch → one reply), `MessageCoalescer`. |

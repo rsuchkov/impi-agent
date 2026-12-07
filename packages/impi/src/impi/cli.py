@@ -86,6 +86,7 @@ from impi.profiles import open_profile_stores
 from impi.runtimes import (
     claude_report,
     fallback_lines,
+    kept_elsewhere_lookup,
     login_command,
     memory_forgetter,
 )
@@ -1291,8 +1292,14 @@ def _memory_forgetter(settings: ImpiSettings) -> ForgetMemory:
     return memory_forgetter(settings, spec_of=spec_of)
 
 
-async def _sessions_delete(settings: ImpiSettings, store: Store, args: argparse.Namespace) -> None:
-    await sessions_cli.cmd_delete(settings, store, args, forget=_memory_forgetter(settings))
+async def _sessions_list(settings: ImpiSettings, store: Store, args: argparse.Namespace) -> None:
+    await sessions_cli.cmd_list(settings, store, args, kept_elsewhere=kept_elsewhere_lookup(settings))
+
+
+async def _sessions_delete(settings: ImpiSettings, store: Store, args: argparse.Namespace) -> int:
+    return await sessions_cli.cmd_delete(
+        settings, store, args, forget=_memory_forgetter(settings), kept_elsewhere=kept_elsewhere_lookup(settings),
+    )
 
 
 async def _sessions_purge_idle(settings: ImpiSettings, store: Store, args: argparse.Namespace) -> None:
@@ -1336,8 +1343,7 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     reports an empty stand. Here the path comes from impi's settings, the same
     ones the engine boots with."""
     async def work(store: Store) -> int:
-        await args.run(_settings(), store, args)
-        return 0
+        return await args.run(_settings(), store, args) or 0
 
     return _with_store(work)
 
@@ -1555,7 +1561,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sessions_sub = sessions.add_subparsers(dest="sessions_command", required=True)
     s_list = sessions_sub.add_parser("list", help="every conversation the engine remembers")
     s_list.add_argument("--agent", default=None)
-    s_list.set_defaults(func=_cmd_sessions, run=sessions_cli.cmd_list)
+    s_list.set_defaults(func=_cmd_sessions, run=_sessions_list)
     s_del = sessions_sub.add_parser(
         "delete", help="forget one conversation (inventory row + the runtime's memory)"
     )

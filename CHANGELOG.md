@@ -11,17 +11,19 @@ when a release is cut, and `impi update` shows the target version's section.
   goes through — the agent's allowlist, the conversation's, the gateway's
   capabilities, the confirmation, the tool, the notes beside its result, the
   telemetry — and `ToolServer` is now the HTTP door alone: a token, a session
-  proof, the model proxy, and the runner for the rest, behind the neutral
-  `ToolService` port (`crucible.ports.tool_service`: `declared`, `call`,
-  `DeclaredTool`, `ToolAnswer` and the closed set of `OUTCOME_*` words every
-  door files a call under). No behaviour changes for a deployment.
+  proof, the model proxy, and the runner for the rest, the words a door and a
+  driver share in `crucible.ports.tool_service` (`DeclaredTool`, `ToolAnswer`
+  and the closed set of `OUTCOME_*` words every door files a call under). No
+  behaviour changes for a deployment.
   **Breaks:** for an application built on crucible, `ToolWiring.build_server`
-  is in two: `build_runner(directory=, interaction_svc=, …, tool_gate=,
-  clock=, turns=, telemetry=)` for the service and `build_server(runner,
-  session_proofs=, model_proxy=, turns=, conversation_resolver=,
-  connections=)` for the door; `ToolServer(registry, …)` is
-  `ToolServer(runner, tokens=, …)`.
-- **A second runtime driver, not yet wired: ACP.** `crucible.runtimes.acp`
+  is in two: `build_runner(directory=, interaction_svc=, …,
+  conversation_resolver=, received_files_for=, connections=, tool_gate=,
+  clock=, turns=, telemetry=)` for every tool call — what a tool's context is
+  resolved from goes here — and `build_server(runner, session_proofs=,
+  model_proxy=, turns=, conversation_resolver=, connections=)` for the door,
+  whose `turns=`, `conversation_resolver=` and `connections=` are the model
+  proxy's alone; `ToolServer(registry, …)` is `ToolServer(runner, tokens=, …)`.
+- **A second runtime driver: ACP.** `crucible.runtimes.acp`
   runs an agent on any program speaking the Agent Client Protocol over its
   stdio — Claude Code through `claude-agent-acp` first (`ClaudeAdapter`): the
   profile's `SYSTEM.md` as the whole system prompt, the engine's tools reached
@@ -37,10 +39,13 @@ when a release is cut, and `impi update` shows the target version's section.
   declined, a runtime's own files in a per-agent home. What the pi driver has and this
   runtime has not — `runtime.provider` other than `anthropic`, `loop_guard`,
   `fallback_models`, `models`, `budget.tokens_per_turn`, thinking `off` and
-  `minimal` — refuses the profile at build. The engine still runs every agent
-  on pi; choosing a runtime per agent comes next. The shared core gained the
-  child process (`runtimes/common/process`) and the per-agent home
-  (`runtimes/common/homes`); `agent-client-protocol` is a dependency.
+  `minimal` — refuses the profile at build; a prompt starting with `/` is
+  refused before it is sent, since the adapter and Claude Code take it as a
+  command of their own (`/plugin marketplace add <url>` fetches a plugin), and
+  a message reading as one is not joined to a turn (`AcpSlashCommandRefused`).
+  The shared core gained the child process (`runtimes/common/process`) and the
+  per-agent home (`runtimes/common/homes`); `agent-client-protocol` is a
+  dependency.
 - **An agent names its runtime, and the engine runs both at once.**
   `runtime.kind` in `agent.yaml` — `pi`, the default (`DEFAULT_RUNTIME`), or
   `claude`, Claude Code through `claude-agent-acp` (`CLAUDE_ACP_BIN`) — picks
@@ -81,15 +86,41 @@ when a release is cut, and `impi update` shows the target version's section.
   (`ModelNotAllowed`), and the person is told. **Breaks:** the wire protocol
   between the engine and an agent's container is 4 — an older relay is refused
   at the handshake, so `impi agent sync` and rebuild; a `runtime.kind` the
-  deployment has not refuses the profile. For an application built on
-  crucible: `FsProfileStore(runtimes=, default_runtime=)` and
-  `AgentSpec.runtime`/`system_prompt_mode`; `PiRuntime(pool=)`,
-  `AcpRuntime(pool=, profile_of=, session_proofs=)`, `AcpProfile.tool_door`
-  and `ToolWiring.door(agent)` for it (`ToolDoor`, with the door's header
-  words, in `crucible.ports.tool_service`); `ToolServer` answers MCP at
-  `/mcp` (`crucible.tools.mcp_route`); `purge_idle`, `cmd_delete`,
-  `cmd_purge_idle` and `prepare_runtime_storage` take `forget=`;
-  `ToolWiring.without_door`.
+  deployment has not refuses the profile; `impi sessions list` prints
+  `memory=yes|no|unknown` where it printed `pi_files=N`, and `impi sessions
+  delete` `memory: forgotten|none kept` where it printed a file count — a
+  script reading the old fields finds them no more. For an application built
+  on crucible: `RuntimeControl.drop_session` is a new method of the port, which
+  an application's own control implements; `FsProfileStore(runtimes=,
+  default_runtime=)` and `AgentSpec.runtime`/`system_prompt_mode`;
+  `PiRuntime(pool=)`, `AcpRuntime(pool=, profile_of=, session_proofs=)`,
+  `AcpProfile.tool_door` and `ToolWiring.door(agent)` for it (`ToolDoor`, with
+  the door's header words, in `crucible.ports.tool_service`); `ToolServer`
+  answers MCP at `/mcp` (`crucible.tools.mcp_route`); `purge_idle`,
+  `cmd_delete`, `cmd_purge_idle` and `prepare_runtime_storage` take
+  `forget=`; `crucible.tools.wiring.without_door`.
+- **An agent in a container of its own forgets a conversation too.** Its
+  memory is kept in the container, where the engine could not reach it: a
+  conversation deleted by hand, reset, or idle past `SESSION_RETENTION_DAYS`
+  lost its record and kept its memory, and `impi sessions list` could not say
+  whether there was any. The agent's host now answers, past the same token,
+  which conversations it remembers and forgets one when asked, ending a
+  process still serving it first so nothing writes the memory back; a reset,
+  the retention sweep and `impi sessions delete` and `purge-idle` ask it, and
+  `impi sessions list` says `memory=unknown` for an agent whose container does
+  not answer, with why. Memory that cannot be forgotten now — the container
+  down — keeps its record: the sweep tries again at the next start, and
+  `impi sessions delete` says so and exits 1, the row kept for another try.
+  Forgetting a conversation takes every file in its directory, whichever
+  runtime wrote it, so an agent moved from one runtime to the other leaves
+  nothing of the first behind. For an application built on crucible:
+  `MemoryKeepingHost` (`crucible.runtimes.pi.hosts`, `RemoteHost` is one, and
+  `HostRouter.host_keeping_memory`), `cmd_list(kept_elsewhere=)` and
+  `cmd_delete(kept_elsewhere=)` (`KeptElsewhere` in `crucible.sessions_cli`),
+  and `cmd_delete` returns the exit code. **Breaks:** for an application,
+  `purge_idle` forgets the memory before the record and keeps a record whose
+  `forget` raised (it is not in the list it returns), and `cmd_delete` looks
+  the record up and forgets the memory before deleting the row.
 - **The operator's side of a second runtime.** The engine image ships the
   Claude Code ACP adapter (`@agentclientprotocol/claude-agent-acp` 0.115.0,
   under `/opt/acp` from `deploy/acp/package-lock.json`, Claude Code itself the
@@ -120,7 +151,8 @@ when a release is cut, and `impi update` shows the target version's section.
   `DEFAULT_MODEL` describe the deployment's default runtime and are no longer
   applied to an agent on another one — a `claude` agent in a pi deployment
   runs on the adapter's default model, where before this release there was no
-  such agent to apply them to; `scripts/check_pi_lock.py` is
+  such agent to apply them to; `DEFAULT_FALLBACK_MODELS` likewise, so a
+  `claude` agent is not refused for a list it never asked for; `scripts/check_pi_lock.py` is
   `scripts/check_runtime_locks.py` and `make pi-lock` has `make acp-lock`
   beside it; for an application built on crucible, `runtime_package_dir`
   (`runtimes/pi/auth_refresh`) is `installed_package_dir` in

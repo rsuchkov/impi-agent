@@ -4,6 +4,8 @@ Everything this program does is on this page. A connection arrives with a token,
 asks for a process, and from then on the socket IS the process's stdin and
 stdout. When the process ends, the host says so and why; when the socket ends
 first, the process is stopped, because nobody is listening to it any more.
+Past the same token the engine also asks which conversations are remembered
+here, and has one forgotten.
 """
 
 import asyncio
@@ -34,7 +36,9 @@ from runtime_relay.confinement import (
     log_confinement,
     url_port,
 )
+from runtime_relay.memory import forget, kept_sessions
 from runtime_relay.spawn import (
+    SESSION_ID_RE,
     Confinement,
     Spawn,
     SpawnRejected,
@@ -62,11 +66,17 @@ class RelayServer:
 
     def __init__(self, config: HostConfig) -> None:
         self._config = config
+        # The processes running now, by the conversation they serve: a
+        # conversation forgotten has its process stopped first, so nothing
+        # writes the memory back.
+        self._live: dict[str, set[asyncio.subprocess.Process]] = {}
 
     def app(self) -> web.Application:
         app = web.Application()
         app.router.add_get(wire.HEALTH_PATH, self._health)
         app.router.add_get(wire.SESSION_PATH, self._session)
+        app.router.add_get(wire.MEMORY_PATH, self._memory)
+        app.router.add_delete(wire.MEMORY_PATH + "/{session_id}", self._forget)
         return app
 
     async def run(self) -> None:
@@ -121,6 +131,29 @@ class RelayServer:
         await self._serve(ws, spawn)
         return ws
 
+    async def _memory(self, request: web.Request) -> web.Response:
+        """The conversations whose memory this host keeps."""
+        if not self._authorized(request):
+            logger.warning("Rejected a memory request with a bad token")
+            raise web.HTTPUnauthorized(text="bad token\n")
+        sessions = kept_sessions(self._config.session_dir.resolve())
+        return web.json_response({wire.KEY_VERSION: wire.PROTOCOL_VERSION, wire.KEY_SESSIONS: sessions})
+
+    async def _forget(self, request: web.Request) -> web.Response:
+        """Forget one conversation: its process stopped if one runs, then its
+        memory deleted."""
+        if not self._authorized(request):
+            logger.warning("Rejected a memory request with a bad token")
+            raise web.HTTPUnauthorized(text="bad token\n")
+        session_id = request.match_info["session_id"]
+        if not SESSION_ID_RE.fullmatch(session_id):
+            raise web.HTTPBadRequest(text="not a session id\n")
+        for process in list(self._live.get(session_id, ())):
+            await self._stop(process)
+        removed = forget(self._config.session_dir.resolve(), session_id)
+        logger.info("Forgot conversation %s (%d memory file(s))", session_id, removed)
+        return web.json_response({wire.KEY_VERSION: wire.PROTOCOL_VERSION, wire.KEY_REMOVED: removed})
+
     # -- handshake ----------------------------------------------------------
 
     def _authorized(self, request: web.Request) -> bool:
@@ -165,6 +198,9 @@ class RelayServer:
                 {wire.KEY_TYPE: wire.MSG_READY, wire.KEY_VERSION: wire.PROTOCOL_VERSION}
             )
         )
+        # A memoryless run serves no conversation, so none can be forgotten under it.
+        live = self._live.setdefault(spawn.session_id, set()) if spawn.session_id else set()
+        live.add(process)
         tail: collections.deque[str] = collections.deque(maxlen=STDERR_TAIL_LINES)
         stderr_task = asyncio.ensure_future(self._drain_stderr(process, tail))
         to_client = asyncio.ensure_future(self._pump_stdout(process, ws))
@@ -184,6 +220,9 @@ class RelayServer:
             for task in (to_client, to_process, stderr_task):
                 task.cancel()
             await self._stop(process)
+            live.discard(process)
+            if spawn.session_id and not live:
+                self._live.pop(spawn.session_id, None)
             shutil.rmtree(scratch, ignore_errors=True)
             if not ws.closed:
                 await ws.close()

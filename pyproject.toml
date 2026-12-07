@@ -183,10 +183,10 @@ forbidden_modules = [
     "crucible.gateways",
     "crucible.store",
     "crucible.profiles",
-    # The engine's tools reach the driver through the ToolService port alone.
+    # The driver hands its process the tool server as an MCP server, by the
+    # door's words in crucible.ports.tool_service; the tools are not its.
     "crucible.tools",
-    # The driver serves MCP over its own connection and speaks the spec's
-    # words itself; the MCP client package is the engine's other half.
+    # The MCP client package is the engine's other half.
     "crucible.mcp",
 ]
 
@@ -220,6 +220,7 @@ source_modules = [
     "crucible.ports.mcp_turns",
     "crucible.ports.telemetry",
     "crucible.ports.replica",
+    "crucible.ports.tool_service",
     "crucible.ports.traces",
     "crucible.ports.turn",
 ]
@@ -270,6 +271,8 @@ forbidden_modules = [
     "crucible.tools.server",
     "crucible.tools.wiring",
     "crucible.tools.registry",
+    "crucible.tools.runner",
+    "crucible.tools.mcp_route",
 ]
 
 [[tool.importlinter.contracts]]

@@ -7,6 +7,7 @@ application that purges at startup both call it. Where a conversation's memory
 lives is ``runtimes.common.memory``'s to say.
 """
 
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +16,8 @@ from crucible.attachments import AttachmentStore
 from crucible.runtimes.common.memory import forget_conversation_memory
 from crucible.store.base import SessionRecord, SessionStore, idle_before
 from crucible.tool_manifests import forget_session_manifest
+
+logger = logging.getLogger(__name__)
 
 # How a conversation's memory is forgotten: given the agent and the runtime
 # session id, the runtime does what its memory needs (a file deleted, a
@@ -33,18 +36,30 @@ async def purge_idle(
     ``session_dir``), else the files — given ``manifests_dir`` the tool
     manifest a conversation entitled to less than its agent had of its own,
     and given ``attachments`` the files it received. Returns what was
-    forgotten."""
+    forgotten; a conversation whose memory could not be (``forget`` raised)
+    keeps its record, and the next purge tries again."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    victims = [r for r in await store.list(agent) if idle_before(r, cutoff)]
-    for record in victims:
+    forgotten: list[SessionRecord] = []
+    for record in [r for r in await store.list(agent) if idle_before(r, cutoff)]:
+        # The memory first: one that cannot be forgotten now (kept where the
+        # runtime cannot be reached) keeps its record, and the next purge
+        # tries again — a record deleted before would leave it nobody's.
+        try:
+            if forget is not None:
+                await forget(record.agent, record.runtime_session_id)
+            else:
+                forget_conversation_memory(session_dir, record.agent, record.runtime_session_id)
+        except Exception as exc:  # noqa: BLE001 - one conversation's memory must not stop the rest
+            logger.warning(
+                "conversation %s of %s is kept: its memory could not be forgotten (%s); the next purge tries again",
+                record.conversation_id, record.agent, exc,
+            )
+            continue
         await store.delete(record.agent, record.conversation_id)
-        if forget is not None:
-            await forget(record.agent, record.runtime_session_id)
-        else:
-            forget_conversation_memory(session_dir, record.agent, record.runtime_session_id)
         if manifests_dir is not None:
             forget_session_manifest(manifests_dir, record.agent, record.runtime_session_id)
         if attachments is not None:
             await attachments.forget(record.agent, record.conversation_id)
-    return victims
+        forgotten.append(record)
+    return forgotten
 

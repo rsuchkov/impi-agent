@@ -2,10 +2,12 @@
 
 One port, two implementations, and the wiring that picks between them per agent:
 
-- :mod:`base`   — the ``RuntimeHost`` port and ``HostRouter``.
+- :mod:`base`   — the ``RuntimeHost`` port, ``MemoryKeepingHost`` (a host
+  that keeps its agent's memory on its own side) and ``HostRouter``.
 - :mod:`local`  — a child of this process. The default, and what a deployment
   that has not turned agent containers on keeps doing.
-- :mod:`remote` — a host in the agent's own container, reached over a WebSocket.
+- :mod:`remote` — a host in the agent's own container, reached over a WebSocket,
+  and asked over HTTP what it remembers and to forget a conversation.
 - :mod:`wire`   — the vocabulary that connection speaks.
 
 Both implementations honour the same ``SpawnRequest`` and produce the same
@@ -14,13 +16,14 @@ behaved differently for having moved would make the whole arrangement
 untrustworthy.
 """
 
-from crucible.runtimes.pi.hosts.base import HostRouter, RuntimeHost
+from crucible.runtimes.pi.hosts.base import HostRouter, MemoryKeepingHost, RuntimeHost
 from crucible.runtimes.pi.hosts.local import LocalHost
 from crucible.runtimes.pi.hosts.remote import RemoteHost, RemoteTransport
 
 __all__ = [
     "HostRouter",
     "LocalHost",
+    "MemoryKeepingHost",
     "RemoteHost",
     "RemoteTransport",
     "RuntimeHost",

@@ -100,8 +100,10 @@ both kinds side by side. Say what changes before writing one:
   For an agent other people talk to, recommend the key: on a personal
   subscription Claude Code puts the signed-in person's email in the model's
   context, and anyone the agent answers can ask for it.
-  Until then the agent is up and every turn fails with "Authentication
-  required" — the start-up report and `impi health` say so and name the command;
+  Until then the agent is up and every turn fails: the log says `agent <name>
+  is not logged in on its runtime: log its account in, or hand it a key`, the
+  person reads "The runtime that answers for me is not reachable, so nothing
+  ran" — the start-up report and `impi health` say so and name the command;
 - it refuses, at start, `loop_guard`, `fallback_models`, `models`,
   `budget.tokens_per_turn`, `thinking: off`/`minimal` and another `provider`
   — leave them out of a `claude` profile;
@@ -115,9 +117,10 @@ both kinds side by side. Say what changes before writing one:
 
 ## 2. Tool gating
 
-`runtime.tools` is the ONE allowlist over pi's built-ins (`read`, `bash`, `edit`,
-`write`, `grep`, `find`, `ls`), the agent's extension tools, and the engine's
-typed tools. Naming a tool is the only way to enable it; an empty list = no tools.
+`runtime.tools` is the ONE allowlist over the runtime's built-ins (`read`,
+`bash`, `edit`, `write`, `grep`, `find`, `ls` — on `claude` also `web_search`,
+`web_fetch`, `ask_user_confirm`), the agent's extension tools (pi), and the
+engine's typed tools. Naming a tool is the only way to enable it; an empty list = no tools.
 Names only: an entry with `*`, or one starting with `+`/`-` (which `pi` would
 read as a pattern or as an edit of its own defaults), makes the profile fail to
 load. `pi`'s built-in MCP is turned off for every agent (`--no-mcp`): an
@@ -266,6 +269,8 @@ mounted and reloads as usual.
   far the agent's process is confined: `conversation` (the default,
   `RUNTIME_CONFINEMENT`) sees only its own conversation's memory and files;
   `agent` shares the agent's files between its conversations; `off` none.
+  A `claude` agent's conversations share its home — every transcript — at
+  every level: for one that talks to many people, the boundary is the agent.
   A skill that writes outside `$AGENT_FILES_DIR` / `$TMPDIR` or reads outside
   its profile and the library needs the path in `runtime.confinement_read` /
   `confinement_write` — ask the user which paths, rather than reaching for `off`.
@@ -278,7 +283,8 @@ mounted and reloads as usual.
   with the proxy off such a model is refused, never called with the
   deployment's key. docs/creating-agents.md "Models a conversation may run on".
 - `runtime.fallback_models` in `agent.yaml` (`provider/model`, in order) /
-  `AGENTS_FALLBACK_MODELS__<NAME>` / `DEFAULT_FALLBACK_MODELS` for every agent —
+  `AGENTS_FALLBACK_MODELS__<NAME>` / `DEFAULT_FALLBACK_MODELS` for every agent
+  on the default runtime (pi only: a `claude` agent refuses the setting) —
   where a turn goes when the agent's model is overloaded, rate-limited,
   failing or unreachable — or answers with a text `runtime.fallback_on` names
   (regular expressions; by default LiteLLM's `There are no healthy deployments`,

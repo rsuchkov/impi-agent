@@ -12,6 +12,7 @@ import pytest
 from acp.schema import ElicitationSchema
 
 from crucible.ports.agent import AgentSpec
+from crucible.ports.agent.runtime import MODEL_PROXY_ENV
 from crucible.ports.agent.spec import Budget, ModelOption
 from crucible.ports.agent.ui import UiOutcome, UiRequest
 from crucible.ports.tool_service import ToolDoor
@@ -85,6 +86,22 @@ def test_what_this_runtime_has_not_is_refused_at_build(change: dict[str, Any], s
 def test_the_one_provider_may_be_named_or_left_out_and_a_daily_budget_is_fine() -> None:
     assert refusals(_spec(provider="anthropic")) == [] and refusals(_spec(provider=None)) == []
     assert refusals(_spec(budget=Budget(tokens_per_day=100000, usd_per_day=5.0))) == []
+
+
+def test_narrowing_is_the_ports_and_refuses_what_this_runtime_cannot_run() -> None:
+    """The port's whole signature: nothing is deferred here, and a model or a
+    fallback list the runtime cannot run is refused (the application says it
+    as ``ModelNotAllowed``)."""
+    base = build_acp_profile(_spec(), adapter="claude")
+    assert narrow_acp_profile(base, tools=None, instructions="", env=None, deferred={"bash"}).tools == base.tools
+    assert narrow_acp_profile(base, tools=None, instructions="", env=None, model="anthropic/opus").model == "opus"
+    for kwargs in (
+        {"fallback_models": ("anthropic/haiku",)},
+        {"model": "openai/gpt-6.1"},
+        {"model": "anthropic/opus", "env": {MODEL_PROXY_ENV: "1"}},
+    ):
+        with pytest.raises(ValueError, match="fallback models|calls anthropic alone|engine's proxy"):
+            narrow_acp_profile(base, **{"tools": None, "instructions": "", "env": None, **kwargs})
 
 
 def test_narrowing_keeps_allowed_tools_adds_instructions_and_takes_the_env() -> None:

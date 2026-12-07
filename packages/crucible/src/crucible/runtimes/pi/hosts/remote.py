@@ -18,6 +18,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
+from urllib.parse import quote
 
 import aiohttp
 
@@ -85,7 +86,55 @@ class RemoteHost:
             await self._client.close()
             self._client = None
 
+    # -- the conversations' memory (MemoryKeepingHost) --------------------------
+
+    async def kept_sessions(self, agent: str) -> frozenset[str]:
+        answer = await self._ask_memory("GET", wire.MEMORY_PATH, agent)
+        sessions = answer.get(wire.KEY_SESSIONS)
+        if not isinstance(sessions, list) or not all(isinstance(s, str) for s in sessions):
+            raise PiHostError(f"{agent}'s runtime host answered no list of conversations")
+        return frozenset(sessions)
+
+    async def forget(self, agent: str, session_id: str) -> int:
+        answer = await self._ask_memory("DELETE", f"{wire.MEMORY_PATH}/{quote(session_id, safe='')}", agent)
+        removed = answer.get(wire.KEY_REMOVED)
+        if not isinstance(removed, int):
+            raise PiHostError(f"{agent}'s runtime host did not say what it forgot")
+        return removed
+
     # -- internals ----------------------------------------------------------
+
+    async def _ask_memory(self, method: str, path: str, agent: str) -> dict[str, object]:
+        """One memory request, answered within the connect timeout: nothing
+        is started, so an answer that takes longer is a host not answering."""
+        try:
+            async with self._session().request(
+                method, f"{self._url}{path}", headers={wire.TOKEN_HEADER: self._token},
+                timeout=aiohttp.ClientTimeout(total=self._connect_timeout),
+            ) as response:
+                if response.status == 404:
+                    raise PiHostError(
+                        f"{agent}'s runtime host at {self._url} keeps no memory it can be asked about — "
+                        "its image is older than the engine's"
+                    )
+                if response.status == 401:
+                    raise PiHostError(f"{agent}'s runtime host at {self._url} refused the request (401) — check its token")
+                if response.status != 200:
+                    raise PiHostError(f"{agent}'s runtime host at {self._url} answered {response.status}")
+                answer = await response.json()
+        except PiHostError:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
+            raise PiHostError(
+                f"{agent}'s runtime host at {self._url} is not reachable: {exc or type(exc).__name__} — "
+                "its container may not be running"
+            ) from exc
+        if not isinstance(answer, dict) or answer.get(wire.KEY_VERSION) != wire.PROTOCOL_VERSION:
+            raise PiHostError(
+                f"{agent}'s runtime host does not speak protocol {wire.PROTOCOL_VERSION} — "
+                "its image is older than the engine's"
+            )
+        return answer
 
     def _session(self) -> aiohttp.ClientSession:
         # Built lazily: a ClientSession binds to the running loop, and a host is

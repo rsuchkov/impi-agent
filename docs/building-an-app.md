@@ -51,7 +51,7 @@ everything can be built in the constructor — there is no `finalize`.
    `needs_receiver`. Create the presence registry (`{agent: AgentSink}` +
    `MappingPresence`) and the interaction wiring (its `ui_bridge` feeds the runtime;
    its `dispatcher` feeds the gateway factory).
-3. Build the runtime (`PiRuntime`, `AcpRuntime`, or a router over several — see below), the registry
+3. Build the runtime (`PiRuntime`, `AcpRuntime`, or a router over several — impi's `RuntimeRouter` in `impi/runtimes.py`), the registry
    (`AgentDirectory`), the tool wiring, and the gateway factory.
 4. Loop the agents: build each `GatewayHandle` from its config, `enroll` its tools,
    build its `AgentFlow` + `MessageCoalescer`, and record its presence
@@ -140,16 +140,15 @@ def build_app(settings, registry, loop_guard):  # registry implements AgentDirec
 
     # Every tool call's path — the allowlists, the gateway's capabilities, the
     # confirmation, the tool, the notes beside its result — then the HTTP door
-    # over it. A runtime driver that serves the tools on its own connection
-    # (crucible.runtimes.acp) takes the runner through the ToolService port.
+    # over it, which a pi process posts to and a claude agent's model speaks
+    # MCP with (POST /mcp).
     tool_runner = tools.build_runner(
         directory=registry, interaction_svc=interactions.interaction_svc,
         dotenv_path=settings.dotenv_path,
+        conversation_resolver=conversation_lookup(attachments, sessions),  # a tool call's conversation
         received_files_for=attachments.received_files_for,  # what a conversation received, for a tool that hands a file on
     )
-    tool_server = tools.build_server(
-        tool_runner, conversation_resolver=conversation_lookup(attachments, sessions),
-    )
+    tool_server = tools.build_server(tool_runner)
     return units, tool_server, interactions.receiver, runtime, sessions
 ```
 
@@ -192,10 +191,10 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   needs is already resolved — `ToolContext.channel_id`, `conversation_id`, `user_id` (who spoke
   last), `files_dir` (where what people sent was saved) and `received_files`
   (what the conversation received, with digests; `read` hands the bytes over
-  only while the file is the one that arrived) — when the server was built
+  only while the file is the one that arrived) — when the runner was built
   with `conversation_resolver=conversation_lookup(attachments, store)`
   (`crucible.conversation_files`) and `received_files_for=attachments.
-  received_files_for`: one read of the session record per call, and nothing
+  received_files_for` (`build_runner`): one read of the session record per call, and nothing
   for a session that is not the calling agent's. Do not
   derive the files directory from a conversation id yourself:
   `AttachmentStore` renames an id it cannot use as a directory name.
@@ -815,12 +814,12 @@ profile = replace(build_pi_profile(spec), env=tools.profile_env(spec) or {})
 runtime = PiRuntime(..., extra_extensions=[str(EXTENSION_PATH.resolve())])
 runner = tools.build_runner(
     directory=directory, interaction_svc=None, dotenv_path=settings.dotenv_path,
+    conversation_resolver=my_resolver,         # (agent, session id) -> SessionConversation
     tool_gate=my_gate,                         # your ToolApproving: however you ask a person
     clock=runtime,                             # the turn waits while they decide
 )
 tool_server = tools.build_server(
     runner,
-    conversation_resolver=my_resolver,         # (agent, session id) -> SessionConversation
     session_proofs=proofs,                     # the same SessionProofBook the runtime got
 )
 ```

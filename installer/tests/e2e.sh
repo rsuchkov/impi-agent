@@ -293,6 +293,38 @@ if [ "$AGENTS" = 1 ]; then
     check "the agent's root is read-only" agent_root_is_read_only
     check "/tmp is writable in the agent" in_agent assistant sh -c 'touch /tmp/.probe'
 
+    # A conversation's memory is the container's: the CLI asks the agent's host
+    # what it remembers and has it forget a conversation deleted by hand. A
+    # record and a memory file are planted — no model needed for that.
+    e2e_sid=$(compose run --rm -T impi python -c '
+import asyncio
+from impi.cli import _store
+async def main():
+    store = _store()
+    try:
+        record, _ = await store.get_or_create("assistant", "e2e-forget", "e2e-forget", "dm")
+        print(record.runtime_session_id)
+    finally:
+        await store.close()
+asyncio.run(main())
+' 2>/dev/null | tail -n 1)
+    plant_memory() {
+        [ -n "$e2e_sid" ] && in_agent assistant sh -c \
+            "mkdir -p /app/sessions/$e2e_sid && echo '{}' > /app/sessions/$e2e_sid/2026-01-01_$e2e_sid.jsonl"
+    }
+    check "a conversation's memory is planted in the agent's volume" plant_memory
+    listed_as_kept() {
+        compose run --rm -T impi impi sessions list --agent assistant 2>&1 \
+            | grep 'e2e-forget' | grep -q 'memory=yes'
+    }
+    check "impi sessions list asks the agent's host what it remembers" listed_as_kept
+    forgotten_there() {
+        compose run --rm -T impi impi sessions delete assistant e2e-forget 2>&1 \
+            | grep -q 'memory: forgotten' \
+            && ! in_agent assistant test -e "/app/sessions/$e2e_sid"
+    }
+    check "impi sessions delete has the agent's host forget it" forgotten_there
+
     # And the engine really did stop forking runtimes for it.
     remote_logged() {
         compose logs impi 2>/dev/null \

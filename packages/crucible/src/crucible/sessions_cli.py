@@ -24,6 +24,8 @@ never writes and reports an empty stand.
 
 import argparse
 import asyncio
+import sys
+from collections.abc import Awaitable, Callable
 
 from crucible.attachments import AttachmentStore
 from crucible.config import Settings, load_settings
@@ -34,9 +36,40 @@ from crucible.store import open_store
 from crucible.store.base import SessionRecord, Store
 from crucible.tool_manifests import forget_session_manifest, manifests_dir
 
+# What an application's runtime remembers of an agent's conversations where
+# this disk does not hold it — a host of the agent's own: the runtime session
+# ids remembered there, or None when the agent's memory is the files here.
+# Raises when the place that keeps it cannot be asked.
+KeptElsewhere = Callable[[str], Awaitable[frozenset[str] | None]]
 
-def _memory_kept(settings: Settings, record: SessionRecord) -> bool:
-    return memory_kept(settings.resolved_session_dir, record.agent, record.runtime_session_id)
+
+class _Memory:
+    """Whether a conversation's memory is kept: the files here, or what the
+    application says is kept elsewhere — asked once per agent."""
+
+    def __init__(self, settings: Settings, kept_elsewhere: KeptElsewhere | None) -> None:
+        self._settings = settings
+        self._kept_elsewhere = kept_elsewhere
+        self._asked: dict[str, frozenset[str] | None | Exception] = {}
+
+    async def kept(self, record: SessionRecord) -> bool | None:
+        """None when the place that keeps it does not answer."""
+        here = memory_kept(self._settings.resolved_session_dir, record.agent, record.runtime_session_id)
+        if self._kept_elsewhere is None:
+            return here
+        if record.agent not in self._asked:
+            try:
+                self._asked[record.agent] = await self._kept_elsewhere(record.agent)
+            except Exception as exc:  # noqa: BLE001 - said per conversation, the rest still listed
+                self._asked[record.agent] = exc
+        elsewhere = self._asked[record.agent]
+        if isinstance(elsewhere, Exception):
+            return None
+        return here or (elsewhere is not None and record.runtime_session_id in elsewhere)
+
+    def why_unknown(self, agent: str) -> str:
+        elsewhere = self._asked.get(agent)
+        return str(elsewhere) if isinstance(elsewhere, Exception) else ""
 
 
 def _attachments(settings: Settings) -> AttachmentStore | None:
@@ -48,58 +81,95 @@ def _attachments(settings: Settings) -> AttachmentStore | None:
     )
 
 
-async def _forget_memory(settings: Settings, record: SessionRecord, forget: ForgetMemory | None) -> str:
+async def _forget_memory(
+    settings: Settings, record: SessionRecord, forget: ForgetMemory | None, memory: _Memory,
+) -> str:
     """The conversation's memory, and its own tool manifest if it had one.
     Returns what there was to say of the memory: forgotten, or none kept — a
-    runtime that keeps the memory elsewhere keeps its note of it here."""
-    kept = _memory_kept(settings, record)
-    forget_session_manifest(manifests_dir(settings.data_dir), record.agent, record.runtime_session_id)
+    runtime that keeps the memory elsewhere keeps its note of it here, or is
+    asked. Raises what ``forget`` raises: the memory is then kept."""
+    kept = await memory.kept(record)
     if forget is not None:
         await forget(record.agent, record.runtime_session_id)
     else:
         forget_conversation_memory(settings.resolved_session_dir, record.agent, record.runtime_session_id)
-    return "forgotten" if kept else "none kept"
+    forget_session_manifest(manifests_dir(settings.data_dir), record.agent, record.runtime_session_id)
+    return "none kept" if kept is False else "forgotten"
 
 
-async def cmd_list(settings: Settings, store: Store, args: argparse.Namespace) -> None:
+async def cmd_list(
+    settings: Settings, store: Store, args: argparse.Namespace, *, kept_elsewhere: KeptElsewhere | None = None,
+) -> None:
     records = await store.list(args.agent)
     if not records:
         print("no sessions")
         return
+    memory = _Memory(settings, kept_elsewhere)
+    unknown: set[str] = set()
     for r in records:
+        kept = await memory.kept(r)
+        if kept is None:
+            unknown.add(r.agent)
+        said = "unknown" if kept is None else "yes" if kept else "no"
         print(
             f"{r.agent:<16} {r.kind:<8} {r.conversation_id:<28} "
-            f"last_active={r.last_active} memory={'yes' if _memory_kept(settings, r) else 'no'}"
+            f"last_active={r.last_active} memory={said}"
         )
+    for agent in sorted(unknown):
+        print(f"memory of {agent}'s conversations unknown: {memory.why_unknown(agent)}", file=sys.stderr)
 
 
 async def cmd_delete(
-    settings: Settings, store: Store, args: argparse.Namespace, *, forget: ForgetMemory | None = None,
-) -> None:
-    """Forget one conversation: its row, its memory (through ``forget`` when
-    the application names how its runtimes forget, else the files), the files
-    it received, its tasks, and the conversations other agents keep for it."""
-    record = await store.delete(args.agent, args.conversation_id)
+    settings: Settings, store: Store, args: argparse.Namespace, *,
+    forget: ForgetMemory | None = None, kept_elsewhere: KeptElsewhere | None = None,
+) -> int:
+    """Forget one conversation: its memory (through ``forget`` when the
+    application names how its runtimes forget, else the files), its row, the
+    files it received, its tasks, and the conversations other agents keep for
+    it. The memory first: one that cannot be forgotten now — kept where the
+    runtime does not answer — keeps the row, so the command can be run again;
+    1 then."""
+    record = next((r for r in await store.list(args.agent) if r.conversation_id == args.conversation_id), None)
     if record is None:
         print(f"not found: {args.agent}/{args.conversation_id}")
-        return
-    # delete() already removed the row; the memory and the files go with it.
-    memory = await _forget_memory(settings, record, forget)
+        return 1
+    memory = _Memory(settings, kept_elsewhere)
+    try:
+        said = await _forget_memory(settings, record, forget, memory)
+    except Exception as exc:  # noqa: BLE001 - said to the operator, the row kept for another try
+        print(
+            f"not deleted: {record.agent}/{record.conversation_id} — its memory could not be forgotten "
+            f"({exc}); run this again once its runtime answers",
+            file=sys.stderr,
+        )
+        return 1
+    await store.delete(record.agent, record.conversation_id)
     attachments = _attachments(settings)
     files = await attachments.forget(record.agent, record.conversation_id) if attachments is not None else 0
     tasks = await store.delete_tasks(record.agent, conversation_id=record.conversation_id)
     print(
         f"deleted {record.agent}/{record.conversation_id} "
-        f"(memory: {memory}, attachments: {files}, scheduled tasks: {tasks})"
+        f"(memory: {said}, attachments: {files}, scheduled tasks: {tasks})"
     )
     # The conversations other agents keep for this one's tasks go with it too.
     key = per_conversation_key(record.agent, record.conversation_id)
+    failed = 0
     for asked in [r for r in await store.list() if r.conversation_id == key]:
+        try:
+            said = await _forget_memory(settings, asked, forget, memory)
+        except Exception as exc:  # noqa: BLE001 - the rest still go
+            print(
+                f"kept {asked.agent}'s conversation for it — its memory could not be forgotten ({exc}); "
+                f"delete it as {asked.agent} {asked.conversation_id} once its runtime answers",
+                file=sys.stderr,
+            )
+            failed += 1
+            continue
         if await store.delete(asked.agent, asked.conversation_id) is None:
             continue
-        memory = await _forget_memory(settings, asked, forget)
         files = await attachments.forget(asked.agent, asked.conversation_id) if attachments is not None else 0
-        print(f"deleted {asked.agent}'s conversation for it (memory: {memory}, attachments: {files})")
+        print(f"deleted {asked.agent}'s conversation for it (memory: {said}, attachments: {files})")
+    return 1 if failed else 0
 
 
 async def cmd_purge_idle(
@@ -109,6 +179,7 @@ async def cmd_purge_idle(
         settings.resolved_session_dir, store, days=args.days, agent=args.agent,
         manifests_dir=manifests_dir(settings.data_dir), attachments=_attachments(settings), forget=forget,
     )
+    # One whose memory could not be forgotten is kept and said in the log.
     if not victims:
         print(f"nothing idle for {args.days}+ days")
         return
@@ -141,10 +212,10 @@ def main() -> None:
     p_purge.set_defaults(func=cmd_purge_idle)
 
     args = parser.parse_args()
-    asyncio.run(_run(args))
+    raise SystemExit(asyncio.run(_run(args)) or 0)
 
 
-async def _run(args: argparse.Namespace) -> None:
+async def _run(args: argparse.Namespace) -> int | None:
     settings = load_settings()
     # --db overrides the name, whatever the backend reads it as: a file path on
     # SQLite, a database name on MongoDB. Where the server is stays a setting —
@@ -156,7 +227,7 @@ async def _run(args: argparse.Namespace) -> None:
         prefix=settings.db_collection_prefix,
     )
     try:
-        await args.func(settings, store, args)
+        return await args.func(settings, store, args)
     finally:
         await store.close()
 
