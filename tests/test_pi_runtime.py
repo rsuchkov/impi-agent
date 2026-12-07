@@ -676,6 +676,20 @@ async def test_reset_ends_the_process_frees_its_slot_and_deletes_the_memory(
     assert not second.closed
 
 
+async def test_dropping_a_session_ends_the_process_and_keeps_the_memory(tmp_path: Path) -> None:
+    first, second = FakeSession(), FakeSession()
+    rt = _runtime_with([first, second], max_concurrent_sessions=1, session_dir=str(tmp_path))
+    await rt.run_stateful(_profile(), "assistant--c1", "hi")
+    memory = _memory_file(tmp_path, "assistant", "assistant--c1")
+
+    assert await rt.drop_session("assistant", "assistant--c1") is True
+    assert first.closed and memory.exists() and rt.has_memory("assistant", "assistant--c1")
+    assert await rt.drop_session("assistant", "assistant--c1") is False  # none live any more
+    # The next turn is a new process, which goes on from the memory.
+    assert (await rt.run_stateful(_profile(), "assistant--c1", "again")).text == "ok"
+    assert not second.closed
+
+
 async def test_cancel_interrupts_a_live_turn_and_drops_a_session_that_would_not_stop() -> None:
     polite, stubborn = FakeSession(), FakeSession()
     stubborn.cancel_result = False

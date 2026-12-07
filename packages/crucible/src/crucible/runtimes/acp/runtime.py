@@ -231,6 +231,17 @@ class AcpRuntime:
                 conversation_memory_dir(self._session_dir, agent, session_id).rmdir()
         logger.info("reset session %s", session_id)
 
+    async def drop_session(self, agent: str, session_id: str) -> bool:
+        """End the conversation's live process, keeping its memory
+        (``RuntimeControl``): after a turn running on it, under its lock."""
+        session_id = safe_session_id(session_id)
+        if not self._pool.holds(session_id):
+            return False
+        async with self._pool.lock(session_id):
+            held = self._pool.holds(session_id)
+            await self._pool.drop(session_id)
+        return held
+
     async def join_turn(self, session_id: str, text: str) -> bool:
         return await self._pool.join(safe_session_id(session_id), text)
 

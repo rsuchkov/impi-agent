@@ -985,6 +985,9 @@ class _Control:
         self.reset_calls.append((agent, session_id))
         self.remembered.discard(session_id)
 
+    async def drop_session(self, agent: str, session_id: str) -> bool:
+        return False
+
     async def cancel(self, session_id: str) -> bool:
         return False
 

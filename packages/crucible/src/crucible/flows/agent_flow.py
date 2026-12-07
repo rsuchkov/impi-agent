@@ -832,6 +832,18 @@ class AgentFlow:
         chat: ChatClient,
         facts: _TurnFacts,
     ) -> TurnOutcome:
+        if created and self._control is not None and await self._control.drop_session(
+            self._agent_name, record.runtime_session_id,
+        ):
+            # A conversation the store has never seen, and yet a process here
+            # holds it: it was forgotten elsewhere — by hand, on another
+            # replica — while the process lived. The process goes, and what
+            # the runtime remembers decides: nothing after a delete, all of it
+            # where only the record was lost.
+            logger.info(
+                "agent %s: conversation %s was forgotten while its process lived; the process is ended",
+                self._agent_name, record.conversation_id,
+            )
         # A first turn for the runtime is not only a conversation the store has
         # never seen: a session the runtime has forgotten (evicted, wiped with
         # the pod's disk, reset by an operator) also starts from nothing, and

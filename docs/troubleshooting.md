@@ -390,7 +390,9 @@ impi sessions delete <agent> <conversation>
 
 That forgets the conversation (inventory row + the runtime's memory for it + its scheduled tasks,
 and the conversations agents with `delegation_session: per_conversation` keep
-for its tasks) and the next message starts fresh. See [files.md](files.md).
+for its tasks) and the next message starts fresh — with the engine running
+too: a process still holding the conversation ends before that message's
+turn. See [files.md](files.md).
 
 ## A scheduled task didn't run
 

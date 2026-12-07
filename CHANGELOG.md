@@ -64,7 +64,14 @@ when a release is cut, and `impi update` shows the target version's section.
   runtime keeps it, in place of `pi_files=N`, which a `claude` conversation
   never had), and `impi sessions delete` whether there was memory to forget
   (`memory: forgotten|none kept` — it said `0` files for every agent once
-  forgetting went through the runtimes). An agent asking for
+  forgetting went through the runtimes). A conversation deleted by hand while
+  the engine runs starts over on its next message, on either runtime: before,
+  the process still holding it went on from what it had, and a `claude`
+  conversation from an adapter session whose transcript was gone. The first
+  turn of a conversation the store has just recorded ends a process that
+  still holds it (`RuntimeControl.drop_session`, new in the port — an
+  application's own control implements it), and what the runtime remembers
+  decides: nothing after a delete, all of it where only the record was lost. An agent asking for
   what its runtime has not (`loop_guard` on `claude`, …) is not started, the
   reason in the log, and a reload keeps its running config; a `claude` agent
   can have neither a container of its own nor a terminal session

@@ -270,6 +270,9 @@ class RuntimeRouter:
     async def reset(self, agent: str, session_id: str) -> None:
         await self.driver_for(agent).reset(agent, session_id)
 
+    async def drop_session(self, agent: str, session_id: str) -> bool:
+        return await self.driver_for(agent).drop_session(agent, session_id)
+
     async def cancel(self, session_id: str) -> bool:
         # The pool's, whichever driver's session it is.
         return await self._default.cancel(session_id)

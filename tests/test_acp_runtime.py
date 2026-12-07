@@ -499,6 +499,22 @@ async def test_reset_deletes_the_session_on_the_adapters_side_and_the_note(tmp_p
     assert first["sessionId"] != second["sessionId"] and not _noted(log, "resume_session")
 
 
+async def test_dropping_a_session_ends_the_process_and_the_next_turn_resumes_it(tmp_path: Path) -> None:
+    runtime, log = _runtime(tmp_path)
+    profile = _profile(tmp_path)
+    try:
+        await runtime.run_stateful(profile, "assistant--c1", "one")
+        assert await runtime.drop_session("assistant", "assistant--c1") is True
+        assert runtime.stats().alive == 0 and runtime.has_memory("assistant", "assistant--c1")
+        assert await runtime.drop_session("assistant", "assistant--c1") is False
+        await runtime.run_stateful(profile, "assistant--c1", "two")
+    finally:
+        await runtime.close()
+    [opened] = _noted(log, "new_session")
+    assert [e["sessionId"] for e in _noted(log, "resume_session")] == [opened["sessionId"]]
+    assert not _noted(log, "delete_session")
+
+
 async def test_reset_of_a_conversation_whose_session_is_not_live_opens_one_to_delete_it(tmp_path: Path) -> None:
     runtime, log = _runtime(tmp_path)
     profile = _profile(tmp_path)

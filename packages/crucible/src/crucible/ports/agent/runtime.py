@@ -233,6 +233,16 @@ class RuntimeControl(Protocol):
         under this id starts from nothing."""
         ...
 
+    async def drop_session(self, agent: str, session_id: str) -> bool:
+        """End the conversation's live process, if this runtime holds one, and
+        keep its memory: the next turn starts a process that goes on from what
+        the runtime remembers. What a conversation forgotten elsewhere needs —
+        its memory deleted by hand, or on another replica, while a process
+        here still held it — to start over rather than go on from the
+        process's. A turn running on it finishes first. False when there was
+        no live process."""
+        ...
+
     async def cancel(self, session_id: str) -> bool:
         """Interrupt the turn in flight, if there is one, and keep the session
         usable: the turn ends with whatever it had, and the next one resumes

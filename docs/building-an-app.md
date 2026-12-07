@@ -303,7 +303,12 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   `memory_updated_at(agent, session_id)` says when that memory last changed
   here (the session file's own time), or `None` when it cannot say;
   `reset(agent, session_id)` ends the process (its slot is free at once) and
-  deletes the memory; `cancel(session_id)` interrupts the turn in flight and
+  deletes the memory; `drop_session(agent, session_id)` ends the process and
+  keeps the memory, the next turn going on from it — what `AgentFlow` asks
+  before the first turn of a conversation the store has just recorded, so
+  that one forgotten by hand or on another replica while a process here
+  still held it starts over rather than going on from the process's;
+  `cancel(session_id)` interrupts the turn in flight and
   keeps the session for the next one — the turn returns with what it had, or
   the session is dropped if the runtime would not stop, with memory on disk
   untouched; `join_turn(session_id, text)` puts a person's message to the turn in

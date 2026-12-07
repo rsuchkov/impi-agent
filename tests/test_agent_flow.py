@@ -1126,10 +1126,13 @@ async def test_a_flag_with_no_sentence_is_reported_as_itself_even_on_a_failed_tu
 class FakeControl:
     """A runtime's memory as the flow asks about it."""
 
-    def __init__(self, *, remembers: bool, memory_at: datetime | None = None) -> None:
+    def __init__(self, *, remembers: bool, memory_at: datetime | None = None, live: bool = False) -> None:
         self.remembers = remembers
         self.memory_at = memory_at
         self.asked: list[tuple[str, str]] = []
+        # Whether a process here holds the conversation, and the drops asked for.
+        self.live = live
+        self.dropped: list[tuple[str, str]] = []
 
     def has_memory(self, agent: str, session_id: str) -> bool:
         self.asked.append((agent, session_id))
@@ -1140,6 +1143,10 @@ class FakeControl:
 
     async def reset(self, agent: str, session_id: str) -> None:
         pass
+
+    async def drop_session(self, agent: str, session_id: str) -> bool:
+        self.dropped.append((agent, session_id))
+        return self.live
 
     async def cancel(self, session_id: str) -> bool:
         return False
@@ -1211,6 +1218,34 @@ async def test_a_dm_the_runtime_forgot_is_replayed_from_the_applications_history
         assert "[@assistant]: IPA-7 is In Progress." in prompt  # its own words too: it has none
         assert prompt.count("and who owns it?") == 1  # the current message is not replayed
         assert prompt.endswith("[@roman]: and who owns it?")
+    finally:
+        await store.close()
+
+
+async def test_a_conversation_forgotten_while_its_process_lived_ends_the_process_before_its_turn(
+    tmp_path: Path,
+) -> None:
+    """The record is gone — deleted by hand, or on another replica — while a
+    process here still holds the conversation: the next message makes a new
+    record, and the process ends before the turn, so what the runtime
+    remembers decides rather than what the process does. A conversation the
+    store already knows keeps its process."""
+    runtime = FakeRuntime()
+    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    control = FakeControl(remembers=True, live=True)
+    flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=control,
+                     history=FakeHistory([]))
+    chat = FakeChat()
+    try:
+        await flow.handle(_dm2("first", "p1"), chat)
+        assert control.dropped == [("assistant", "assistant--dm1")]
+        await flow.handle(_dm2("second", "p2"), chat)
+        assert control.dropped == [("assistant", "assistant--dm1")]  # a known conversation keeps it
+
+        await store.delete("assistant", "dm1")
+        await flow.handle(_dm2("third", "p3"), chat)
+        assert control.dropped == [("assistant", "assistant--dm1")] * 2
+        assert len(runtime.calls) == 3
     finally:
         await store.close()
 
@@ -2157,6 +2192,9 @@ async def test_a_person_stops_the_turn_and_the_next_one_is_told(tmp_path: Path) 
         async def reset(self, agent: str, session_id: str) -> None:
             pass
 
+        async def drop_session(self, agent: str, session_id: str) -> bool:
+            return False
+
         def stats(self):
             raise AssertionError("not asked here")
 
@@ -2291,6 +2329,9 @@ async def test_a_stop_finds_the_turn_by_the_address_its_gateway_knows_and_only_a
         async def reset(self, agent: str, session_id: str) -> None:
             pass
 
+        async def drop_session(self, agent: str, session_id: str) -> bool:
+            return False
+
         def stats(self):
             raise AssertionError("not asked here")
 
@@ -2408,6 +2449,9 @@ async def test_a_stop_finds_the_turn_by_the_thread_or_the_channel_the_anchor_car
         async def reset(self, agent: str, session_id: str) -> None:
             pass
 
+        async def drop_session(self, agent: str, session_id: str) -> bool:
+            return False
+
         def stats(self):
             raise AssertionError("not asked here")
 
@@ -2466,6 +2510,9 @@ async def test_a_stop_in_a_channel_does_not_reach_a_thread_of_it(tmp_path: Path)
 
         async def reset(self, agent: str, session_id: str) -> None:
             pass
+
+        async def drop_session(self, agent: str, session_id: str) -> bool:
+            return False
 
         def stats(self):
             raise AssertionError("not asked here")
@@ -2819,6 +2866,9 @@ class _Steerable(FakeRuntime):
     async def reset(self, agent: str, session_id: str) -> None:
         return None
 
+    async def drop_session(self, agent: str, session_id: str) -> bool:
+        return False
+
     async def cancel(self, session_id: str) -> bool:
         return False
 
@@ -3058,6 +3108,9 @@ async def test_a_stop_is_the_turns_persons_word_alone(tmp_path: Path) -> None:
 
         async def reset(self, agent: str, session_id: str) -> None:
             pass
+
+        async def drop_session(self, agent: str, session_id: str) -> bool:
+            return False
 
         def stats(self):
             raise AssertionError("not asked here")

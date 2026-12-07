@@ -104,6 +104,8 @@ async def test_a_question_about_an_agent_goes_to_its_runtime_and_a_live_turn_to_
         # Nothing to forget: the adapter is not started for it, the note goes.
         await app.runtime.reset("coder", "coder--c1")
         assert await app.runtime.drop_agent_sessions("coder") == 0
+        assert await app.runtime.drop_session("coder", "coder--c1") is False
+        assert await app.runtime.drop_session("assistant", "assistant--c1") is False
         assert await app.runtime.cancel("coder--c1") is False and await app.runtime.join_turn("coder--c1", "x") is False
         async with app.runtime.human_wait("coder--c1"):
             pass
