@@ -104,8 +104,12 @@ class ProfileBuilder:
         self, tools: ToolWiring, *, engine_owned: frozenset[str] = frozenset(),
         model_env_for: Callable[[str], Mapping[str, str]] = lambda _agent: {},
         default_runtime: str = RUNTIME_PI,
+        in_container: Callable[[str], bool] = lambda _agent: False,
     ) -> None:
         self._tools = tools
+        # Whether the deployment gives an agent a container of its own — pi's
+        # alone today, so an agent on another runtime with one is refused.
+        self._in_container = in_container
         # The runtime for a spec that names none (one built by hand; the
         # loader resolves the word for every profile it reads).
         self._default_runtime = default_runtime
@@ -130,6 +134,11 @@ class ProfileBuilder:
         hint = self.hints.get(spec.name, "")
         engine_owned = spec.name in self._engine_owned
         if (spec.runtime or self._default_runtime) == RUNTIME_CLAUDE:
+            if self._in_container(spec.name):
+                raise ValueError(
+                    f"it runs on {RUNTIME_CLAUDE}, which cannot run in a container of its own yet — "
+                    f"take its AGENTS_HOST_TOKEN__* away or set runtime.kind: {RUNTIME_PI}"
+                )
             # The engine's tools reach a claude agent as an MCP server its
             # session is told about, not through its environment: the door
             # goes on the profile, and its variables stay out of the process.
@@ -379,10 +388,12 @@ def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSp
     sessions CLI: a pi conversation is files under the session directory, and
     in the agent's container when it has one of its own (its host is asked,
     ``PiHostError`` when it does not answer); a Claude one is a session the
-    adapter is asked to delete, from a short-lived process in the agent's home.
-    ``spec_of`` reads an agent's profile as the engine would (None for one it
-    cannot read); which runtime that names, and what its profile is on it, is
-    this module's to know."""
+    adapter is asked to delete, from a short-lived process in the agent's
+    home. ``spec_of`` reads an agent's profile as the engine would (None for
+    one it cannot read); which runtime that names, and what its profile is on
+    it, is this module's to know. An agent with no profile has no container
+    to ask, as in the engine: its conversations are forgotten as files here,
+    whatever token is left in the settings."""
     runtime_of = runtime_lookup(spec_of)
 
     def profile_of(agent: str) -> AgentProfile | None:
@@ -407,7 +418,7 @@ def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSp
             return
         # What the engine kept before the agent moved to a container of its own goes too.
         forget_conversation_memory(settings.resolved_session_dir, agent, runtime_session_id)
-        host = _own_host(settings, agent)
+        host = _own_host(settings, agent) if spec_of(agent) is not None else None
         if host is None:
             return
         try:
@@ -418,9 +429,18 @@ def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSp
     return forget
 
 
-def runtime_lookup(spec_of: Callable[[str], AgentSpec | None]) -> Callable[[str], str | None]:
-    """An agent's runtime word, live, from wherever the specs are read."""
+def runtime_lookup(
+    spec_of: Callable[[str], AgentSpec | None],
+    profile_of: Callable[[str], AgentProfile | None] = lambda _agent: None,
+) -> Callable[[str], str | None]:
+    """An agent's runtime word: the runtime of the profile it runs on now
+    (``profile_of``), else its spec's as read live. A running agent's own
+    profile decides — a reload that could not build the new one keeps the
+    agent on the old, while the spec already names another runtime."""
     def runtime_of(agent: str) -> str | None:
+        running = profile_of(agent)
+        if running is not None:
+            return RuntimeRouter.runtime_of_profile(running)
         spec = spec_of(agent)
         return spec.runtime if spec is not None else None
 
@@ -467,13 +487,17 @@ def build_agent_hosts(
     agent whose own host is not configured yet. An agent gets a host of its own
     the moment there is a token for it, which is what `agent sync` writes when
     it creates the container. A container of its own is pi's today: an agent
-    on another runtime with one is refused, not run in the engine as if it had none.
+    on another runtime is given no host here, and ``ProfileBuilder`` refuses
+    to start it (``in_container``) rather than run it in the engine as if it
+    had none — the other agents start all the same.
     """
     router = HostRouter(LocalHost(program=settings.pi_bin))
     if not settings.agent_hosts_enabled:
         return router
     library = settings.resolved_skills_path
     for spec in specs:
+        if spec.runtime and spec.runtime != RUNTIME_PI:
+            continue  # in the engine's process, which sync and the start-up report say
         url, token = settings.agent_host_for(spec.name)
         if not url:
             logger.warning(
@@ -482,11 +506,6 @@ def build_agent_hosts(
                 spec.name,
             )
             continue
-        if spec.runtime and spec.runtime != RUNTIME_PI:
-            raise RuntimeError(
-                f"agent {spec.name} runs on {spec.runtime}, which cannot run in a container of its own yet — "
-                f"take its AGENTS_HOST_URL__* away or set runtime.kind: {RUNTIME_PI}"
-            )
         router.add(
             spec.name,
             RemoteHost(

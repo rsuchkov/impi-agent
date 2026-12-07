@@ -211,8 +211,11 @@ container does not answer), and to forget one — a conversation reset, deleted
 with `impi sessions delete`, or idle past `SESSION_RETENTION_DAYS`. A process
 still serving that conversation is ended first, so nothing writes the memory
 back. While the container is down nothing of it is forgotten: the retention
-sweep keeps the conversation's record and tries again at the next start, and
-`impi sessions delete` says so and keeps the row for another try.
+sweep keeps the conversation's record, and the agent's other ones, and tries
+again at the next start, and `impi sessions delete` says so and keeps the row
+for another try. An agent removed from `AGENTS_PATH` has no container to ask:
+its conversations' records and the engine's own files of them go, whatever
+`AGENTS_HOST_TOKEN__*` is left in `.env`.
 
 On rootless podman each agent's container is given the same user mapping the
 engine has, so a volume they share has one owner rather than two. Without it the

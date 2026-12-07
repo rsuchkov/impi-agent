@@ -1279,11 +1279,22 @@ def _cmd_task_status(args: argparse.Namespace) -> int:
 
 def _memory_forgetter(settings: ImpiSettings) -> ForgetMemory:
     """How this deployment's runtimes forget a conversation — by the agent's
-    profile, read as the engine reads it."""
-    user_store, engine_store = open_profile_stores(settings, SkillLibrary(settings.resolved_skills_path))
-    profiles = CompositeProfileStore([user_store, engine_store])
+    profile, read as the engine reads it. Profiles that cannot be read are
+    said and leave every conversation to be forgotten as files here: a
+    broken agent.yaml must not keep a conversation from being deleted."""
+    try:
+        user_store, engine_store = open_profile_stores(settings, SkillLibrary(settings.resolved_skills_path))
+        profiles: CompositeProfileStore | None = CompositeProfileStore([user_store, engine_store])
+    except ProfileError as exc:
+        _warn(
+            f"the agents' profiles cannot be read ({exc}); a conversation's memory is forgotten as files "
+            "here — not on a claude agent's adapter, nor in an agent's own container"
+        )
+        profiles = None
 
     def spec_of(agent: str) -> AgentSpec | None:
+        if profiles is None:
+            return None
         try:
             return profiles.get(agent)
         except ProfileError:

@@ -37,10 +37,15 @@ async def purge_idle(
     manifest a conversation entitled to less than its agent had of its own,
     and given ``attachments`` the files it received. Returns what was
     forgotten; a conversation whose memory could not be (``forget`` raised)
-    keeps its record, and the next purge tries again."""
+    keeps its record, and the next purge tries again — as do the agent's
+    other conversations, which this purge does not ask after (a runtime that
+    did not answer for one would make each of them wait as long)."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     forgotten: list[SessionRecord] = []
+    unanswered: set[str] = set()  # agents whose memory could not be forgotten this purge
     for record in [r for r in await store.list(agent) if idle_before(r, cutoff)]:
+        if record.agent in unanswered:
+            continue
         # The memory first: one that cannot be forgotten now (kept where the
         # runtime cannot be reached) keeps its record, and the next purge
         # tries again — a record deleted before would leave it nobody's.
@@ -49,10 +54,12 @@ async def purge_idle(
                 await forget(record.agent, record.runtime_session_id)
             else:
                 forget_conversation_memory(session_dir, record.agent, record.runtime_session_id)
-        except Exception as exc:  # noqa: BLE001 - one conversation's memory must not stop the rest
+        except Exception as exc:  # noqa: BLE001 - one agent's memory must not stop the rest
+            unanswered.add(record.agent)
             logger.warning(
-                "conversation %s of %s is kept: its memory could not be forgotten (%s); the next purge tries again",
-                record.conversation_id, record.agent, exc,
+                "conversations of %s are kept: the memory of %s could not be forgotten (%s); "
+                "the next purge tries again",
+                record.agent, record.conversation_id, exc,
             )
             continue
         await store.delete(record.agent, record.conversation_id)

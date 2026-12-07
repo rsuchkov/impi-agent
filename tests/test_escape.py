@@ -268,3 +268,16 @@ def test_a_terminal_session_is_for_an_agent_on_pi_alone(tmp_path: Path) -> None:
     spec = dataclasses.replace(_spec(settings), runtime="claude")
     with pytest.raises(EscapeError, match="agent assistant runs on claude; a terminal session is pi's alone"):
         build_plan(spec, settings, engine_owned=False, agents_path=settings.agents_path)
+
+
+def test_a_system_prompt_added_to_pis_own_is_added_in_the_terminal_too(tmp_path: Path) -> None:
+    """runtime.system_prompt: append frames SYSTEM.md the engine's way in a
+    terminal session as well — the agent watched is the agent that runs."""
+    import dataclasses
+
+    settings = _settings(tmp_path)
+    spec = dataclasses.replace(_spec(settings), system_prompt_mode="append")
+    plan = build_plan(spec, settings, engine_owned=False, agents_path=settings.agents_path)
+    appended = [plan.argv[i + 1] for i, flag in enumerate(plan.argv) if flag == "--append-system-prompt"]
+    assert "--system-prompt" not in plan.argv
+    assert any(path.endswith("SYSTEM.md") for path in appended)

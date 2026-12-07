@@ -466,8 +466,19 @@ class ToolWiring:
                 "ToolSettings(model_proxy_enabled=…) and build_server(model_proxy=…) disagree: a conversation "
                 "is entitled to a model on a person's account exactly when the server can proxy the call"
             )
-        if model_proxy is not None and connections is None:
-            raise ValueError("build_server(model_proxy=…) needs connections= to take the person's token from")
+        if model_proxy is not None:
+            # Each is a door every proxied call goes through; one left out
+            # would refuse every call at run time, not say so here.
+            missing = [
+                name for name, given in (
+                    ("turns=", turns), ("conversation_resolver=", conversation_resolver), ("connections=", connections),
+                ) if given is None
+            ]
+            if missing:
+                raise ValueError(
+                    f"build_server(model_proxy=…) needs {', '.join(missing)} — the turn a call is made in, "
+                    "the conversation it is made for, and the person's account it is made on"
+                )
         return ToolServer(
             runner,
             tokens=self.tokens,

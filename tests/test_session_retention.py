@@ -363,13 +363,16 @@ async def test_a_conversation_whose_memory_cannot_be_forgotten_keeps_its_record_
 ) -> None:
     """Memory kept where the runtime does not answer now (an agent's own
     container, down): the record stays, or the memory would be nobody's, and
-    the rest are forgotten all the same."""
+    the rest are forgotten all the same. The agent is asked once a purge —
+    its other conversations wait with it rather than each wait as long."""
     from crucible.sessions_cli import cmd_delete
 
     down = {"remote"}
     forgotten: list[str] = []
+    asked: list[str] = []
 
     async def forget(agent: str, runtime_session_id: str) -> None:
+        asked.append(agent)
         if agent in down:
             raise RuntimeError(f"{agent}'s runtime host is not reachable")
         forgotten.append(runtime_session_id)
@@ -378,17 +381,18 @@ async def test_a_conversation_whose_memory_cannot_be_forgotten_keeps_its_record_
     store = SqliteSessionStore(tmp_path / "db.sqlite")
     try:
         long_ago = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat(timespec="seconds")
-        for agent in ("remote", "assistant"):
-            await store.get_or_create(agent, "old", "old", KIND_DM)
+        for agent, conversation in (("remote", "old"), ("remote", "older"), ("assistant", "old")):
+            await store.get_or_create(agent, conversation, conversation, KIND_DM)
         await asyncio.to_thread(store._conn.execute, "UPDATE sessions SET last_active = ?", (long_ago,))
         with caplog.at_level(logging.WARNING):
             gone = await purge_idle(settings.resolved_session_dir, store, days=30, forget=forget)
         assert [r.agent for r in gone] == ["assistant"] and len(forgotten) == 1
-        assert [r.agent for r in await store.list()] == ["remote"]
-        assert "conversation old of remote is kept" in caplog.text and "not reachable" in caplog.text
+        assert sorted(asked) == ["assistant", "remote"]
+        assert sorted(r.agent for r in await store.list()) == ["remote", "remote"]
+        assert "conversations of remote are kept" in caplog.text and "not reachable" in caplog.text
         # By hand, the same: said, the row kept, the command failed.
         assert await cmd_delete(settings, store, argparse.Namespace(agent="remote", conversation_id="old"), forget=forget) == 1
-        assert [r.agent for r in await store.list()] == ["remote"]
+        assert sorted(r.agent for r in await store.list()) == ["remote", "remote"]
         down.clear()
         assert await purge_idle(settings.resolved_session_dir, store, days=30, forget=forget) != []
         assert await store.list() == []

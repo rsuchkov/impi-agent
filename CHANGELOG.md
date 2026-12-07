@@ -13,8 +13,10 @@ when a release is cut, and `impi update` shows the target version's section.
   telemetry — and `ToolServer` is now the HTTP door alone: a token, a session
   proof, the model proxy, and the runner for the rest, the words a door and a
   driver share in `crucible.ports.tool_service` (`DeclaredTool`, `ToolAnswer`
-  and the closed set of `OUTCOME_*` words every door files a call under). No
-  behaviour changes for a deployment.
+  and the closed set of `OUTCOME_*` words every door files a call under). An
+  agent's runtime sees no change; a call made by hand without a session is
+  refused for that (`no_session`) before its tool name is looked at, where
+  an unknown tool was answered first.
   **Breaks:** for an application built on crucible, `ToolWiring.build_server`
   is in two: `build_runner(directory=, interaction_svc=, …,
   conversation_resolver=, received_files_for=, connections=, tool_gate=,
@@ -22,7 +24,9 @@ when a release is cut, and `impi update` shows the target version's section.
   resolved from goes here — and `build_server(runner, session_proofs=,
   model_proxy=, turns=, conversation_resolver=, connections=)` for the door,
   whose `turns=`, `conversation_resolver=` and `connections=` are the model
-  proxy's alone; `ToolServer(registry, …)` is `ToolServer(runner, tokens=, …)`.
+  proxy's alone, and required with `model_proxy=` (it refuses to build
+  without them rather than refuse every proxied call); `ToolServer(registry,
+  …)` is `ToolServer(runner, tokens=, …)`.
 - **A second runtime driver: ACP.** `crucible.runtimes.acp`
   runs an agent on any program speaking the Agent Client Protocol over its
   stdio — Claude Code through `claude-agent-acp` first (`ClaudeAdapter`): the
@@ -51,9 +55,11 @@ when a release is cut, and `impi update` shows the target version's section.
   `claude`, Claude Code through `claude-agent-acp` (`CLAUDE_ACP_BIN`) — picks
   the driver an agent runs on; `runtime.system_prompt: append` hands the
   personality after the runtime's own system prompt instead of in its place
-  (`override`, as before; on pi, `--append-system-prompt` with the file). The
-  engine routes each agent's turns, memory questions and resets to its driver,
-  keeps one session pool for both (the `RUNTIME_MAX_*` bounds are the
+  (`override`, as before; on pi, `--append-system-prompt` with the file, in
+  `impi escape` too). The engine routes each agent's turns, memory questions
+  and resets to its driver (the one it runs on, so an agent a reload could
+  not move is asked of the runtime that holds its memory), keeps one session
+  pool for both (the `RUNTIME_MAX_*` bounds are the
   deployment's, not each runtime's), hands a Claude agent the tool server as an
   MCP server rather than through its environment (`POST /mcp`: the same door
   as pi's bridge — the agent's token, the conversation's session and the proof
@@ -80,7 +86,8 @@ when a release is cut, and `impi update` shows the target version's section.
   what its runtime has not (`loop_guard` on `claude`, …) is not started, the
   reason in the log, and a reload keeps its running config; a `claude` agent
   can have neither a container of its own nor a terminal session
-  (`impi escape`) yet — both refuse and say so. A model a conversation is
+  (`impi escape`) yet — both refuse and say so, the one with a container
+  token left in `.env` not started while the rest are. A model a conversation is
   entitled to but the agent's runtime cannot run — another provider's, or one
   called through the engine's proxy — is refused as any disallowed model is
   (`ModelNotAllowed`), and the person is told. **Breaks:** the wire protocol
@@ -106,11 +113,16 @@ when a release is cut, and `impi update` shows the target version's section.
   whether there was any. The agent's host now answers, past the same token,
   which conversations it remembers and forgets one when asked, ending a
   process still serving it first so nothing writes the memory back; a reset,
-  the retention sweep and `impi sessions delete` and `purge-idle` ask it, and
+  the retention sweep and `impi sessions delete` and `purge-idle` ask it
+  (an agent whose profile is gone has no container to ask, and its
+  conversations go as before), and
   `impi sessions list` says `memory=unknown` for an agent whose container does
   not answer, with why. Memory that cannot be forgotten now — the container
-  down — keeps its record: the sweep tries again at the next start, and
+  down — keeps its record: the sweep tries again at the next start, asking
+  that agent once and leaving its other conversations for then too, and
   `impi sessions delete` says so and exits 1, the row kept for another try.
+  The two commands read the agents' profiles to know each one's runtime; a
+  profile that cannot be read is said, and memory is forgotten as files.
   Forgetting a conversation takes every file in its directory, whichever
   runtime wrote it, so an agent moved from one runtime to the other leaves
   nothing of the first behind. For an application built on crucible:
@@ -119,7 +131,8 @@ when a release is cut, and `impi update` shows the target version's section.
   `cmd_delete(kept_elsewhere=)` (`KeptElsewhere` in `crucible.sessions_cli`),
   and `cmd_delete` returns the exit code. **Breaks:** for an application,
   `purge_idle` forgets the memory before the record and keeps a record whose
-  `forget` raised (it is not in the list it returns), and `cmd_delete` looks
+  `forget` raised (it is not in the list it returns) along with the rest of
+  that agent's for the purge, and `cmd_delete` looks
   the record up and forgets the memory before deleting the row.
 - **The operator's side of a second runtime.** The engine image ships the
   Claude Code ACP adapter (`@agentclientprotocol/claude-agent-acp` 0.115.0,

@@ -113,7 +113,9 @@ both kinds side by side. Say what changes before writing one:
   `ask_user_confirm` is Claude Code's question tool — a question with
   choices, each a card the turn waits on;
 - no container of its own and no `impi escape` yet: it runs in the engine's
-  process.
+  process. Moving a pi agent that had a container to `claude` leaves its
+  `AGENTS_HOST_TOKEN__<AGENT>` in `.env`, and the agent is not started until
+  the operator removes that line (the log says so; the other agents run).
 
 ## 2. Tool gating
 

@@ -138,6 +138,9 @@ def build_plan(
         provider=profile.provider,
         model=profile.model,
         thinking=profile.thinking,
+        # SYSTEM.md framed as the engine frames it — the whole prompt, or added
+        # to pi's own — so the agent watched is the agent that runs.
+        system_prompt_mode=profile.system_prompt_mode,
         append_system_prompt=note,
     )
     env = {name: value for name, value in build_model_env(settings, spec.name).items() if name in _MODEL_ENV}

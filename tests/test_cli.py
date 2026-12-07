@@ -283,6 +283,26 @@ def test_sessions_read_the_database_the_engine_writes(
     assert not (tmp_path / "agent.db").exists()
 
 
+def test_a_conversation_is_deleted_even_when_the_agents_profiles_cannot_be_read(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Forgetting goes by the agent's runtime, which its profile names — but a
+    broken agent.yaml, or no agents directory at all, must not keep a
+    conversation from being deleted: it is said, and the memory goes as files."""
+    _task_db(tmp_path, monkeypatch)
+    broken = tmp_path / "profiles" / "agents" / "assistant"
+    broken.mkdir(parents=True)
+    (broken / "agent.yaml").write_text("name: [unclosed\n")
+    memory = tmp_path / "sessions" / "assistant"
+
+    assert cli.main(["sessions", "purge-idle", "--days", "1"]) == 0
+    assert cli.main(["sessions", "delete", "assistant", "dm1"]) == 0
+
+    out = capsys.readouterr().out
+    assert "profiles cannot be read" in out and "deleted assistant/dm1" in out
+    assert not memory.exists() or not any(memory.iterdir())
+
+
 def test_deleting_a_task_with_no_terminal_to_ask_refuses_instead_of_raising(
     tmp_path, monkeypatch, capsys
 ) -> None:

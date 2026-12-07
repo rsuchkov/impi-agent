@@ -4,6 +4,7 @@ both, a conversation forgotten the way its runtime forgets, and what is refused
 rather than run other than its profile says."""
 
 import dataclasses
+import socket
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,8 @@ from aiohttp import web
 
 from crucible.ports.entitlement import ModelNotAllowed
 from crucible.runtimes.acp import AcpProfile, AcpRuntime
+from crucible.runtimes.common.memory import conversation_memory_dir
+from crucible.runtimes.pi.errors import PiHostError
 from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.runtime import PiRuntime
 from crucible.store.sqlite import SqliteSessionStore
@@ -198,11 +201,60 @@ async def test_the_deployments_default_provider_and_model_are_its_default_runtim
         _close(app)
 
 
-def test_an_agent_on_another_runtime_with_a_container_of_its_own_is_refused_at_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_agent_on_another_runtime_with_a_container_of_its_own_is_not_started_and_the_rest_are(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One agent's container token left behind after a move to claude keeps
+    that agent from starting — not the engine, and not its pi agents."""
     monkeypatch.setenv("AGENTS_MM_TOKEN__CODER", "coder-token")
     monkeypatch.setenv("AGENTS_HOST_TOKEN__CODER", "host-token")
-    with pytest.raises(RuntimeError, match="agent coder runs on claude, which cannot run in a container of its own yet"):
-        build_app(_settings(tmp_path, agent_hosts_enabled=True))
+    app = build_app(_settings(tmp_path, agent_hosts_enabled=True))
+    try:
+        assert [unit.spec.name for unit in app.units] == ["assistant"]
+        assert "agent coder is not started: it runs on claude, which cannot run in a container of its own yet" in caplog.text
+    finally:
+        _close(app)
+
+
+def test_an_agent_on_another_runtime_is_not_told_to_sync_into_a_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """`impi agent sync` gives a claude agent no container, so the start does
+    not tell the operator to run it for one; a pi agent without one is told."""
+    monkeypatch.setenv("AGENTS_MM_TOKEN__CODER", "coder-token")
+    app = build_app(_settings(tmp_path, agent_hosts_enabled=True))
+    try:
+        assert "agent assistant has no container of its own yet" in caplog.text
+        assert "agent coder has no container" not in caplog.text
+    finally:
+        _close(app)
+
+
+async def test_an_agent_is_asked_of_the_runtime_it_runs_on_when_a_reload_could_not_move_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pi agent edited to claude with what claude has not (a pi provider)
+    keeps running on pi after the reload: its conversations' memory is still
+    pi's to answer for, not the runtime its profile on disk now names — or
+    every turn would replay the history into a session that has it."""
+    monkeypatch.setenv("AGENTS_MM_TOKEN__CODER", "coder-token")
+    settings = _settings(tmp_path)
+    app = build_app(settings)
+    try:
+        assert isinstance(app.runtime, RuntimeRouter)
+        memory = conversation_memory_dir(settings.resolved_session_dir, "assistant", "assistant--c1")
+        memory.mkdir(parents=True)
+        (memory / "2026-12-01T00-00-00_assistant--c1.jsonl").write_text("{}")
+        manifest = Path(settings.agents_path) / "agents" / "assistant" / "agent.yaml"
+        manifest.write_text(ASSISTANT_YAML.replace("runtime:\n", "runtime:\n  kind: claude\n"))
+        await app.reloader.reload({})
+        unit = next(u for u in app.units if u.spec.name == "assistant")
+        assert isinstance(unit.flow.profile, PiProfile)  # kept its config
+        assert isinstance(app.runtime.driver_for("assistant"), PiRuntime)
+        assert app.runtime.has_memory("assistant", "assistant--c1") is True
+        assert app.runtime.memory_updated_at("assistant", "assistant--c1") is not None
+    finally:
+        _close(app)
 
 
 async def test_outside_the_engine_a_conversation_is_forgotten_the_way_its_runtime_forgets(tmp_path: Path) -> None:
@@ -334,3 +386,27 @@ async def test_outside_the_engine_an_agent_in_its_own_container_is_asked_what_it
         assert await kept_elsewhere("assistant") == frozenset()
     finally:
         await runner.cleanup()
+
+
+async def test_outside_the_engine_a_removed_agents_conversations_are_forgotten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An agent whose profile is gone has no container to ask, as in the engine
+    — the token left in the settings notwithstanding — so its conversations
+    still go; one with a profile still has its container asked."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        nobody = f"http://127.0.0.1:{probe.getsockname()[1]}"
+    for agent in ("GONE", "ASSISTANT"):
+        monkeypatch.setenv(f"AGENTS_HOST_TOKEN__{agent}", "host-token")
+        monkeypatch.setenv(f"AGENTS_HOST_URL__{agent}", nobody)
+    settings = _settings(tmp_path, agent_hosts_enabled=True)
+    specs = {spec.name: spec for spec in _specs(settings)}
+    forget = memory_forgetter(settings, spec_of=specs.get)
+    gone = conversation_memory_dir(settings.resolved_session_dir, "gone", "gone--c1")
+    gone.mkdir(parents=True)
+    (gone / "2026-01-01_gone--c1.jsonl").write_text("{}")
+    await forget("gone", "gone--c1")
+    assert not gone.exists()
+    with pytest.raises(PiHostError, match="not reachable"):
+        await forget("assistant", "assistant--c1")

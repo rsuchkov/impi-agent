@@ -724,6 +724,7 @@ def build_app(settings: ImpiSettings) -> App:
     profile_builder = ProfileBuilder(
         tools, engine_owned=frozenset(engine_names), model_env_for=settings.model_env_for,
         default_runtime=settings.default_runtime,
+        in_container=lambda name: bool(settings.agent_host_for(name)[0]),
     )
     units_by_name: dict[str, AgentUnit] = {}
 
@@ -733,13 +734,19 @@ def build_app(settings: ImpiSettings) -> App:
         except ProfileError:
             return None
 
+    def _running_profile(agent: str) -> AgentProfile | None:
+        unit = units_by_name.get(agent)
+        return unit.flow.profile if unit is not None else None
+
     # The runtime: both drivers behind one router, over one pool. Which driver
-    # an agent's conversations are asked of follows its profile as it is now;
-    # a profile to forget a conversation through comes from its running unit.
+    # an agent's conversations are asked of follows the profile it runs on —
+    # a reload that could not build a new one leaves it on the old — and, for
+    # an agent not running, its profile as it is now; a profile to forget a
+    # conversation through comes from its running unit.
     runtime = build_runtime(
         settings, session_proofs=session_proofs, ui_bridge=interactions.ui_bridge,
-        hosts=hosts, scopes=process_scopes, runtime_of=runtime_lookup(_spec_of),
-        profile_of=lambda agent: unit.flow.profile if (unit := units_by_name.get(agent)) else None,
+        hosts=hosts, scopes=process_scopes, runtime_of=runtime_lookup(_spec_of, _running_profile),
+        profile_of=_running_profile,
     )
     if attachments is not None:
         for spec in specs:

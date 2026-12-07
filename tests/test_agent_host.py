@@ -960,6 +960,35 @@ async def test_the_host_says_what_it_remembers_and_forgets_a_conversation_ending
         await rig.stop()
 
 
+async def test_a_conversation_forgotten_as_its_process_starts_ends_that_process_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The process is known to the forgetting before the engine is told it is
+    ready: a forget arriving in between stops it, not leaves it running on
+    memory just deleted under it."""
+    rig = await _serve(tmp_path)
+    profile, library = _dirs(tmp_path)
+    host = RemoteHost(url=rig.url, token="shared", library_root=library)
+    request = _request(profile, library, skills=())
+    sid = request.session_id
+    assert sid is not None
+    send_str = web.WebSocketResponse.send_str
+
+    async def forget_meanwhile(ws: web.WebSocketResponse, data: str, compress: int | None = None) -> None:
+        if json.loads(data).get(host_wire.KEY_TYPE) == host_wire.MSG_READY:
+            await host.forget("assistant", sid)
+        await send_str(ws, data, compress)
+
+    monkeypatch.setattr(web.WebSocketResponse, "send_str", forget_meanwhile)
+    try:
+        transport = await host.open(request)
+        async with asyncio.timeout(10):  # one left running would never end
+            assert [line async for line in transport.lines()] == []  # its process was ended
+    finally:
+        await host.aclose()
+        await rig.stop()
+
+
 async def test_the_hosts_memory_is_the_tokens_holders_alone_and_takes_only_a_session_id(tmp_path: Path) -> None:
     rig = await _serve(tmp_path)
     (tmp_path / "outside").mkdir()

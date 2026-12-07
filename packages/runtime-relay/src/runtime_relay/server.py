@@ -193,19 +193,23 @@ class RelayServer:
             await self._refuse(ws, f"could not start the runtime: {exc}")
             shutil.rmtree(scratch, ignore_errors=True)
             return
-        await ws.send_str(
-            json.dumps(
-                {wire.KEY_TYPE: wire.MSG_READY, wire.KEY_VERSION: wire.PROTOCOL_VERSION}
-            )
-        )
-        # A memoryless run serves no conversation, so none can be forgotten under it.
+        # Known before anything is awaited, so a conversation forgotten meanwhile
+        # ends this process too. A memoryless run serves no conversation, so
+        # none can be forgotten under it.
         live = self._live.setdefault(spawn.session_id, set()) if spawn.session_id else set()
         live.add(process)
-        tail: collections.deque[str] = collections.deque(maxlen=STDERR_TAIL_LINES)
-        stderr_task = asyncio.ensure_future(self._drain_stderr(process, tail))
-        to_client = asyncio.ensure_future(self._pump_stdout(process, ws))
-        to_process = asyncio.ensure_future(self._pump_stdin(ws, process))
+        pumps: list[asyncio.Future[None]] = []
         try:
+            await ws.send_str(
+                json.dumps(
+                    {wire.KEY_TYPE: wire.MSG_READY, wire.KEY_VERSION: wire.PROTOCOL_VERSION}
+                )
+            )
+            tail: collections.deque[str] = collections.deque(maxlen=STDERR_TAIL_LINES)
+            stderr_task = asyncio.ensure_future(self._drain_stderr(process, tail))
+            to_client = asyncio.ensure_future(self._pump_stdout(process, ws))
+            to_process = asyncio.ensure_future(self._pump_stdin(ws, process))
+            pumps = [to_client, to_process, stderr_task]
             await asyncio.wait(
                 [to_client, to_process], return_when=asyncio.FIRST_COMPLETED
             )
@@ -217,7 +221,7 @@ class RelayServer:
             else:
                 logger.info("Engine closed the session; stopping the runtime")
         finally:
-            for task in (to_client, to_process, stderr_task):
+            for task in pumps:
                 task.cancel()
             await self._stop(process)
             live.discard(process)

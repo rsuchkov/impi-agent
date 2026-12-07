@@ -223,7 +223,7 @@ def test_the_route_a_process_is_started_with() -> None:
     assert json.loads(env[MODEL_PROXY_ENV]) == {"url": "http://impi:8422/models/openai-personal", "provider": "openai"}
 
 
-def test_the_server_with_a_proxy_needs_connections_and_the_settings_to_agree(tmp_path) -> None:
+def test_the_server_with_a_proxy_needs_its_doors_and_the_settings_to_agree(tmp_path) -> None:
     from crucible.config import ToolSettings
     from crucible.tools import ToolWiring
 
@@ -237,8 +237,17 @@ def test_the_server_with_a_proxy_needs_connections_and_the_settings_to_agree(tmp
     assert runner is not None
     with pytest.raises(ValueError, match="disagree"):
         on.build_server(runner, connections=access)
-    with pytest.raises(ValueError, match="needs connections"):
+    # Every door a proxied call goes through, or every call would be refused
+    # at run time with nothing said at start.
+    with pytest.raises(ValueError, match="needs turns=, conversation_resolver=, connections="):
         on.build_server(runner, model_proxy=ModelProxy({}))
+    resolver = lambda agent, session: None  # noqa: E731
+    with pytest.raises(ValueError, match=r"needs conversation_resolver= —"):
+        on.build_server(runner, model_proxy=ModelProxy({}), turns=TurnRegistry(), connections=access)
+    assert on.build_server(
+        runner, model_proxy=ModelProxy({}), turns=TurnRegistry(), conversation_resolver=resolver,  # type: ignore[arg-type]
+        connections=access,
+    ) is not None
     off = ToolWiring(
         ToolSettings(enabled=True, server_host="127.0.0.1", server_port=8422, max_grant_s=900),
         registry=ToolRegistry(()), data_dir=str(tmp_path), interactivity_on=False, connections_on=True,

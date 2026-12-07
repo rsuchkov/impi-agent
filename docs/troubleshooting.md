@@ -72,12 +72,14 @@ An agent with `runtime.kind: claude` runs on Claude Code through its ACP adapter
   check `CLAUDE_ACP_BIN` and that the image is the engine's own.
 - `<name> runs on pi; pi signs in once for every agent` from `impi runtime
   login` — the command is for `claude` agents; pi's login is `impi login`.
-- `agent <name> runs on claude, which cannot run in a container of its own yet
-  — take its AGENTS_HOST_URL__* away or set runtime.kind: pi` stops the
-  engine at start, and `impi agent sync` notes `<name>: runs on claude, in
-  the engine's process — no container of its own yet`; `impi escape` answers
-  `a terminal session is pi's alone`. All three are the same fact: a `claude`
-  agent runs in the engine's process for now.
+- `agent <name> is not started: it runs on claude, which cannot run in a
+  container of its own yet — take its AGENTS_HOST_TOKEN__* away or set
+  runtime.kind: pi` at start — the other agents start all the same — and
+  `impi agent sync` notes `<name>: runs on claude, in the engine's process —
+  no container of its own yet`; `impi escape` answers `a terminal session is
+  pi's alone`. All three are the same fact: a `claude` agent runs in the
+  engine's process for now. The token is what `impi agent sync` wrote when the
+  agent had a container on pi; nothing removes it when the agent moves.
 
 ## Model / provider errors
 
@@ -208,7 +210,13 @@ started, and the fix is a deployment one rather than a model one:
   the requests that list and forget a conversation's memory. `impi agent sync`
   rebuilds it. Until then `impi sessions list` says `memory=unknown` for that
   agent, `impi sessions delete` keeps the conversation, and the retention
-  sweep keeps it for the next start.
+  sweep keeps it, and the agent's other conversations, for the next start.
+- **the agents' profiles cannot be read** — from `impi sessions delete` or
+  `purge-idle`: an `agent.yaml` does not parse, or `AGENTS_PATH` is wrong. The
+  command goes on and forgets each conversation's memory as files under
+  `{DATA_DIR}/sessions`; a `claude` agent's adapter session and memory kept
+  in an agent's own container are left. Fix the profile and run it again to
+  have those forgotten too.
 
 ## The model says a tool was denied / "blocked by security policy"
 
