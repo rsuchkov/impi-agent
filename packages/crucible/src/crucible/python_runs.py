@@ -39,6 +39,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
+from pydantic import PositiveFloat, PositiveInt
 from pydantic_monty import (
     AsyncMonty,
     CollectString,
@@ -54,7 +55,7 @@ from crucible.ports.stash import StashError
 from crucible.python_worker import (
     CONFINED_WORKER,
     WorkerMissing,
-    installed,
+    installed_command,
     worker_binary,
 )
 from crucible.tools.base import NestedCalls, Tool, ToolContext, ToolError, Untrusted
@@ -63,8 +64,6 @@ from crucible.tools.registry import tool
 logger = logging.getLogger(__name__)
 
 TOOL_NAME = "run_python"
-# Where the system's shared libraries are, on the distributions an engine runs
-# on; those that exist are readable to the worker.
 # What a program is shown of the host: the names it calls, for the type checker.
 _STUBS = '''
 from typing import Any
@@ -91,13 +90,15 @@ class RunPythonSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TOOL_RUN_PYTHON_", env_file=".env", extra="ignore")
 
-    max_calls: int = 300  # tool calls one program may make
-    parallel_calls: int = 8  # of them at once
-    timeout_s: float = 120.0  # the whole program, its calls' waits included
-    memory_mb: int = 256  # the interpreter's heap
-    result_max_chars: int = 16_000  # what the model is handed; longer is stashed
-    code_max_chars: int = 64_000
-    workers: int = 4  # programs running at once across the engine
+    # Each a positive number: a zero or a negative one in .env fails as the
+    # settings load, not on the first program.
+    max_calls: PositiveInt = 300  # tool calls one program may make
+    parallel_calls: PositiveInt = 8  # of them at once
+    timeout_s: PositiveFloat = 120.0  # the whole program, its calls' waits included
+    memory_mb: PositiveInt = 256  # the interpreter's heap
+    result_max_chars: PositiveInt = 16_000  # what the model is handed (and of what it printed); longer is stashed
+    code_max_chars: PositiveInt = 64_000
+    workers: PositiveInt = 4  # programs running at once across the engine
 
 
 @dataclass
@@ -113,7 +114,7 @@ class _Run:
     slots: asyncio.Semaphore = field(init=False)
 
     def __post_init__(self) -> None:
-        self.slots = asyncio.Semaphore(max(1, self.settings.parallel_calls))
+        self.slots = asyncio.Semaphore(self.settings.parallel_calls)
 
     def _count(self, n: int) -> None:
         if self.calls + n > self.settings.max_calls:
@@ -129,10 +130,11 @@ class _Run:
             raise TypeError(f"{name}: the arguments must be a dict")
         async with self.slots:
             answer = await self.nested.call(name, dict(args))
+        if answer.untrusted:
+            self.untrusted = True
         if answer.is_error:
             raise RuntimeError(f"{name}: {answer.error}")
         if answer.untrusted:
-            self.untrusted = True
             return answer.result["data"]
         return answer.result
 
@@ -201,7 +203,7 @@ class _Workers:
                     binary = worker_binary()
                 except WorkerMissing as exc:
                     raise ToolError(str(exc)) from exc
-                confined_worker = installed(CONFINED_WORKER)
+                confined_worker = installed_command(CONFINED_WORKER)
                 if landlock_abi() and confined_worker is not None:
                     binary, self.confined = confined_worker, True
                 else:
@@ -211,7 +213,7 @@ class _Workers:
                     )
                 pool = AsyncMonty(
                     binary_path=binary,
-                    max_processes=max(1, settings.workers),
+                    max_processes=settings.workers,
                     # One program per worker: nothing a program left behind
                     # reaches the next one.
                     max_checkouts_per_worker=1,
@@ -303,14 +305,21 @@ class RunPython(Tool):
                     },
                     print_callback=printed,
                 )
+        # A failure quotes what the program printed and what it failed on, which
+        # may be what a stranger wrote: once the program has read such text, its
+        # failure is marked as the result would have been.
         except TimeoutError as exc:
-            raise ToolError(_failed(f"the program did not finish in {settings.timeout_s:g} s", printed)) from exc
+            raise ToolError(
+                _failed(f"the program did not finish in {settings.timeout_s:g} s", printed), untrusted=run.untrusted,
+            ) from exc
         except MontyTypingError as exc:
             raise ToolError(f"the program does not type-check, so it did not run:\n{_cut(exc.display(), 4000)}") from exc
         except MontyCrashedError as exc:
-            raise ToolError(_failed(f"the program's interpreter stopped: {exc}", printed)) from exc
+            raise ToolError(_failed(f"the program's interpreter stopped: {exc}", printed), untrusted=run.untrusted) from exc
         except MontyError as exc:
-            raise ToolError(_failed(f"the program failed:\n{_cut(str(exc), 4000)}", printed)) from exc
+            raise ToolError(
+                _failed(f"the program failed:\n{_cut(str(exc), 4000)}", printed), untrusted=run.untrusted,
+            ) from exc
         result = await self._result(ctx, run, value, printed.output, settings)
         return Untrusted(result) if run.untrusted else result
 

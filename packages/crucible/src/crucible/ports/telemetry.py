@@ -105,10 +105,11 @@ class ToolCalled:
     started_at: str = ""  # when the call arrived, ISO 8601 UTC
     parent_turn_id: str = ""  # the asker's turn, when the turn is a task's (as on ``TurnEnded``)
     args: str = ""  # with ``CONTENT_TEXT`` only: the call's arguments as compact JSON, scrubbed and cut
-    # The engine's id for this call, and for a call another tool made — a
-    # program's — the id of that tool's call; "" for a call the model made.
-    call_id: str = ""
-    parent_call_id: str = ""
+    # The engine's id for this call — its own, not the runtime's ``call_id`` of
+    # ``ToolStarted`` — and for a call another tool made (a program's) the id
+    # of that tool's call; "" for a call the model made.
+    engine_call_id: str = ""
+    parent_engine_call_id: str = ""
 
 
 @dataclass(frozen=True)

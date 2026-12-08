@@ -281,3 +281,12 @@ def test_a_system_prompt_added_to_pis_own_is_added_in_the_terminal_too(tmp_path:
     appended = [plan.argv[i + 1] for i, flag in enumerate(plan.argv) if flag == "--append-system-prompt"]
     assert "--system-prompt" not in plan.argv
     assert any(path.endswith("SYSTEM.md") for path in appended)
+
+
+def test_an_agent_the_engine_would_not_start_is_refused_not_a_traceback(tmp_path: Path) -> None:
+    import dataclasses
+
+    settings = _settings(tmp_path)
+    spec = dataclasses.replace(_spec(settings), tools=("read", "codemode"))
+    with pytest.raises(EscapeError, match="codemode is not offered"):
+        build_plan(spec, settings, engine_owned=False, agents_path=settings.agents_path, tools=["read"])

@@ -406,9 +406,11 @@ by_owner
   tool that changes something, posts, or asks a person is refused there
   (`this tool can only be called directly`): that is a call the model makes
   itself, where a card can ask. Not the runtime's own tools either (`read`,
-  `bash`). `tools()` lists what is left. An MCP tool is `read_only` when its
-  server is `trusted` and marks it `readOnlyHint`; your own tool says
-  `read_only = True` ([building-an-app.md](building-an-app.md)).
+  `bash`). `tools()` lists what is left. A program may call an MCP tool only
+  when its server is `trusted`, marks it `readOnlyHint`, `confirm:` does not
+  name it and it takes no person's file — `safe:` never makes a tool callable
+  from a program ([mcp.md](mcp.md)); your own tool says `read_only = True`
+  ([building-an-app.md](building-an-app.md)).
 - **The language** is a subset of Python 3.14 run by Monty: `json`, `re`,
   `math`, `statistics`, `decimal`, `datetime`, `collections`, `itertools`,
   `functools`, `dataclasses`, `asyncio.gather`; no other imports, no files, no
@@ -416,12 +418,16 @@ by_owner
   back as an error with nothing done.
 - **Limits** are the tool's settings in `.env` (`TOOL_RUN_PYTHON_*`, see
   [configuration.md](configuration.md)): 300 calls and 8 at once, 120 s,
-  256 MB, a result of 16 000 characters. A longer result is stashed in the
-  conversation and handed over cut with its id; the next program takes it
-  back with `await unstash("<id>")` — or the model computes what it needs
-  inside the program, which is the better answer.
+  256 MB, a result of 16 000 characters. A longer result is handed over cut;
+  where attachments are on (`ATTACHMENTS_ENABLED=true`) it is stashed in the
+  conversation whole, with its id, and the next program takes it back with
+  `await unstash("<id>")` — or the model computes what it needs inside the
+  program, which is the better answer. Without attachments there is no stash:
+  the result is only cut, and `stash()`/`unstash()` fail.
 - A result that holds what a tool returning other people's text returned is
-  marked as such, like that tool's own result.
+  marked as such, like that tool's own result — and so is the program's
+  failure once it has read such text (an error may quote it, and what the
+  program printed is shown).
 - On `pi`, the runtime's own `codemode` is not offered: a profile naming it is
   refused. `run_python` is the same idea on every runtime, held to tools that
   only read.

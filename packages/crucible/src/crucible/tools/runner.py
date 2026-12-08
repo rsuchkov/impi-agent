@@ -124,11 +124,11 @@ class _CallFacts:
     """What a call leaves for the telemetry as it is served: the agent, the
     tool, the conversation it resolved to and how it ended."""
 
-    def __init__(self, agent: str, *, parent_call_id: str = "") -> None:
+    def __init__(self, agent: str, *, parent_engine_call_id: str = "") -> None:
         self.agent = agent
         # The engine's own id for the call, so a call made from it can name it.
-        self.call_id = uuid.uuid4().hex[:16]
-        self.parent_call_id = parent_call_id
+        self.engine_call_id = uuid.uuid4().hex[:16]
+        self.parent_engine_call_id = parent_engine_call_id
         self.tool: Tool | None = None
         self.conversation: SessionConversation | None = None
         self.turn_id = ""
@@ -279,11 +279,11 @@ class ToolRunner:
 
     async def _call(
         self, agent: str, runtime_session_id: str, name: str, args: Mapping[str, Any],
-        *, abandoned: Callable[[], bool] | None, parent_call_id: str = "",
+        *, abandoned: Callable[[], bool] | None, parent_engine_call_id: str = "",
     ) -> ToolAnswer:
         started = time.monotonic()
         started_at = _now()
-        facts = _CallFacts(agent, parent_call_id=parent_call_id)
+        facts = _CallFacts(agent, parent_engine_call_id=parent_engine_call_id)
         answer = await self._serve(agent, runtime_session_id, name, dict(args), facts, abandoned)
         self._record(agent, name, answer, facts, started=started, started_at=started_at)
         return answer
@@ -312,8 +312,8 @@ class ToolRunner:
                 confirmed=bool(tool.requires_confirmation) if tool is not None else False,
                 turn_id=facts.turn_id if facts is not None else "", started_at=started_at,
                 parent_turn_id=facts.parent_turn_id if facts is not None else "", args=facts.args if facts is not None else "",
-                call_id=facts.call_id if facts is not None else "",
-                parent_call_id=facts.parent_call_id if facts is not None else "",
+                engine_call_id=facts.engine_call_id if facts is not None else "",
+                parent_engine_call_id=facts.parent_engine_call_id if facts is not None else "",
             ))
         except Exception:  # noqa: BLE001 - telemetry must never cost the call
             logger.warning("telemetry failed to record a tool call", exc_info=True)
@@ -344,11 +344,15 @@ class ToolRunner:
                 tool.name, runtime_session_id, agent,
             )
             return _refused(OUTCOME_NOT_IN_CONVERSATION, NOT_IN_CONVERSATION_ERROR)
-        if facts.parent_call_id and not _callable_by_a_tool(tool):
+        if facts.parent_engine_call_id and not _callable_by_a_tool(tool):
             # After the allowlists, so a tool the conversation lacks is refused
             # as that — the more basic fact — whoever made the call.
             logger.info("tool %s: called from another tool's call (agent %s), and it is not read-only; refused", tool.name, agent)
             return _refused(OUTCOME_NOT_READ_ONLY, NOT_READ_ONLY_ERROR)
+        if facts.parent_engine_call_id and abandoned is not None and abandoned():
+            # The model's call has gone (its turn was stopped): what it set
+            # going stops at the next call rather than running for nobody.
+            return _refused(OUTCOME_ABANDONED, ABANDONED_ERROR)
         conversation = (
             await self._conversation_resolver(agent, runtime_session_id)
             if self._conversation_resolver is not None and runtime_session_id else None
@@ -415,7 +419,7 @@ class ToolRunner:
             turn=turn,
         )
         if tool.calls_tools:
-            ctx.nested = _Nested(self, agent, runtime_session_id, facts.call_id, abandoned)
+            ctx.nested = _Nested(self, agent, runtime_session_id, facts.engine_call_id, abandoned)
 
         # The confirmation a tool declares, enforced HERE and not in the
         # runtime's process: whatever the process holds can be used by anything
@@ -468,6 +472,13 @@ class ToolRunner:
             # yes, a system's refusal (what a tracker did not like) is otherwise
             # the model's alone to retell.
             logger.info("tool %s refused after running (agent %s): %s", tool.name, agent, str(exc)[:500])
+            if exc.untrusted:
+                # Text other people wrote is marked as such in an error too: a
+                # failure that quotes it is read as the tool's own voice otherwise.
+                return ToolAnswer(
+                    error=json.dumps({"untrusted": True, "note": UNTRUSTED_NOTE, "data": str(exc)}, ensure_ascii=False),
+                    outcome=OUTCOME_ERROR, untrusted=True,
+                )
             return _refused(OUTCOME_ERROR, str(exc))
         except Exception:
             logger.exception("tool %s crashed (agent %s)", tool.name, agent)
@@ -509,9 +520,11 @@ class ToolRunner:
 
 
 def _callable_by_a_tool(tool: Tool) -> bool:
-    """Whether another tool's call may call this one: it only reads, and does
-    not call tools itself — a loop of loops is no longer one call's work."""
-    return tool.read_only and not tool.calls_tools
+    """Whether another tool's call may call this one: it only reads, asks
+    nobody to confirm it — a card from a loop is a hundred cards, whatever the
+    tool says of itself — and does not call tools itself: a loop of loops is
+    no longer one call's work."""
+    return tool.read_only and not tool.requires_confirmation and not tool.calls_tools
 
 
 class _Nested:
@@ -519,13 +532,13 @@ class _Nested:
     made for, every call made from it through the runner's whole path."""
 
     def __init__(
-        self, runner: ToolRunner, agent: str, runtime_session_id: str, call_id: str,
+        self, runner: ToolRunner, agent: str, runtime_session_id: str, engine_call_id: str,
         abandoned: Callable[[], bool] | None,
     ) -> None:
         self._runner = runner
         self._agent = agent
         self._session = runtime_session_id
-        self._call_id = call_id
+        self._engine_call_id = engine_call_id
         self._abandoned = abandoned
         self._declared: tuple[DeclaredTool, ...] | None = None
 
@@ -536,10 +549,6 @@ class _Nested:
         return self._declared
 
     async def call(self, name: str, args: Mapping[str, Any]) -> ToolAnswer:
-        if self._abandoned is not None and self._abandoned():
-            # The model's call has gone (its turn was stopped): what it set
-            # going stops at the next call rather than running for nobody.
-            return _refused(OUTCOME_ABANDONED, ABANDONED_ERROR)
         return await self._runner._call(
-            self._agent, self._session, name, args, abandoned=self._abandoned, parent_call_id=self._call_id,
+            self._agent, self._session, name, args, abandoned=self._abandoned, parent_engine_call_id=self._engine_call_id,
         )

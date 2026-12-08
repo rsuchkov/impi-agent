@@ -68,10 +68,11 @@ def test_a_program_may_call_a_tool_only_on_a_trusted_servers_word_that_it_reads(
     reads = ToolDefinition("get_issue", "", {"type": "object"}, annotations={"readOnlyHint": True})
     trusted = McpServer("github", url="https://x/mcp", trust="trusted")
     assert McpTool(trusted, reads, _Calls(CallResult("ok"))).read_only is True
-    # An untrusted server's word is not a basis; nor is a tool that asks, or one silent about it.
+    # An untrusted server's word is not a basis; nor is a tool silent about it.
     assert McpTool(McpServer("github", url="https://x/mcp", safe=("get_*",)), reads, _Calls(CallResult("ok"))).read_only is False
     confirmed = McpServer("github", url="https://x/mcp", trust="trusted", confirm=("get_*",))
-    assert McpTool(confirmed, reads, _Calls(CallResult("ok"))).read_only is False
+    # Confirmed by the operator: its own word stands; the runner keeps it from a program (test_run_python).
+    assert McpTool(confirmed, reads, _Calls(CallResult("ok"))).requires_confirmation is True
     silent = ToolDefinition("get_issue", "", {"type": "object"}, annotations={"destructiveHint": False})
     assert McpTool(trusted, silent, _Calls(CallResult("ok"))).read_only is False
 

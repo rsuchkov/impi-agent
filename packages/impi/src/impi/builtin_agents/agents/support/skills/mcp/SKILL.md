@@ -64,7 +64,7 @@ server the tools the server does not mark `readOnlyHint` or
 `destructiveHint: false` (absent annotations mean destructive). `impi mcp
 show <name>` lists them with `needs confirmation`; `impi mcp add` says how
 many. An operator whose reads all raise cards adds `--safe 'get_*'` (or a
-`safe:` list in the yaml) after looking at what those tools do.
+`safe:` list in the yaml) after looking at what those tools do. A program (`run_python`) may call an MCP tool only when its server is `trusted`, marks it `readOnlyHint`, `confirm:` does not name it and it takes no person's file; `safe:` never makes a tool callable from a program, so no tool of an untrusted server is.
 
 ## 3. Trust
 

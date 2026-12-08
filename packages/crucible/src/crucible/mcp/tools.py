@@ -139,6 +139,9 @@ class McpTool:
     speaks_to_user = False
     posts_to_user = False
     returns_untrusted = True
+    # Never itself calls tools; whether a program may call it is ``read_only``,
+    # set from the definition below.
+    calls_tools = False
 
     def __init__(
         self, server: McpServer, definition: ToolDefinition, call: Caller, *, telemetry: Telemetry | None = None,
@@ -176,11 +179,16 @@ class McpTool:
         # server; an untrusted one's tools are all read as destructive.
         self.destructive = destructive(definition) if self.server.trusted else True
         # A program may call it (run_python) only on a trusted server's word that
-        # it reads, and only when nobody is asked and no person's file goes along.
+        # it reads, and only when no person's file goes along; one the operator
+        # has confirmed is refused to a program by the runner, as every such tool.
         self.read_only = (
-            self.server.trusted and definition.annotations.get("readOnlyHint") is True
-            and not self.requires_confirmation and not self.file_arguments
+            self.server.trusted and definition.annotations.get("readOnlyHint") is True and not self.file_arguments
         )
+
+    async def aclose(self) -> None:
+        """Nothing of the engine's lifetime to let go of: the server's
+        connection is ``McpServers``'."""
+        return None
 
     async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
         started = time.monotonic()

@@ -362,10 +362,11 @@ The limits of a program an agent writes ([creating-agents.md](creating-agents.md
 | `TOOL_RUN_PYTHON_PARALLEL_CALLS` | `8` | of them at once |
 | `TOOL_RUN_PYTHON_TIMEOUT_S` | `120` | the whole program, its calls' waits included; its worker is stopped past it |
 | `TOOL_RUN_PYTHON_MEMORY_MB` | `256` | the interpreter's heap |
-| `TOOL_RUN_PYTHON_RESULT_MAX_CHARS` | `16000` | what the model is handed; a longer result is stashed in the conversation and handed over cut, with its id |
+| `TOOL_RUN_PYTHON_RESULT_MAX_CHARS` | `16000` | what the model is handed, and of what the program printed; a longer result is handed over cut — stashed in the conversation with its id where attachments are on (`ATTACHMENTS_ENABLED`) |
 | `TOOL_RUN_PYTHON_CODE_MAX_CHARS` | `64000` | the program's source |
 | `TOOL_RUN_PYTHON_WORKERS` | `4` | programs running at once across the engine (a worker process each) |
-| `TOOL_RUN_PYTHON_BINARY` | `""` | the `monty` worker; empty = the one installed with `pydantic-monty` |
+
+Each must be a positive number: one that is not stops the engine as its settings load.
 
 ### Agent provisioning (`create_agent` tool + `impi agent add`)
 

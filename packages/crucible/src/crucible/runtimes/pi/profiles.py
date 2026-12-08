@@ -120,11 +120,11 @@ def require_pi_profile(profile: AgentProfile) -> PiProfile:
     return profile
 
 
-# The runtime's own tool that loads a deferred tool for the model's next call.
 # pi's own program tool: JavaScript that calls the session's other tools. Not
 # offered — the engine's run_python does that for every runtime, and keeps a
 # program to tools that only read, which pi's cannot be held to from here.
 CODEMODE = "codemode"
+# The runtime's own tool that loads a deferred tool for the model's next call.
 TOOL_SEARCH = "tool_search"
 # What the model is told of the tools it is not told about: their names, so a
 # model that would not think to search knows there is something to find.

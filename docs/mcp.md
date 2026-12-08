@@ -139,6 +139,9 @@ believes said it is harmless. Who may say so:
   server it does not trust. So every tool of an
   untrusted server asks until the operator names it in `safe:`.
 
+The same reading decides what a program may call: a program (`run_python`) may call an MCP tool only when its server is `trusted`, marks it `readOnlyHint`, `confirm:` does not name it and it takes no person's file; `safe:` never makes a tool callable from a program, so no tool of an untrusted server is
+([creating-agents.md](creating-agents.md) "Programs over many records").
+
 `impi mcp add`, `show` and `refresh` say which tools are confirmed and how
 many; a server whose reads all ask is one `--safe 'get_*'` (and a restart)
 away — a tool that takes a file stays confirmed. The card shows the

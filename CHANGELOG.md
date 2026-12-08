@@ -21,15 +21,18 @@ when a release is cut, and `impi update` shows the target version's section.
   parallel, an answer or an error per item) reach the agent's tools through
   the runner's whole path — the agent's allowlist and the conversation's, the
   gateway, the turn's entitlements, the person's connections — and only tools
-  that declare `read_only`: a program changes nothing, posts nothing and asks
-  nobody; that stays a call the model makes, where a card can ask.
+  that declare `read_only` and ask nobody to confirm them: a program changes
+  nothing, posts nothing and asks nobody; that stays a call the model makes,
+  where a card can ask.
   `tools()` lists what it may call. A result longer than the model is handed
-  is stashed in the conversation and handed over cut with its id, which a
-  later program takes back with `await unstash(id)` (`await stash(value)`
-  keeps one by hand); a result holding what a `returns_untrusted` tool
-  returned is marked as other people's text, from the stash too. Limits are
-  the tool's settings, `TOOL_RUN_PYTHON_*`: 300 calls, 8 at once, 120 s,
-  256 MB, a 16 000-character result. The engine names the tool in
+  is handed over cut — and, where attachments are on, stashed in the
+  conversation with its id, which a later program takes back with
+  `await unstash(id)` (`await stash(value)` keeps one by hand); a result
+  holding what a `returns_untrusted` tool returned is marked as other
+  people's text, from the stash too, and so is a program's failure once it
+  has read such text. Limits are the tool's settings, `TOOL_RUN_PYTHON_*`,
+  each a positive number: 300 calls, 8 at once, 120 s, 256 MB, a
+  16 000-character result. The engine names the tool in
   `engine_tools`; an agent gets it by naming `run_python` in `runtime.tools`,
   on any runtime. On a kernel without Landlock it runs within the
   interpreter's own boundary alone, and says so once.
@@ -37,24 +40,28 @@ when a release is cut, and `impi update` shows the target version's section.
   author says so — stricter than `destructive`: a tool that asks a person is
   not destructive and still not for a loop) and `Tool.calls_tools` with
   `ToolContext.nested` (`NestedCalls`: `declared`, `call`); `Untrusted(value)`
-  marks one call's result as a stranger's; `ToolAnswer.untrusted`; the
+  marks one call's result as a stranger's, `ToolError(untrusted=True)` one
+  call's error; `ToolAnswer.untrusted`; the
   conversation's stash (`crucible.ports.stash`: `Stash`, `Stashed`,
   `StashError`; `ToolContext.stash`, `build_runner(stash_for=)`,
   `AttachmentStore.stash_for`, kept under `<attachments>/.stash` and forgotten
-  with the conversation); the outcome `not_read_only`; `ToolCalled.call_id`
-  and `parent_call_id`, so a program's calls sit under its span in a trace
-  (`otel_call_span_id`); `ToolRegistry.aclose()` for a tool that holds
-  something for the engine's lifetime; the `run-python` extra of crucible,
-  which impi depends on. An MCP tool is `read_only` on a trusted server's
-  `readOnlyHint`, unless the operator's `confirm:` names it or it takes a
-  person's file. The engine's readers are `read_only`: `delegation_status`,
+  with the conversation); the outcome `not_read_only`; `ToolCalled.engine_call_id`
+  and `parent_engine_call_id`, so a program's calls sit under its span in a trace
+  (`otel_call_span_id`) — the engine's own ids, not the runtime's `call_id`
+  of `ToolStarted`; `Tool.aclose()` and `ToolRegistry.aclose()` for a tool
+  that holds something for the engine's lifetime; the `run-python` extra of
+  crucible, which impi depends on. An MCP tool is `read_only` on a trusted
+  server's `readOnlyHint` unless it takes a person's file, and a program does
+  not call it when the operator's `confirm:` names it; `safe:` does not make
+  a tool callable from a program. The engine's readers are `read_only`: `delegation_status`,
   `list_agents`, `get_channel_members`, `read_channel`, `list_skills`,
   `list_tasks`, `connected_accounts`, `connected_api_read`.
   **Breaks:** a pi agent naming `codemode` — pi's own program tool — in
   `runtime.tools`, `tools_by_gateway` or `tools_by_credential` is not started:
   `run_python` does that on every runtime and holds a program to tools that
-  only read, which pi's cannot be held to from the engine. Take `codemode`
-  out and name `run_python`.
+  only read, which pi's cannot be held to from the engine; `impi escape`
+  refuses such an agent with the same words. Take `codemode` out and name
+  `run_python`.
 
 ## v0.63.0 — 2026-12-07
 

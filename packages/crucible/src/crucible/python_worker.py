@@ -28,7 +28,7 @@ class WorkerMissing(RuntimeError):
 CONFINED_WORKER = "crucible-confined-monty"
 
 
-def installed(name: str) -> str | None:
+def installed_command(name: str) -> str | None:
     """A command installed beside this interpreter, else one on PATH."""
     beside = Path(sysconfig.get_path("scripts")) / name
     if beside.is_file():
@@ -38,7 +38,7 @@ def installed(name: str) -> str | None:
 
 def worker_binary() -> str:
     """The `monty` worker pydantic-monty installed."""
-    found = installed("monty")
+    found = installed_command("monty")
     if found is None:
         raise WorkerMissing("the program interpreter (monty) is not installed here")
     return found

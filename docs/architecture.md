@@ -438,18 +438,21 @@ letting a call through without a card may consult — the engine confirms by
 `ToolContext.nested` (`NestedCalls`) — the runner bound to the call it is
 serving: the same agent and conversation, every call through the whole path
 above, each filed with its own `ToolCalled` naming the caller's
-(`parent_call_id`), and only tools that declare `read_only` (one that changes
-nothing, asks nobody and reaches nobody — stricter than `destructive`). Anything
+(`parent_engine_call_id`), and only tools that declare `read_only` (one that changes
+nothing, asks nobody and reaches nobody — stricter than `destructive`) and are
+not confirmed (`requires_confirmation`, whatever else they say). Anything
 else is refused there (`not_read_only`): a change, a post or a question stays a
 call the model makes, where a card can ask. `run_python`
 (`crucible.python_runs`) is such a tool: a program the model writes, run by
 Monty in a worker the confinement launcher starts (its binary and the
 libraries to read, nothing to write, `no_tcp`), calling tools as
 `call`/`call_many`. A result a tool marks for one call with `Untrusted(value)`
-is wrapped like a `returns_untrusted` tool's; a program's result is, when it
-holds one. What is too long for the model goes to the conversation's stash
-(`crucible.ports.stash`, kept by the attachment store out of the agent's tree
-and forgotten with the conversation) and is named by id.
+is wrapped like a `returns_untrusted` tool's, and an error raised as
+`ToolError(untrusted=True)` likewise; a program's result is, when it holds
+one, and so is its failure once it has read one. What is too long for the
+model goes to the conversation's stash (`crucible.ports.stash`, kept by the
+attachment store out of the agent's tree and forgotten with the
+conversation, where attachments are on) and is named by id.
 
 **Capability gating:** a tool declares `requires` (e.g. `CAP_CHAT_ADMIN`,
 `CAP_WIDGETS`, `CAP_FORMS`). At composition, each agent's capability set is

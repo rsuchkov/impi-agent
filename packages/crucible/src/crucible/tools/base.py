@@ -107,7 +107,13 @@ class NestedCalls(Protocol):
 
 class ToolError(Exception):
     """A tool failed in an expected, user-reportable way (bad args, not found).
-    Surfaced to the agent as the tool's error text, not a 500."""
+    Surfaced to the agent as the tool's error text, not a 500. ``untrusted``:
+    the text quotes what other people wrote (a program's failure after it read
+    a stranger's text) — the runner wraps it the way it wraps such a result."""
+
+    def __init__(self, message: str = "", *, untrusted: bool = False) -> None:
+        super().__init__(message)
+        self.untrusted = untrusted
 
 
 @dataclass
@@ -325,6 +331,12 @@ class Tool(Protocol):
         """Run the tool; return a JSON-serializable result. Raise ToolError for
         expected failures."""
         ...
+
+    async def aclose(self) -> None:
+        """Let go of what the tool holds for the engine's lifetime (a pool of
+        worker processes); ``ToolRegistry.aclose`` asks every tool as the
+        engine shuts down. Nothing to let go of by default."""
+        return None
 
 
 @runtime_checkable

@@ -127,7 +127,12 @@ def build_plan(
             f"agent {spec.name} runs on {spec.runtime}; a terminal session is pi's alone — "
             f"run its runtime yourself in the agent's home ({{DATA_DIR}}/homes/{spec.name}/)"
         )
-    profile = build_pi_profile(spec)
+    try:
+        profile = build_pi_profile(spec)
+    except ValueError as exc:
+        # The profile the engine refuses to start (pi's codemode named) is
+        # not started by hand either; the same reason, as a refusal.
+        raise EscapeError(str(exc)) from exc
     note = ESCAPE_NOTE if not extra_note else f"{ESCAPE_NOTE}\n\n{extra_note}"
     request = SpawnRequest(
         agent=profile.name,

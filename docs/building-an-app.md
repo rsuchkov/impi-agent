@@ -298,7 +298,9 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   forgotten.
   A tool whose result is a stranger's on some calls only returns
   `Untrusted(value)` (`crucible.tools.base`) on those: the runner wraps it the
-  same way, and `ToolAnswer.untrusted` says so to a caller.
+  same way, and `ToolAnswer.untrusted` says so to a caller. An error that
+  quotes a stranger is `ToolError(message, untrusted=True)`: the model reads
+  it wrapped the same way.
 - **Programs over your tools.** Name `crucible.python_runs` to
   `build_registry` (and install crucible's `run-python` extra) and an agent
   naming `run_python` can write a program that calls its tools itself
@@ -306,14 +308,18 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   A program calls only tools that declare `read_only = True`: a call that
   changes nothing, asks nobody and reaches nobody — stricter than
   `destructive = False`, which a tool asking a person also is. Say it of your
-  readers (a search, a get, a list) and of nothing else. A tool of your own
+  readers (a search, a get, a list) and of nothing else; a tool that
+  `requires_confirmation` is refused to a program whatever it says. A tool of your own
   that calls tools declares `calls_tools = True` and gets
   `ToolContext.nested` (`NestedCalls`: `declared`, `call`) — the same runner,
   agent and conversation, read-only tools alone, each call filed with
-  `ToolCalled.parent_call_id`. `ToolContext.stash` is the conversation's
+  `ToolCalled.parent_engine_call_id`. `ToolContext.stash` is the conversation's
   stash (`crucible.ports.stash`) when `build_runner(stash_for=)` is wired.
   `run_python` keeps a pool of worker processes: call
-  `registry.aclose()` as the application shuts down.
+  `registry.aclose()` as the application shuts down — it asks every tool's
+  `aclose()` (`Tool` has one that does nothing; a tool that is not a `Tool`
+  subclass, as an MCP tool is not, declares its own, with every flag `Tool`
+  declares).
 - **Operating the runtime, not only running it.** `PiRuntime` also implements
   `RuntimeControl` (`crucible.ports.agent`): `has_memory(agent, session_id)`
   says whether the conversation would resume or start over — the runtime

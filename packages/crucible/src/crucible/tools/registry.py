@@ -59,14 +59,11 @@ class ToolRegistry:
 
     async def aclose(self) -> None:
         """Let go of what tools hold for the engine's lifetime — a pool of
-        worker processes — as the engine shuts down: each tool that has an
-        ``aclose`` is asked, and one that fails does not keep the rest."""
+        worker processes — as the engine shuts down: every tool is asked
+        (``Tool.aclose``), and one that fails does not keep the rest."""
         for instance in self._tools.values():
-            closing = getattr(instance, "aclose", None)
-            if closing is None:
-                continue
             try:
-                await closing()
+                await instance.aclose()
             except Exception:  # noqa: BLE001 - shutting down: say it and go on
                 logger.warning("tool %s did not close cleanly", instance.name, exc_info=True)
 

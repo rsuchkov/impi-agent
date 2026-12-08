@@ -180,8 +180,8 @@ class OtelTelemetry:
         # not the turn's: its id is named by the call's, so either may come first.
         return self._child(
             event.tool, event.turn_id, event.parent_turn_id, attributes, event.started_at, event.duration_s, status=status,
-            span=otel_call_span_id(event.call_id) if event.call_id else None,
-            under=otel_call_span_id(event.parent_call_id) if event.parent_call_id else None,
+            span=otel_call_span_id(event.engine_call_id) if event.engine_call_id else None,
+            under=otel_call_span_id(event.parent_engine_call_id) if event.parent_engine_call_id else None,
         )
 
     def _card(self, event: CardAnswered) -> ReadableSpan | None:
@@ -243,10 +243,10 @@ def otel_turn_span_id(turn_id: str) -> int:
     return int.from_bytes(hashlib.sha256(b"span:" + turn_id.encode()).digest()[:8], "big") or 1
 
 
-def otel_call_span_id(call_id: str) -> int:
+def otel_call_span_id(engine_call_id: str) -> int:
     """The id of a tool call's span, from the call's id, so a call made from
     it can name it as its parent."""
-    return int.from_bytes(hashlib.sha256(b"call:" + call_id.encode()).digest()[:8], "big") or 1
+    return int.from_bytes(hashlib.sha256(b"call:" + engine_call_id.encode()).digest()[:8], "big") or 1
 
 
 def _fresh_span_id() -> int:

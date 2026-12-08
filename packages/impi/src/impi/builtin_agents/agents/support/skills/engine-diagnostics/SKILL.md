@@ -122,14 +122,19 @@ process with a note. A pi agent with a container moved to `claude` keeps its
 `AGENTS_HOST_TOKEN__<AGENT>` in `.env`: the log says `agent <name> is not
 started: it runs on claude, which cannot run in a container of its own yet`
 until that line is removed.
-A pi agent naming `codemode` is not started either: `agent <name>: codemode is
-not offered — a program that calls the agent's tools is the engine's
-run_python …` — replace `codemode` with `run_python` in its tool lists. A
-`run_python` program that fails says why in the tool's answer (`does not
+A pi agent naming `codemode` is not started either: the log says `agent <name>
+is not started: agent <name>: codemode is not offered — a program that calls
+the agent's tools is the engine's run_python …`, and `impi escape` refuses it
+with the same words — replace `codemode` with `run_python` in its tool lists.
+A `run_python` program that fails says why in the tool's answer (`does not
 type-check`, `did not finish in N s`, `at most N tool calls`, `MemoryError`,
 `<tool>: this tool can only be called directly` for a tool that is not
-`read_only`); `run_python: Landlock is not available` in the log means its
-worker runs unconfined, within the interpreter's own boundary.
+`read_only` or that asks a person to confirm it); a failure after the program
+read other people's text comes wrapped as untrusted, like such a result.
+`run_python: Landlock is not available` or `run_python:
+crucible-confined-monty is not installed` in the log means its worker runs
+unconfined, within the interpreter's own boundary — the second is an install
+that lost crucible's command: reinstall the engine.
 
 ## 2. Turns fail
 

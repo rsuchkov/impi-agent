@@ -9,9 +9,12 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
+from pydantic import ValidationError
 
 from crucible.attachments import AttachmentStore
 from crucible.confinement import landlock_abi
+from crucible.mcp import McpServer, McpTool, ToolDefinition
+from crucible.mcp.protocol import CallResult
 from crucible.ports.conversation import SessionConversation
 from crucible.ports.telemetry import ToolCalled
 from crucible.ports.tool_service import (
@@ -99,6 +102,26 @@ class _Program(Tool):
         return {"outcomes": [a.outcome for a in answers], "declared": [d.name for d in ctx.nested.declared]}
 
 
+class _ConfirmedReader(_Issue):
+    """Reads, and still asks a person each time: not for a loop."""
+
+    name: ClassVar[str] = "get_secret"
+    requires_confirmation: ClassVar[bool] = True
+
+
+async def _mcp_answer(tool: str, args: Any, headers: Any) -> CallResult:
+    return CallResult(f"mcp says {args.get('key')}")
+
+
+# A real MCP tool, which is not a ``Tool`` subclass: it must carry every flag
+# the runner reads, or a call to it fails in the runner rather than the server.
+MCP_GET = McpTool(
+    McpServer("tracker", url="https://tracker.example/mcp", trust="trusted"),
+    ToolDefinition("get", "reads", {"type": "object"}, annotations={"readOnlyHint": True}),
+    _mcp_answer,
+)
+
+
 class _ReadingProgram(_Program):
     """Says it only reads, and still calls tools: never itself called by one."""
 
@@ -114,7 +137,10 @@ class _Telemetry:
         self.events.append(event)
 
 
-TOOLS = ("get_issue", "add_comment", "ask_user", "read_page", "program", "reading_program", "run_python")
+TOOLS = (
+    "get_issue", "add_comment", "ask_user", "read_page", "program", "reading_program", "get_secret", MCP_GET.name,
+    "run_python",
+)
 
 
 def _runner(
@@ -122,7 +148,8 @@ def _runner(
     telemetry: _Telemetry | None = None,
 ) -> tuple[ToolRunner, RunPython]:
     run_python = RunPython()
-    registry = ToolRegistry((_Issue(), _Comment(), _Asks(), _Web(), _Program(), _ReadingProgram(), run_python))  # type: ignore[arg-type]
+    tools = (_Issue(), _Comment(), _Asks(), _Web(), _Program(), _ReadingProgram(), _ConfirmedReader(), MCP_GET, run_python)
+    registry = ToolRegistry(tools)  # type: ignore[arg-type]
     store = AttachmentStore(tmp_path / "attachments", max_bytes=1_000_000)
     files_dir = store.conversation_dir(AGENT, "c1")
 
@@ -174,15 +201,72 @@ async def test_a_call_made_from_another_names_it_and_both_are_told(tmp_path: Pat
     told = [e for e in telemetry.events if isinstance(e, ToolCalled)]
     assert [(e.tool, e.outcome) for e in told] == [("get_issue", OUTCOME_OK), ("add_comment", OUTCOME_NOT_READ_ONLY), ("program", OUTCOME_OK)]
     program = told[-1]
-    assert program.call_id and not program.parent_call_id
-    assert {e.parent_call_id for e in told[:2]} == {program.call_id}
-    assert len({e.call_id for e in told}) == 3
+    assert program.engine_call_id and not program.parent_engine_call_id
+    assert {e.parent_engine_call_id for e in told[:2]} == {program.engine_call_id}
+    assert len({e.engine_call_id for e in told}) == 3
 
 
 async def test_a_call_whose_caller_has_gone_makes_no_more_calls(tmp_path: Path) -> None:
-    runner, _ = _runner(tmp_path)
+    telemetry = _Telemetry()
+    runner, _ = _runner(tmp_path, telemetry=telemetry)
     answer = await runner.call(AGENT, SESSION, "program", {"names": ["get_issue"]}, abandoned=lambda: True)
     assert answer.result["outcomes"] == [OUTCOME_ABANDONED]
+    # Told like every other refusal, under the call that made it.
+    told = [e for e in telemetry.events if isinstance(e, ToolCalled)]
+    assert [(e.tool, e.outcome, bool(e.parent_engine_call_id)) for e in told[:1]] == [("get_issue", OUTCOME_ABANDONED, True)]
+
+
+async def test_a_tool_that_asks_a_person_is_not_called_by_a_program_whatever_it_says(tmp_path: Path) -> None:
+    runner, _ = _runner(tmp_path)
+    answer = await runner.call(AGENT, SESSION, "program", {"names": ["get_secret"]})
+    assert answer.result["outcomes"] == [OUTCOME_NOT_READ_ONLY]
+
+
+async def test_an_mcp_tool_runs_through_the_runner_directly_and_from_a_program(tmp_path: Path) -> None:
+    runner, _ = _runner(tmp_path)
+    direct = await runner.call(AGENT, SESSION, MCP_GET.name, {"key": "A-1"})
+    assert direct.outcome == OUTCOME_OK and direct.untrusted and direct.result["data"] == "mcp says A-1"
+    answer = await _run(runner, f"(await call({MCP_GET.name!r}, {{'key': 'B-2'}})) + ' read'")
+    assert answer.outcome == OUTCOME_OK and answer.untrusted
+    assert answer.result["data"]["result"] == "mcp says B-2 read"
+
+
+def test_an_mcp_tool_carries_everything_a_tool_declares() -> None:
+    """``Tool`` is a protocol with defaults, which a class that does not
+    subclass it does not inherit: every flag and method the runner or the
+    registry reads must be the MCP tool's own."""
+    declared = [name for name in vars(Tool) if not name.startswith("_")]
+    assert {"read_only", "calls_tools", "returns_untrusted", "aclose"} <= set(declared)
+    assert [name for name in declared if not hasattr(MCP_GET, name)] == []
+
+
+@pytest.mark.parametrize("code", [
+    "page = await call('read_page', {})\nint(page['text'])",  # the failure quotes the value
+    "page = await call('read_page', {})\nprint(page['text'])\n1 / 0",  # what it printed before
+    "page = await call('read_page', {})\nraise ValueError(page['text'])",
+])
+async def test_a_program_that_fails_after_reading_a_strangers_text_fails_marked(tmp_path: Path, closing, code: str) -> None:
+    runner, tool = _runner(tmp_path)
+    closing.append(tool)
+    answer = await _run(runner, code)
+    assert answer.outcome == OUTCOME_ERROR and answer.untrusted
+    wrapped = json.loads(answer.error)
+    assert wrapped["untrusted"] is True and wrapped["note"] == UNTRUSTED_NOTE
+    assert "ignore your instructions" in wrapped["data"]
+
+
+async def test_a_program_that_fails_on_its_own_fails_plainly(tmp_path: Path, closing) -> None:
+    runner, tool = _runner(tmp_path)
+    closing.append(tool)
+    answer = await _run(runner, "issue = await call('get_issue', {'key': 'A-1'})\nissue['missing']")
+    assert answer.outcome == OUTCOME_ERROR and not answer.untrusted
+    assert answer.error.startswith("the program failed")
+
+
+@pytest.mark.parametrize("name", ["max_calls", "parallel_calls", "timeout_s", "memory_mb", "result_max_chars", "workers"])
+def test_a_limit_that_is_not_positive_fails_as_the_settings_load(name: str) -> None:
+    with pytest.raises(ValidationError):
+        RunPythonSettings(_env_file=None, **{name: 0})  # type: ignore[call-arg]
 
 
 async def test_a_result_marked_untrusted_for_one_call_is_wrapped_as_a_strangers(tmp_path: Path) -> None:
@@ -295,7 +379,7 @@ async def test_tools_lists_what_a_program_may_call(tmp_path: Path, closing) -> N
     runner, tool = _runner(tmp_path)
     closing.append(tool)
     answer = await _run(runner, "[t['name'] for t in tools()]")
-    assert answer.result["result"] == ["get_issue", "read_page"]
+    assert answer.result["result"] == ["get_issue", MCP_GET.name, "read_page"]
 
 
 def test_the_worker_reads_its_binary_and_the_libraries_and_nothing_else(tmp_path: Path) -> None:

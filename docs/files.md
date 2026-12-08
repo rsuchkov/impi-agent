@@ -195,3 +195,4 @@ conversation's stash: a value too long to hand the model whole — a
 whether it holds other people's text. Out of the agent's tree for the same
 reason; the newest 20 entries are kept, one entry at most
 `ATTACHMENT_MAX_MB`, and the stash goes when the conversation is forgotten.
+With attachments off there is none: a long result is only cut.
