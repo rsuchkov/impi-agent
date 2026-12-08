@@ -43,6 +43,18 @@ otel = [
     "opentelemetry-exporter-otlp-proto-http>=1.27",
     "opentelemetry-sdk>=1.27",
 ]
+# run_python (crucible.python_runs): a program the model writes, run by
+# Monty — a Python interpreter of its own, in a worker process the engine
+# confines — that calls the agent's read-only tools. Optional because the wheel
+# carries a 36 MB binary an application that offers no programs need not.
+run-python = [
+    "pydantic-monty>=1.7,<2",
+]
+
+[project.scripts]
+# run_python's worker, started through the confinement launcher
+# (crucible.python_worker): Monty starts a worker by a path, and this is the path.
+crucible-confined-monty = "crucible.python_worker:main"
 
 [build-system]
 requires = ["hatchling"]

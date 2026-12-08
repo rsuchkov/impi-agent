@@ -30,6 +30,7 @@ from crucible.ports.chat.interactions import InteractionService
 from crucible.ports.connections import ConnectionAccessFactory
 from crucible.ports.conversation import ConversationResolver
 from crucible.ports.delegation import DelegationService
+from crucible.ports.stash import Stash
 from crucible.ports.tasks import TaskService
 from crucible.ports.telemetry import CONTENT_NONE, Telemetry
 from crucible.ports.tool_service import ToolDoor
@@ -387,6 +388,7 @@ class ToolWiring:
         dotenv_path: str,
         conversation_resolver: ConversationResolver | None = None,
         received_files_for: Callable[[Path], ReceivedFiles] | None = None,
+        stash_for: Callable[[Path], Stash] | None = None,
         connections: ConnectionAccessFactory | None = None,
         tool_gate: ToolApproving | None = None,
         clock: TurnClock | None = None,
@@ -439,6 +441,7 @@ class ToolWiring:
             delegation_svc=delegation_svc,
             conversation_resolver=conversation_resolver,
             received_files_for=received_files_for,
+            stash_for=stash_for,
             connections=connections,
             tool_gate=tool_gate,
             clock=clock,

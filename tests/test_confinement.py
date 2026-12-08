@@ -187,6 +187,32 @@ def test_the_command_connects_to_the_ports_named_and_to_no_other(tmp_path: Path)
         other.close()
 
 
+@pytest.mark.skipif(ABI < launcher.NET_ABI, reason="network rules arrived in Landlock ABI 4")
+def test_with_no_tcp_the_command_reaches_no_port_and_binds_none() -> None:
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    try:
+        port = server.getsockname()[1]
+        connect = f"import socket; socket.create_connection(('127.0.0.1', {port}), timeout=5).close(); print('connected')"
+        scope = ProcessScope(readable=_base(), writable=(Path("/dev"),), no_tcp=True)
+        assert confined_command(scope, ["x"])[-3:] == ["--no-tcp", "--", "x"]
+        refused = _run(scope, sys.executable, "-I", "-S", "-c", connect)
+        assert refused.returncode != 0 and "PermissionError" in refused.stderr
+        listen = "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); print('bound')"
+        bound = _run(scope, sys.executable, "-I", "-S", "-c", listen)
+        assert bound.returncode != 0 and "PermissionError" in bound.stderr
+    finally:
+        server.close()
+
+
+def test_no_tcp_is_a_flag_and_contradicts_a_port() -> None:
+    rules, command = launcher.parse_command_line(["--no-tcp", "--readable", "/usr", "--", "monty"])
+    assert launcher.no_tcp(rules) and launcher.tcp_ports(rules) == [] and command == ["monty"]
+    with pytest.raises(ValueError, match="contradict"):
+        launcher.parse_command_line(["--no-tcp", "--connect-tcp", "443", "--", "monty"])
+
+
 def test_before_network_rules_the_ports_are_ignored_and_said_so(monkeypatch, capsys) -> None:
     confined: list[list[tuple[str, str]]] = []
     monkeypatch.setattr(launcher, "landlock_abi", lambda: 3)

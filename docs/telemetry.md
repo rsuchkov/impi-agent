@@ -21,7 +21,7 @@ or maps it on the way out.
 |---|---|---|
 | `TurnEnded` | a turn of an agent ended | `agent`, `gateway`, `user_id`, `conversation_id` (the key), `kind`, `direct`, `synthetic`, `messages`, `attachments`, `outcome` (`replied`, `acted`, `empty`, `truncated`, `timeout`, `error`, `off_schema` (the answer missed the schema the request asked for), `stopped`, `not_admitted`), `notice` (the code the person got, or `""`), `duration_s`, `model` (`provider/model` that answered — after a fallback, the one that did), `stop_reason`, `tool_calls`, `truncated`, `usage`, `turn_id`, `started_at` (ISO 8601 UTC), `parent_turn_id` (the asker's turn, on a turn another agent's turn opened with `delegate`/`ask_agent`; `""` otherwise), `input_text`, `output_text` (with `TELEMETRY_CONTENT=text`: what was asked and what was answered, scrubbed and cut; else `""`) |
 | `ModelCalled` | the model answered once within a turn — a turn that calls tools has several | `agent`, `turn_id`, `conversation_id`, `user_id`, `gateway`, `index` (the answer's number in the turn, from 0), `model`, `usage` (what that one answer cost, when the runtime reports it per answer; `None` otherwise), `stop_reason`, `duration_s`, `started_at`, `parent_turn_id`, `credential` (what the model was called with: `platform`, the deployment's key, or `connection:<provider>`, the person's own account — whose spend the answer is) |
-| `ToolCalled` | a call reached the tool server, however it ended | `agent`, `tool`, `conversation_id`, `user_id`, `gateway`, `outcome` (`ok`, `error`, `crashed`, `unauthorized`, `unknown_tool`, `not_allowed`, `no_session`, `not_in_conversation`, `not_through_gateway`, `unconfirmable`, `not_asked`, `cannot_run`, `denied`, `unanswered`, `no_approver`, `abandoned`), `duration_s`, `confirmed`, `turn_id` (`""` when the call named no known turn), `started_at`, `parent_turn_id`, `args` (with `TELEMETRY_CONTENT=text`: the call's arguments as compact JSON, scrubbed and cut; else `""`) |
+| `ToolCalled` | a call reached the tool server, however it ended | `agent`, `tool`, `conversation_id`, `user_id`, `gateway`, `outcome` (`ok`, `error`, `crashed`, `unauthorized`, `unknown_tool`, `not_allowed`, `no_session`, `not_in_conversation`, `not_through_gateway`, `unconfirmable`, `not_asked`, `cannot_run`, `denied`, `unanswered`, `no_approver`, `abandoned`, `not_read_only` (a program called a tool that is not `read_only`)), `duration_s`, `confirmed`, `turn_id` (`""` when the call named no known turn), `started_at`, `parent_turn_id`, `args` (with `TELEMETRY_CONTENT=text`: the call's arguments as compact JSON, scrubbed and cut; else `""`), `call_id` (the engine's id for the call; `""` for a refusal at the door), `parent_call_id` (for a call a program made — `run_python`'s — the id of the program's call; `""` otherwise) |
 | `CardAnswered` | a confirmation for a tool call ended | `agent`, `tool`, `outcome` (`reused_grant`, `allowed_once`, `allowed_for`, `denied`, `unanswered`, `no_approver`, `abandoned`), `wait_s` (how long people took), `grant_s`, `turn_id`, `parent_turn_id` |
 | `McpCalled` | the engine called an MCP server's tool | `server`, `tool`, `agent`, `outcome` (`ok`, `is_error`, `unreachable`, `unanswered`, `refused`, `token_refused`, `protocol`, `unsupported`, `no_file` (for a confirmed tool a stray path ends earlier, as `ToolCalled.cannot_run`), `file_gone`, `file_changed`, `file_type`, `not_connected`, `not_direct`, `no_provider`, `provider_unavailable`), `duration_s`, `file_bytes`, `turn_id`, `parent_turn_id` |
 | `McpChecked` | a server's tools were compared with their snapshot | `server`, `result` — one word per server, the most specific: `restored`, `withdrawn`, `refreshed`, `unpinned`, `unreachable`, else `connected` |
@@ -91,13 +91,16 @@ AGENT  assistant: turn           session.id, user.id, crucible.outcome, llm.toke
 ├─ TOOL  jira_search             tool.name, crucible.outcome, crucible.confirmed
 ├─ TOOL  gitlab/list_mrs         an MCP server's tool: tool.name = server/tool, crucible.server
 ├─ CHAIN card: jira_create       the wait on the person, crucible.outcome (allowed_once, denied, …)
+├─ TOOL  run_python              a program's call (call_id) …
+│  └─ TOOL jira_get              … and the calls it made, under it (parent_call_id)
 ├─ LLM   openai/gpt-5.5
 └─ AGENT jira: turn              a trusted agent's turn, under the asker's (parent_turn_id)
    └─ TOOL jira_get
 ```
 
 The ids are derived from `turn_id` (the trace from the asker's turn, the
-turn's span from its own), so every span is exported the moment its event
+turn's span from its own; a tool call's span from its `call_id`, which the
+calls a program made name as their parent), so every span is exported the moment its event
 comes — children before the parent's `TurnEnded` — into the right trace, with
 nothing remembered between events and the same ids on every replica. What
 leaves is what the events carry: names, ids, numbers, outcome words — and text

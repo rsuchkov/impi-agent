@@ -381,7 +381,7 @@ def test_registry_knows_all_default_tools() -> None:
         "await_agents",
         "list_skills", "install_skill", "assign_skill", "remove_skill",
         "schedule_task", "list_tasks", "cancel_task", "pause_task",
-        "connected_accounts", "connected_api_read", "connected_api_write",
+        "connected_accounts", "connected_api_read", "connected_api_write", "run_python",
     }
 
 
@@ -2087,3 +2087,27 @@ async def test_create_agent_names_the_runtime_in_the_profile_and_refuses_an_unkn
     with pytest.raises(ToolError, match="runtime 'codex' is not one of pi, claude"):
         await CreateAgent().execute(ctx, {"name": "other", "role": "r", "runtime": "codex"})
     assert not (tmp_path / "profiles" / "agents" / "other").exists()
+
+
+async def test_closing_the_registry_closes_the_tools_that_hold_something() -> None:
+    from crucible.tools.registry import ToolRegistry
+
+    closed: list[str] = []
+
+    class _Holds:
+        name = "holds"
+
+        async def aclose(self) -> None:
+            closed.append(self.name)
+
+    class _Fails(_Holds):
+        name = "fails"
+
+        async def aclose(self) -> None:
+            raise RuntimeError("stuck")
+
+    class _Plain:
+        name = "plain"
+
+    await ToolRegistry((_Fails(), _Plain(), _Holds())).aclose()  # type: ignore[arg-type]
+    assert closed == ["holds"]  # the one that failed kept nobody else open

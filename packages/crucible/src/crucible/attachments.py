@@ -9,6 +9,7 @@ Layout::
 
     <root>/<agent>/<conversation>/<key>-<name>
     <root>/.received/<agent>/<conversation>.jsonl   (what arrived, with digests)
+    <root>/.stash/<agent>/<conversation>/<id>.json  (values too large for the model)
 
 The conversation subdirectory keeps one thread's files together (an agent asked
 "the file I sent earlier" can list them), and ``key`` — the platform's own file
@@ -21,8 +22,13 @@ arrived (``ports.attachments``): a line per file with its size and sha256, so a
 tool that hands a person's file on can tell it from one the agent made or
 changed.
 
+Beside the record, also out of every agent's reach, is the conversation's stash
+(``ports.stash``): a value a tool computed and named to the model by id rather
+than handing it over whole, which a later call takes back. The newest
+``STASH_ENTRIES`` are kept.
+
 A conversation's files live as long as the conversation does: ``forget`` takes
-the directory and its record together, and who calls it when — the retention
+the directory, its record and its stash together, and who calls it when — the retention
 sweep (``attachment_retention``), a conversation forgotten by age or by hand
 (``session_retention``, ``sessions_cli``) — is not the store's to know.
 """
@@ -36,6 +42,7 @@ import os
 import re
 import shutil
 import stat
+import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -48,9 +55,14 @@ from crucible.ports.attachments import (
     ReceivedFiles,
 )
 from crucible.ports.chat.types import Attachment
-from crucible.private_files import private_dir, private_file
+from crucible.ports.stash import Stash, Stashed, StashError
+from crucible.private_files import private_dir, private_file, write_private
 
 logger = logging.getLogger(__name__)
+
+# How many values one conversation's stash keeps; the oldest makes room.
+STASH_ENTRIES = 20
+_STASH_ID = re.compile(r"^[0-9a-f]{12}$")
 
 
 @dataclass(frozen=True)
@@ -303,6 +315,11 @@ class AttachmentStore:
         record.unlink(missing_ok=True)
         with contextlib.suppress(OSError):
             record.parent.rmdir()  # the agent's record directory, when this emptied it
+        stash = self._stash_dir(conversation_dir)
+        if stash.is_dir():
+            shutil.rmtree(stash, onexc=_log_not_removed)
+        with contextlib.suppress(OSError):
+            stash.parent.rmdir()  # the agent's stash directory, when this emptied it
         return before - remaining
 
     def _make_room(self, kept: Path) -> list[Path]:
@@ -358,6 +375,45 @@ class AttachmentStore:
         """The same, for a conversation named by agent and key — what the flow
         asks for its captions."""
         return _Received(self, self.conversation_dir(agent, conversation_id))
+
+    def stash_for(self, files_dir: Path) -> Stash:
+        """The stash of the conversation with this directory, as the port a
+        tool is handed."""
+        return _Stash(self, files_dir)
+
+    def _stash_dir(self, files_dir: Path) -> Path:
+        # Out of every agent's tree, as the record is: a value the engine
+        # marked as strangers' text stays marked whatever the agent writes.
+        return self.root / ".stash" / files_dir.parent.name / files_dir.name
+
+    def _stash_put(self, files_dir: Path, text: str, untrusted: bool) -> str:
+        size = len(text.encode())
+        if size > self.max_bytes:
+            raise StashError(f"the value is {size} bytes; a stash entry holds at most {self.max_bytes}")
+        directory = private_dir(self._stash_dir(files_dir))
+        stash_id = uuid.uuid4().hex[:12]
+        header = json.dumps({"untrusted": untrusted})
+        write_private(directory / f"{stash_id}.json", f"{header}\n{text}")
+        entries = sorted(directory.glob("*.json"), key=lambda path: path.stat().st_mtime_ns)
+        for old in entries[:-STASH_ENTRIES]:
+            old.unlink(missing_ok=True)
+        return stash_id
+
+    def _stash_get(self, files_dir: Path, stash_id: str) -> Stashed:
+        missing = StashError(f"nothing is stashed as {stash_id!r} in this conversation")
+        if not _STASH_ID.match(stash_id):
+            raise missing
+        try:
+            fd = os.open(self._stash_dir(files_dir) / f"{stash_id}.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError as exc:
+            raise missing from exc
+        with os.fdopen(fd, encoding="utf-8") as handle:
+            header, _, text = handle.read().partition("\n")
+        try:
+            untrusted = json.loads(header)["untrusted"] is not False
+        except (ValueError, KeyError, TypeError):
+            untrusted = True  # a header nobody wrote whole is read as the stricter one
+        return Stashed(stash_id=stash_id, text=text, untrusted=untrusted)
 
     def _record_path(self, files_dir: Path) -> Path:
         # Outside every agent's tree: ``dir_for`` never covers ``.received``
@@ -483,3 +539,17 @@ class _Received:
         if file.path not in {r.path for r in await self.list()}:
             raise ReceivedFileChanged(file.name)  # not a file this conversation received
         return await asyncio.to_thread(self._store._read_checked, file)
+
+
+class _Stash:
+    """``Stash`` for one conversation's directory."""
+
+    def __init__(self, store: AttachmentStore, files_dir: Path) -> None:
+        self._store = store
+        self._files_dir = files_dir
+
+    async def put(self, text: str, *, untrusted: bool) -> str:
+        return await asyncio.to_thread(self._store._stash_put, self._files_dir, text, untrusted)
+
+    async def get(self, stash_id: str) -> Stashed:
+        return await asyncio.to_thread(self._store._stash_get, self._files_dir, stash_id)

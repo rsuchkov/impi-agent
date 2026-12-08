@@ -99,6 +99,7 @@ class ScheduleTask(Tool):
 class ListTasks(Tool):
     name: ClassVar[str] = "list_tasks"
     destructive: ClassVar[bool] = False  # asks, reads or shows; changes nothing
+    read_only: ClassVar[bool] = True  # a program may call it (run_python)
     requires: ClassVar[frozenset[str]] = frozenset({CAP_SCHEDULER})
     description: ClassVar[str] = (
         "The scheduled tasks of THIS conversation: when each next runs, and how the last run went."

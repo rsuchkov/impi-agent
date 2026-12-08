@@ -16,6 +16,7 @@ import contextlib
 import json
 import logging
 import time
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +33,7 @@ from crucible.ports.chat.types import CallPreview, CannotRun
 from crucible.ports.connections import ConnectionAccessFactory
 from crucible.ports.conversation import ConversationResolver, SessionConversation
 from crucible.ports.delegation import DelegationService, parent_turn_of
+from crucible.ports.stash import Stash
 from crucible.ports.tasks import TaskService
 from crucible.ports.telemetry import (
     CONTENT_LEVELS,
@@ -51,6 +53,7 @@ from crucible.ports.tool_service import (
     OUTCOME_NOT_ALLOWED,
     OUTCOME_NOT_ASKED,
     OUTCOME_NOT_IN_CONVERSATION,
+    OUTCOME_NOT_READ_ONLY,
     OUTCOME_NOT_THROUGH_GATEWAY,
     OUTCOME_OK,
     OUTCOME_UNANSWERED,
@@ -68,6 +71,7 @@ from crucible.tools.base import (
     Tool,
     ToolContext,
     ToolError,
+    Untrusted,
 )
 from crucible.tools.registry import ToolRegistry
 
@@ -110,6 +114,9 @@ UNKNOWN_TOOL_ERROR = "unknown tool"
 FORBIDDEN_ERROR = "forbidden"
 UNCONFIRMABLE_ERROR = "cannot be confirmed here"
 ABANDONED_ERROR = "abandoned by the caller"
+# A tool's own call of one that changes something, asks someone or reaches
+# someone: that is a call the model makes itself, where it is seen.
+NOT_READ_ONLY_ERROR = "this tool can only be called directly, not from another tool"
 INTERNAL_TOOL_ERROR = "internal tool error"
 
 
@@ -117,8 +124,11 @@ class _CallFacts:
     """What a call leaves for the telemetry as it is served: the agent, the
     tool, the conversation it resolved to and how it ended."""
 
-    def __init__(self, agent: str) -> None:
+    def __init__(self, agent: str, *, parent_call_id: str = "") -> None:
         self.agent = agent
+        # The engine's own id for the call, so a call made from it can name it.
+        self.call_id = uuid.uuid4().hex[:16]
+        self.parent_call_id = parent_call_id
         self.tool: Tool | None = None
         self.conversation: SessionConversation | None = None
         self.turn_id = ""
@@ -166,6 +176,7 @@ class ToolRunner:
         delegation_svc: DelegationService | None = None,
         conversation_resolver: ConversationResolver | None = None,
         received_files_for: Callable[[Path], ReceivedFiles] | None = None,
+        stash_for: Callable[[Path], Stash] | None = None,
         connections: ConnectionAccessFactory | None = None,
         tool_gate: ToolApproving | None = None,
         clock: TurnClock | None = None,
@@ -209,6 +220,9 @@ class ToolRunner:
         # The files a conversation received, by its files directory (the
         # attachment store's record); None when nothing keeps attachments.
         self._received_files_for = received_files_for
+        # A conversation's stash, by its files directory, kept beside what it
+        # received; None when nothing keeps attachments.
+        self._stash_for = stash_for
         # The connected accounts of the person a call's turn acts for.
         self._connections = connections
         # Asks a human before a tool that declares it runs — the only gate there
@@ -261,12 +275,25 @@ class ToolRunner:
         """Serve the call and tell the telemetry how it went. ``abandoned`` is
         the door's word that the caller has gone (a connection closed while a
         card was up): an approved call for nobody is not run."""
+        return await self._call(agent, runtime_session_id, name, args, abandoned=abandoned)
+
+    async def _call(
+        self, agent: str, runtime_session_id: str, name: str, args: Mapping[str, Any],
+        *, abandoned: Callable[[], bool] | None, parent_call_id: str = "",
+    ) -> ToolAnswer:
         started = time.monotonic()
         started_at = _now()
-        facts = _CallFacts(agent)
+        facts = _CallFacts(agent, parent_call_id=parent_call_id)
         answer = await self._serve(agent, runtime_session_id, name, dict(args), facts, abandoned)
         self._record(agent, name, answer, facts, started=started, started_at=started_at)
         return answer
+
+    def _nested_declared(self, agent: str, runtime_session_id: str) -> tuple[DeclaredTool, ...]:
+        """What a tool's own call may name: the conversation's tools that only read."""
+        return tuple(
+            declared for declared in self.declared(agent, runtime_session_id)
+            if (tool := self._registry.get(declared.name)) is not None and _callable_by_a_tool(tool)
+        )
 
     def _record(
         self, agent: str, name: str, answer: ToolAnswer, facts: "_CallFacts | None", *, started: float, started_at: str,
@@ -285,6 +312,8 @@ class ToolRunner:
                 confirmed=bool(tool.requires_confirmation) if tool is not None else False,
                 turn_id=facts.turn_id if facts is not None else "", started_at=started_at,
                 parent_turn_id=facts.parent_turn_id if facts is not None else "", args=facts.args if facts is not None else "",
+                call_id=facts.call_id if facts is not None else "",
+                parent_call_id=facts.parent_call_id if facts is not None else "",
             ))
         except Exception:  # noqa: BLE001 - telemetry must never cost the call
             logger.warning("telemetry failed to record a tool call", exc_info=True)
@@ -315,6 +344,11 @@ class ToolRunner:
                 tool.name, runtime_session_id, agent,
             )
             return _refused(OUTCOME_NOT_IN_CONVERSATION, NOT_IN_CONVERSATION_ERROR)
+        if facts.parent_call_id and not _callable_by_a_tool(tool):
+            # After the allowlists, so a tool the conversation lacks is refused
+            # as that — the more basic fact — whoever made the call.
+            logger.info("tool %s: called from another tool's call (agent %s), and it is not read-only; refused", tool.name, agent)
+            return _refused(OUTCOME_NOT_READ_ONLY, NOT_READ_ONLY_ERROR)
         conversation = (
             await self._conversation_resolver(agent, runtime_session_id)
             if self._conversation_resolver is not None and runtime_session_id else None
@@ -373,8 +407,15 @@ class ToolRunner:
                 self._connections(agent, conversation.user_id, conversation.gateway, turn)
                 if self._connections is not None and conversation and conversation.user_id else None
             ),
+            stash=(
+                self._stash_for(conversation.files_dir)
+                if self._stash_for is not None and conversation is not None and conversation.files_dir is not None
+                else None
+            ),
             turn=turn,
         )
+        if tool.calls_tools:
+            ctx.nested = _Nested(self, agent, runtime_session_id, facts.call_id, abandoned)
 
         # The confirmation a tool declares, enforced HERE and not in the
         # runtime's process: whatever the process holds can be used by anything
@@ -438,12 +479,17 @@ class ToolRunner:
         # that read `result` are unaffected. The description carries the same
         # sentence, but it is read once at registration — this one arrives at the
         # moment the model is deciding whether to write anything else.
-        if tool.returns_untrusted:
+        untrusted = tool.returns_untrusted or isinstance(result, Untrusted)
+        if isinstance(result, Untrusted):
+            result = result.value
+        if untrusted:
             # Wrapped, not merely annotated: the boundary around what strangers
             # wrote has to be visible where the text is, so the model can tell
             # the tool's own fields from the quoted ones.
             result = {"untrusted": True, "note": UNTRUSTED_NOTE, "data": result}
-        return ToolAnswer(result=result, note=SPEAKS_TO_USER_NOTE if tool.speaks_to_user else "", outcome=OUTCOME_OK)
+        return ToolAnswer(
+            result=result, note=SPEAKS_TO_USER_NOTE if tool.speaks_to_user else "", outcome=OUTCOME_OK, untrusted=untrusted,
+        )
 
     @staticmethod
     async def _preview_of(
@@ -460,3 +506,40 @@ class ToolRunner:
         except Exception:
             logger.exception("tool %s could not describe its call; showing the arguments", tool.name)
             return None
+
+
+def _callable_by_a_tool(tool: Tool) -> bool:
+    """Whether another tool's call may call this one: it only reads, and does
+    not call tools itself — a loop of loops is no longer one call's work."""
+    return tool.read_only and not tool.calls_tools
+
+
+class _Nested:
+    """``NestedCalls`` for one call: the agent, conversation and call it was
+    made for, every call made from it through the runner's whole path."""
+
+    def __init__(
+        self, runner: ToolRunner, agent: str, runtime_session_id: str, call_id: str,
+        abandoned: Callable[[], bool] | None,
+    ) -> None:
+        self._runner = runner
+        self._agent = agent
+        self._session = runtime_session_id
+        self._call_id = call_id
+        self._abandoned = abandoned
+        self._declared: tuple[DeclaredTool, ...] | None = None
+
+    @property
+    def declared(self) -> Sequence[DeclaredTool]:
+        if self._declared is None:
+            self._declared = self._runner._nested_declared(self._agent, self._session)
+        return self._declared
+
+    async def call(self, name: str, args: Mapping[str, Any]) -> ToolAnswer:
+        if self._abandoned is not None and self._abandoned():
+            # The model's call has gone (its turn was stopped): what it set
+            # going stops at the next call rather than running for nobody.
+            return _refused(OUTCOME_ABANDONED, ABANDONED_ERROR)
+        return await self._runner._call(
+            self._agent, self._session, name, args, abandoned=self._abandoned, parent_call_id=self._call_id,
+        )

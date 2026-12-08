@@ -434,6 +434,23 @@ undone (true unless said otherwise), which an application's own rule about
 letting a call through without a card may consult — the engine confirms by
 `requires_confirmation` alone.
 
+**Tools that call tools:** a tool may declare `calls_tools` and is handed
+`ToolContext.nested` (`NestedCalls`) — the runner bound to the call it is
+serving: the same agent and conversation, every call through the whole path
+above, each filed with its own `ToolCalled` naming the caller's
+(`parent_call_id`), and only tools that declare `read_only` (one that changes
+nothing, asks nobody and reaches nobody — stricter than `destructive`). Anything
+else is refused there (`not_read_only`): a change, a post or a question stays a
+call the model makes, where a card can ask. `run_python`
+(`crucible.python_runs`) is such a tool: a program the model writes, run by
+Monty in a worker the confinement launcher starts (its binary and the
+libraries to read, nothing to write, `no_tcp`), calling tools as
+`call`/`call_many`. A result a tool marks for one call with `Untrusted(value)`
+is wrapped like a `returns_untrusted` tool's; a program's result is, when it
+holds one. What is too long for the model goes to the conversation's stash
+(`crucible.ports.stash`, kept by the attachment store out of the agent's tree
+and forgotten with the conversation) and is named by id.
+
 **Capability gating:** a tool declares `requires` (e.g. `CAP_CHAT_ADMIN`,
 `CAP_WIDGETS`, `CAP_FORMS`). At composition, each agent's capability set is
 assembled from its environment (which gateway it runs on, whether interactivity is

@@ -187,3 +187,11 @@ as content, see [mcp.md](mcp.md)) asks that record, and gets the bytes only
 while the file is the one that arrived; the flow asks it too, once per turn,
 so a call on the file is captioned by the name the person gave it
 ([tool-trace.md](tool-trace.md)).
+
+Beside it, `<attachments>/.stash/<agent>/<conversation>/` is the
+conversation's stash: a value too long to hand the model whole — a
+`run_python` program's result — kept by id for a later program to take back
+([creating-agents.md](creating-agents.md) "Programs over many records"), with
+whether it holds other people's text. Out of the agent's tree for the same
+reason; the newest 20 entries are kept, one entry at most
+`ATTACHMENT_MAX_MB`, and the stash goes when the conversation is forgotten.

@@ -175,6 +175,12 @@ class McpTool:
         # The server's word on what the tool does, taken only from a trusted
         # server; an untrusted one's tools are all read as destructive.
         self.destructive = destructive(definition) if self.server.trusted else True
+        # A program may call it (run_python) only on a trusted server's word that
+        # it reads, and only when nobody is asked and no person's file goes along.
+        self.read_only = (
+            self.server.trusted and definition.annotations.get("readOnlyHint") is True
+            and not self.requires_confirmation and not self.file_arguments
+        )
 
     async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
         started = time.monotonic()

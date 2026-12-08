@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from crucible.ports.agent.spec import AgentSpec
 from crucible.profiles import FsProfileStore, ProfileError
 from crucible.runtimes.pi import build_pi_profile
 
@@ -710,3 +711,14 @@ def test_the_deployments_default_provider_and_model_are_the_default_runtimes(tmp
     _write_agent(tmp_path, "poet", "name: poet\nrole: r\nruntime:\n  kind: other\n  provider: anthropic\n  model: opus\n")
     store.reload()
     assert (store.get("poet").provider, store.get("poet").model) == ("anthropic", "opus")
+
+
+@pytest.mark.parametrize("over", [
+    {"tools": ("read", "codemode")},
+    {"tools": ("read",), "tools_by_gateway": (("slack", ("codemode",)),)},
+    {"tools": ("read",), "tools_by_credential": (("connection", ("codemode",)),)},
+])
+def test_a_pi_agent_naming_codemode_is_not_built(over) -> None:
+    spec = AgentSpec(name="assistant", display_name="A", role="r", description="d", profile_dir=Path("/x"), **over)
+    with pytest.raises(ValueError, match="codemode is not offered .* run_python"):
+        build_pi_profile(spec)

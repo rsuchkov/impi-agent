@@ -47,6 +47,17 @@ runtime: the extension's token is in the agent's own environment, and a shell
 in that environment could call the server directly, so a gate anywhere else
 would be one that can be walked around.
 
+A program the model writes (`run_python`) calls tools through the same
+runner, with the same checks, and only tools that declare `read_only` —
+nothing that changes a record, posts, asks a person or starts another agent's
+turn; a program's loop is never a hundred cards or a hundred messages. Its
+interpreter (Monty) has no file system, network, environment or processes of
+the host's; its worker process is confined besides — its binary and the
+system's libraries to read, nothing to write, no TCP — so a flaw in the
+interpreter meets Landlock. A result holding a `returns_untrusted` tool's
+text is wrapped as one, from the conversation's stash too, whose entries the
+engine keeps out of the agent's tree so the mark is not the agent's to change.
+
 Does not hold against: the model doing something harmful *with a tool it
 legitimately has*. `bash` is `bash`. A prompt-injected agent with a shell and
 no confirmation on the shell does what the text told it to, inside whatever
@@ -595,6 +606,11 @@ Things the design does not solve, stated so nobody relies on them by accident.
   line says so.
 - **An agent at `off` is unconfined**, and so is `support` unless its profile
   says otherwise; the engine names the user's agents concerned.
+- **A program's worker leans on Landlock too.** Without it, `run_python` runs
+  within its interpreter's own boundary alone (the engine says so once); UDP
+  is never Landlock's, though the interpreter has no socket to use it with.
+  What a program reads stays within what the agent may read — it can read
+  more of it, faster, which is its purpose.
 - **One browser for every agent.** Per-agent browser contexts are not
   implemented; what one agent logs into, another can use.
 - **The broker binds an argv it is told.** `secret-exec` runs the command it

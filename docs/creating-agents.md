@@ -381,6 +381,51 @@ Two rules to remember:
     after a task by its id, `cancel_delegation` calls one off — three tools,
     each named in `runtime.tools`; all need `INTEGRATIONS_ENABLED=true` (the card).
 
+## Programs over many records (`run_python`)
+
+An agent that reads a lot to answer — every issue of a query, a week of
+alerts, a list to compare with another — spends a call of the model per item,
+and every result sits in its context. Name `run_python` in `runtime.tools` and
+it can write one program instead: the program calls the agent's tools itself,
+in parallel, keeps what they return, and hands back only what it computed.
+
+```python
+issues = await call("jira_search", {"jql": "project = OPS and resolved >= -7d"})
+details = await call_many("jira_get_issue", [{"key": i["key"]} for i in issues["issues"]])
+by_owner = {}
+for d in details:
+    if "ok" in d:
+        owner = d["ok"]["assignee"] or "nobody"
+        by_owner[owner] = by_owner.get(owner, 0) + 1
+by_owner
+```
+
+- **What a program may call:** the agent's own tools that declare `read_only`
+  — through the same checks as a call the model makes (the conversation's
+  set, the gateway, the turn's entitlements, the person's connections). A
+  tool that changes something, posts, or asks a person is refused there
+  (`this tool can only be called directly`): that is a call the model makes
+  itself, where a card can ask. Not the runtime's own tools either (`read`,
+  `bash`). `tools()` lists what is left. An MCP tool is `read_only` when its
+  server is `trusted` and marks it `readOnlyHint`; your own tool says
+  `read_only = True` ([building-an-app.md](building-an-app.md)).
+- **The language** is a subset of Python 3.14 run by Monty: `json`, `re`,
+  `math`, `statistics`, `decimal`, `datetime`, `collections`, `itertools`,
+  `functools`, `dataclasses`, `asyncio.gather`; no other imports, no files, no
+  network. The code is type-checked before it runs, so a wrong argument comes
+  back as an error with nothing done.
+- **Limits** are the tool's settings in `.env` (`TOOL_RUN_PYTHON_*`, see
+  [configuration.md](configuration.md)): 300 calls and 8 at once, 120 s,
+  256 MB, a result of 16 000 characters. A longer result is stashed in the
+  conversation and handed over cut with its id; the next program takes it
+  back with `await unstash("<id>")` — or the model computes what it needs
+  inside the program, which is the better answer.
+- A result that holds what a tool returning other people's text returned is
+  marked as such, like that tool's own result.
+- On `pi`, the runtime's own `codemode` is not offered: a profile naming it is
+  refused. `run_python` is the same idea on every runtime, held to tools that
+  only read.
+
 ## Handing a task on
 
 An agent that wants another's work — a model better at the task, or one

@@ -37,6 +37,7 @@ OUTCOME_NO_APPROVER = "no_approver"  # nobody to ask
 OUTCOME_ABANDONED = "abandoned"  # approved, but the caller had gone
 OUTCOME_ERROR = "error"  # the tool refused (``ToolError``)
 OUTCOME_CRASHED = "crashed"  # the tool raised
+OUTCOME_NOT_READ_ONLY = "not_read_only"  # a tool's own call of a tool that is not ``read_only``
 
 # The HTTP door (``crucible.tools.server``), as a runtime process presents
 # itself at it: the agent's token, which says which agent calls; the session
@@ -96,6 +97,10 @@ class ToolAnswer:
     note: str = ""
     error: str = ""
     outcome: str = OUTCOME_OK
+    # Whether ``result`` is the engine's wrapping of text other people wrote —
+    # ``{"untrusted": True, "note": …, "data": …}`` — so a caller that unwraps
+    # it knows what it holds without reading keys a tool's own result may have.
+    untrusted: bool = False
 
     @property
     def is_error(self) -> bool:

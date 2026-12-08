@@ -4,7 +4,8 @@ version = "0.63.0"
 description = "Multi-agent Mattermost assistant built on crucible."
 requires-python = ">=3.13"
 dependencies = [
-    "crucible",
+    # run_python is one of the engine's tools: the interpreter comes with it.
+    "crucible[run-python]",
 ]
 
 [project.optional-dependencies]

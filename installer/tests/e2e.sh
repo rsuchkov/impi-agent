@@ -237,6 +237,39 @@ both_agents_in_log() {
     compose logs impi 2>/dev/null | grep "app built:" | grep assistant | grep -c support >/dev/null
 }
 check "engine sees both agents" both_agents_in_log
+# run_python's interpreter ships in the image and runs a program inside it:
+# the worker is the image's own, started through the confinement launcher
+# where the container's kernel has Landlock. No model: the program calls a
+# stand-in for the tools it would be given.
+program_runs() {
+    compose exec -T impi python3 -c '
+import asyncio, sys
+from crucible.confinement import landlock_abi
+from crucible.ports.tool_service import DeclaredTool, ToolAnswer
+from crucible.python_runs import RunPython, RunPythonSettings
+from crucible.tools.base import ToolContext
+
+class Nested:
+    declared = (DeclaredTool("get_issue", "reads one", {"type": "object"}),)
+    async def call(self, name, args):
+        return ToolAnswer(result={"points": len(args["key"])})
+
+async def main():
+    tool = RunPython()
+    ctx = ToolContext(agent_name="assistant", directory=None, settings=RunPythonSettings(_env_file=None), nested=Nested())
+    try:
+        got = await tool.execute(ctx, {"code": "rs = await call_many(\"get_issue\", [{\"key\": k} for k in [\"A-1\", \"BB-22\"]])\nsum(r[\"ok\"][\"points\"] for r in rs)"})
+        if got != {"calls": 2, "result": 8}:
+            sys.exit(f"unexpected: {got}")
+        # Where the kernel has Landlock, the worker is the confined one.
+        sys.exit(0 if tool._workers.confined == bool(landlock_abi()) else "the worker was not confined")
+    finally:
+        await tool.aclose()
+
+asyncio.run(main())
+'
+}
+check "a run_python program runs in the engine image" program_runs
 
 # 4. Add one more agent through the container CLI, restart, expect 3 agents.
 check "impi agent add tester" \

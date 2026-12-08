@@ -528,6 +528,42 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "run_python is a tool over the tool port and the confinement — no runtime, chat, store or engine machinery"
+type = "forbidden"
+source_modules = ["crucible.python_runs", "crucible.python_worker"]
+forbidden_modules = [
+    "crucible.approvals",
+    "crucible.attachments",
+    "crucible.config",
+    "crucible.flows",
+    "crucible.gateways",
+    "crucible.interactions",
+    "crucible.profiles",
+    "crucible.runtimes",
+    "crucible.scheduler",
+    "crucible.skills",
+    "crucible.store",
+    "crucible.tools.runner",
+    "crucible.tools.server",
+    "mattermostautodriver",
+    "slack_bolt",
+]
+
+[[tool.importlinter.contracts]]
+name = "A program's worker starts on the confinement alone — not the tool framework or the interpreter"
+type = "forbidden"
+source_modules = ["crucible.python_worker"]
+forbidden_modules = ["crucible.tools", "crucible.ports", "crucible.python_runs", "pydantic_monty", "pydantic_settings"]
+
+[[tool.importlinter.contracts]]
+name = "Only run_python imports the interpreter"
+type = "forbidden"
+source_modules = ["crucible", "impi"]
+ignore_imports = ["crucible.python_runs -> pydantic_monty"]
+forbidden_modules = ["pydantic_monty"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
 name = "Process scopes decide paths from ports — no runtime, chat or engine machinery"
 type = "forbidden"
 source_modules = ["crucible.process_scopes"]

@@ -38,6 +38,7 @@ from crucible.telemetry_otel import (
     TOOL_NAME,
     USER_ID,
     OtelTelemetry,
+    otel_call_span_id,
     otel_trace_id,
     otel_turn_span_id,
 )
@@ -122,6 +123,18 @@ def test_a_turns_events_become_one_tree_the_children_arriving_first() -> None:
     assert turn.status.status_code is StatusCode.OK and tool.status.status_code is StatusCode.OK
     assert mcp.status.status_code is StatusCode.ERROR and mcp.status.description == "is_error"
     assert turn.resource.attributes["service.name"] == "impi-test" == turn.resource.attributes[PROJECT_NAME]
+
+
+def test_a_call_a_program_made_sits_under_the_programs_span() -> None:
+    telemetry, exporter = _exporting()
+    common = dict(agent="assistant", conversation_id="c1", user_id="U1", gateway="slack", outcome="ok", confirmed=False, turn_id="t1")
+    # The nested call ends first: it names its parent's span before that span exists.
+    telemetry.record(ToolCalled(tool="get_issue", duration_s=0.1, call_id="n1", parent_call_id="p1", **common))  # type: ignore[arg-type]
+    telemetry.record(ToolCalled(tool="run_python", duration_s=0.5, call_id="p1", **common))  # type: ignore[arg-type]
+    nested, program = exporter.get_finished_spans()
+    assert _ctx(program).span_id == otel_call_span_id("p1") and _parent(program).span_id == otel_turn_span_id("t1")
+    assert _parent(nested).span_id == otel_call_span_id("p1") and _ctx(nested).span_id == otel_call_span_id("n1")
+    assert _ctx(nested).trace_id == _ctx(program).trace_id == otel_trace_id("t1")
 
 
 def test_content_the_events_carry_goes_on_the_spans_as_input_and_output() -> None:

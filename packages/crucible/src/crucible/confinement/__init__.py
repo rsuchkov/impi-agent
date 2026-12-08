@@ -3,9 +3,9 @@
 A process this library starts for an agent is handed only the paths it
 needs: what it may read, what it may write, which existing files it may
 rewrite, where it may only make directories — and, when the scope names
-ports, the TCP ports it may connect to. Everything else is out of reach,
-including other processes' environments in ``/proc`` and, with ports named,
-every other TCP port. The rules are applied by ``launcher.py``, which the
+ports, the TCP ports it may connect to (or, with ``no_tcp``, none). Everything
+else is out of reach, including other processes' environments in ``/proc`` and,
+with ports named, every other TCP port. The rules are applied by ``launcher.py``, which the
 child runs before it becomes the real command — so they hold for the whole
 process and every process it starts.
 
@@ -21,6 +21,7 @@ from crucible.confinement.launcher import (
     CONNECT_TCP,
     MKDIR_ONLY,
     NET_ABI,
+    NO_TCP,
     READABLE,
     WRITABLE,
     WRITABLE_FILE,
@@ -48,6 +49,9 @@ class ProcessScope:
     # TCP ports the process may connect to, at any address; binding one is
     # refused. Empty = the network is not restricted at all.
     tcp_ports: tuple[int, ...] = ()
+    # No TCP at all: nothing connected to, nothing bound. Exclusive of
+    # ``tcp_ports``.
+    no_tcp: bool = False
     # Variables the process should see, for the paths above to be the ones it
     # uses (its own TMPDIR, its own HOME).
     env: dict[str, str] = field(default_factory=dict)
@@ -70,6 +74,8 @@ def confined_command(
             rules += [option, str(path)]
     for port in scope.tcp_ports:
         rules += [CONNECT_TCP, str(port)]
+    if scope.no_tcp:
+        rules.append(NO_TCP)
     return [python, "-I", "-S", str(LAUNCHER_PATH), *rules, "--", *command]
 
 

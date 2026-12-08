@@ -6,7 +6,7 @@ tool extension registers whatever the manifest lists, so adding a tool touches
 only Python — never the TypeScript bridge.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, runtime_checkable
@@ -21,7 +21,9 @@ from crucible.ports.chat.interactions import InteractionService
 from crucible.ports.chat.types import CallPreview, CannotRun
 from crucible.ports.connections import ConnectionAccess
 from crucible.ports.delegation import DelegationService
+from crucible.ports.stash import Stash
 from crucible.ports.tasks import TaskService
+from crucible.ports.tool_service import DeclaredTool, ToolAnswer
 from crucible.ports.turn import TurnScope
 
 # Capabilities a tool may require (Tool.requires). The composition root advertises
@@ -77,6 +79,32 @@ UNTRUSTED_NOTE = (
 )
 
 
+@dataclass(frozen=True)
+class Untrusted:
+    """A result a tool marks, for this one call, as text other people wrote:
+    the runner wraps ``value`` exactly as it wraps the result of a tool that
+    declares ``returns_untrusted`` — for a tool whose result is sometimes a
+    stranger's and sometimes its own (a program that read a ticket, or did not)."""
+
+    value: Any
+
+
+class NestedCalls(Protocol):
+    """The tools a tool may call itself, within the call it is serving — the
+    same agent, conversation and turn, through the same checks as a call the
+    model makes, and only tools that declare ``read_only``. Handed to a tool
+    that declares ``calls_tools``."""
+
+    @property
+    def declared(self) -> Sequence[DeclaredTool]:
+        """The tools a call here may name, as the model would be shown them."""
+        ...
+
+    async def call(self, name: str, args: Mapping[str, Any]) -> ToolAnswer:
+        """Call ``name``: its answer, or the refusal, never an exception."""
+        ...
+
+
 class ToolError(Exception):
     """A tool failed in an expected, user-reportable way (bad args, not found).
     Surfaced to the agent as the tool's error text, not a 500."""
@@ -127,6 +155,13 @@ class ToolContext:
     # tool that hands a person's file on; ``read`` gives the bytes only while
     # the file is the one that arrived. None without attachments.
     received_files: ReceivedFiles | None = None
+    # Where this conversation keeps a value too large to hand the model whole
+    # (``crucible.ports.stash``). None without attachments, or when the server
+    # can't resolve the conversation.
+    stash: Stash | None = None
+    # The tools this call may call in turn; set only for a tool that declares
+    # ``calls_tools``, None for every other.
+    nested: NestedCalls | None = None
     # What belongs to this turn alone — a credential sent with the message, a
     # request id, a place to leave a note for the flow. None when the
     # application binds none (every chat gateway today).
@@ -246,6 +281,17 @@ class Tool(Protocol):
     # False may be. A preview's ``danger`` is about one call; this is about
     # the tool.
     destructive: ClassVar[bool] = True
+    # Whether a call only reads: it changes nothing, asks nobody and reaches
+    # nobody — no record written, no message, card or question to a person, no
+    # other agent's turn. Only such a tool may be called by another tool (a
+    # program's loop over a hundred records); False unless the author says so,
+    # since a tool nobody thought about must not run a hundred times unseen.
+    # Stricter than ``destructive``: asking a person is not destructive, but a
+    # question asked from a loop is a hundred questions.
+    read_only: ClassVar[bool] = False
+    # Whether the tool calls other tools itself (``ToolContext.nested``). Such a
+    # tool is never itself called by one.
+    calls_tools: ClassVar[bool] = False
     # When True, this tool puts a message in front of the user itself, so what it
     # posts IS the agent's reply and the turn may end on the call. Declared rather
     # than described: the registry appends SPEAKS_TO_USER_NOTE to the advertised

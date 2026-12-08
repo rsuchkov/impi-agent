@@ -73,6 +73,9 @@ WRITABLE = "--writable"
 WRITABLE_FILE = "--writable-file"
 MKDIR_ONLY = "--mkdir-only"
 CONNECT_TCP = "--connect-tcp"
+# No TCP at all, neither connecting nor binding: a flag, the one option without
+# a value. Only where the ABI has network rules; UDP is never Landlock's.
+NO_TCP = "--no-tcp"
 PATH_OPTIONS = (READABLE, WRITABLE, WRITABLE_FILE, MKDIR_ONLY)
 OPTIONS = (*PATH_OPTIONS, CONNECT_TCP)
 UNAVAILABLE_NOTICE = "confinement: Landlock is not available; running unconfined"
@@ -164,9 +167,12 @@ def parse_command_line(argv: Sequence[str]) -> tuple[list[tuple[str, str]], list
     options, command = list(argv[:split]), list(argv[split + 1 :])
     if not command:
         raise ValueError("no command after `--`")
-    if len(options) % 2:
-        raise ValueError("every option takes a value")
     rules: list[tuple[str, str]] = []
+    if NO_TCP in options:
+        options.remove(NO_TCP)
+        rules.append((NO_TCP, ""))
+    if len(options) % 2:
+        raise ValueError("every option but --no-tcp takes a value")
     for index in range(0, len(options), 2):
         option, value = options[index], options[index + 1]
         if option not in OPTIONS:
@@ -174,6 +180,8 @@ def parse_command_line(argv: Sequence[str]) -> tuple[list[tuple[str, str]], list
         if option == CONNECT_TCP and not (value.isdigit() and 0 < int(value) < 65536):
             raise ValueError(f"{CONNECT_TCP} takes a port, not {value!r}")
         rules.append((option, value))
+    if tcp_ports(rules) and no_tcp(rules):
+        raise ValueError(f"{NO_TCP} and {CONNECT_TCP} contradict each other")
     return rules, command
 
 
@@ -181,15 +189,21 @@ def tcp_ports(rules: Sequence[tuple[str, str]]) -> list[int]:
     return [int(value) for option, value in rules if option == CONNECT_TCP]
 
 
+def no_tcp(rules: Sequence[tuple[str, str]]) -> bool:
+    return any(option == NO_TCP for option, _ in rules)
+
+
 def confine_self(rules: Sequence[tuple[str, str]], abi: int) -> None:
     """Confine this process to ``rules``. Irreversible. The network is handled
     only when a port is named and the ABI can: a ruleset that handles
-    connecting with no port allowed would cut the process off entirely."""
+    connecting with no port allowed would cut the process off entirely — which
+is what ``--no-tcp`` asks for."""
     libc = _libc()
     size = 8 if abi < NET_ABI else (16 if abi < 6 else 24)
     scoped = (_SCOPE_ABSTRACT_UNIX_SOCKET | _SCOPE_SIGNAL) if abi >= 6 else 0
     ports = tcp_ports(rules) if abi >= NET_ABI else []
-    handled_net = (_NET_BIND_TCP | _NET_CONNECT_TCP) if ports else 0
+    closed = no_tcp(rules) and abi >= NET_ABI
+    handled_net = (_NET_BIND_TCP | _NET_CONNECT_TCP) if ports or closed else 0
     attr = _RulesetAttr(handled_access(abi), handled_net, scoped)
     ruleset = libc.syscall(
         _SYS_CREATE_RULESET, ctypes.byref(attr), ctypes.c_size_t(size), ctypes.c_uint32(0)
@@ -205,7 +219,7 @@ def confine_self(rules: Sequence[tuple[str, str]], abi: int) -> None:
             ) < 0:
                 raise OSError(ctypes.get_errno(), f"landlock_add_rule failed for tcp port {port}")
         for option, path in rules:
-            if option == CONNECT_TCP:
+            if option in (CONNECT_TCP, NO_TCP):
                 continue
             try:
                 fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
@@ -233,7 +247,7 @@ def main(argv: Sequence[str]) -> None:
     rules, command = parse_command_line(argv)
     abi = landlock_abi()
     if abi:
-        if 0 < abi < NET_ABI and tcp_ports(rules):
+        if 0 < abi < NET_ABI and (tcp_ports(rules) or no_tcp(rules)):
             print(NET_UNAVAILABLE_NOTICE, file=sys.stderr)
         confine_self(rules, abi)
     else:

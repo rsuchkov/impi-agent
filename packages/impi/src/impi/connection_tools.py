@@ -221,6 +221,7 @@ _PATH = {
 class ConnectedAccounts(Tool):
     name: ClassVar[str] = "connected_accounts"
     destructive: ClassVar[bool] = False  # asks, reads or shows; changes nothing
+    read_only: ClassVar[bool] = True  # a program may call it (run_python)
     requires: ClassVar[frozenset[str]] = frozenset({CAP_CONNECTIONS})
     settings_cls: ClassVar[type | None] = ConnectedApiSettings
     description: ClassVar[str] = (
@@ -249,6 +250,7 @@ class ConnectedAccounts(Tool):
 class ConnectedApiRead(Tool):
     name: ClassVar[str] = "connected_api_read"
     destructive: ClassVar[bool] = False  # asks, reads or shows; changes nothing
+    read_only: ClassVar[bool] = True  # a program may call it (run_python)
     requires: ClassVar[frozenset[str]] = frozenset({CAP_CONNECTIONS})
     settings_cls: ClassVar[type | None] = ConnectedApiSettings
     returns_untrusted: ClassVar[bool] = True

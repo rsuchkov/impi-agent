@@ -98,13 +98,17 @@ class ToolCalled:
     gateway: str  # the gateway the conversation is on ("" when unknown)
     outcome: str  # ok, error, crashed, unauthorized, unknown_tool, not_allowed, no_session,
     # not_in_conversation, not_through_gateway, unconfirmable, not_asked, cannot_run, denied,
-    # unanswered, no_approver, abandoned
+    # unanswered, no_approver, abandoned, not_read_only
     duration_s: float
     confirmed: bool  # the tool is one a person confirms
     turn_id: str = ""  # the turn the call was made in ("" when it named no known turn)
     started_at: str = ""  # when the call arrived, ISO 8601 UTC
     parent_turn_id: str = ""  # the asker's turn, when the turn is a task's (as on ``TurnEnded``)
     args: str = ""  # with ``CONTENT_TEXT`` only: the call's arguments as compact JSON, scrubbed and cut
+    # The engine's id for this call, and for a call another tool made — a
+    # program's — the id of that tool's call; "" for a call the model made.
+    call_id: str = ""
+    parent_call_id: str = ""
 
 
 @dataclass(frozen=True)

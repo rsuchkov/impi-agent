@@ -126,6 +126,7 @@ def _reload_engine() -> bool:
 class ListSkills(Tool):
     name: ClassVar[str] = "list_skills"
     destructive: ClassVar[bool] = False  # asks, reads or shows; changes nothing
+    read_only: ClassVar[bool] = True  # a program may call it (run_python)
     settings_cls: ClassVar[type | None] = SkillSettings
     description: ClassVar[str] = (
         "List the shared skill library: what is installed, what each skill does, "

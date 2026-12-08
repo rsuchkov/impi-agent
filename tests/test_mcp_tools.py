@@ -64,6 +64,18 @@ def test_a_tool_carries_its_definition_and_knows_when_a_person_must_confirm() ->
     assert unnamed.description == "x on github" and unnamed.display_name == "github: x"
 
 
+def test_a_program_may_call_a_tool_only_on_a_trusted_servers_word_that_it_reads() -> None:
+    reads = ToolDefinition("get_issue", "", {"type": "object"}, annotations={"readOnlyHint": True})
+    trusted = McpServer("github", url="https://x/mcp", trust="trusted")
+    assert McpTool(trusted, reads, _Calls(CallResult("ok"))).read_only is True
+    # An untrusted server's word is not a basis; nor is a tool that asks, or one silent about it.
+    assert McpTool(McpServer("github", url="https://x/mcp", safe=("get_*",)), reads, _Calls(CallResult("ok"))).read_only is False
+    confirmed = McpServer("github", url="https://x/mcp", trust="trusted", confirm=("get_*",))
+    assert McpTool(confirmed, reads, _Calls(CallResult("ok"))).read_only is False
+    silent = ToolDefinition("get_issue", "", {"type": "object"}, annotations={"destructiveHint": False})
+    assert McpTool(trusted, silent, _Calls(CallResult("ok"))).read_only is False
+
+
 def test_a_tool_is_confirmed_unless_the_operator_or_a_trusted_server_says_it_is_harmless() -> None:
     """The protocol's defaults: a tool is destructive unless marked read-only
     or ``destructiveHint: false`` — and an untrusted server's hints are not a

@@ -188,7 +188,10 @@ spawns `pi` with cwd = the agent's **profile directory** — that is what makes
   a tool is the only way to enable it, and `--tools ""` yields no tools at all.
   Two more come with `pi`'s built-in extensions and are off unless named:
   `codemode` (model-written JavaScript in a sandbox that calls the other
-  allowed tools) and `tool_search`. `--tools` also takes `*` patterns and, as
+  allowed tools) and `tool_search`. The engine does not offer `codemode`: a
+  profile naming it is refused (`build_pi_profile`), since what it does is
+  the engine's `run_python`, on every runtime and held to tools that only
+  read — a script in `pi`'s process could call any tool the session has. `--tools` also takes `*` patterns and, as
   a list of only `+name`/`-name`, edits `pi`'s default selection — so the
   profile loader refuses both in `runtime.tools`: every entry names one tool,
   and the list is always the whole allowlist.

@@ -27,6 +27,7 @@ def _require_str(args: dict[str, Any], key: str) -> str:
 class ListAgents(Tool):
     name: ClassVar[str] = "list_agents"
     destructive: ClassVar[bool] = False  # asks, reads or shows; changes nothing
+    read_only: ClassVar[bool] = True  # a program may call it (run_python)
     description: ClassVar[str] = (
         "List the other agents in this system with their roles, so you can decide "
         "whom to involve. Returns name, role, description and @username for each "
@@ -148,6 +149,7 @@ class InviteToChannel(Tool):
 class GetChannelMembers(Tool):
     name: ClassVar[str] = "get_channel_members"
     destructive: ClassVar[bool] = False  # asks, reads or shows; changes nothing
+    read_only: ClassVar[bool] = True  # a program may call it (run_python)
     requires: ClassVar[frozenset[str]] = frozenset({CAP_CHAT_ADMIN})
     returns_untrusted: ClassVar[bool] = True  # usernames are chosen by their owners
     description: ClassVar[str] = "List the members (user_id + username) of a channel."
@@ -212,6 +214,7 @@ class SendMessage(Tool):
 class ReadChannel(Tool):
     name: ClassVar[str] = "read_channel"
     destructive: ClassVar[bool] = False  # asks, reads or shows; changes nothing
+    read_only: ClassVar[bool] = True  # a program may call it (run_python)
     requires: ClassVar[frozenset[str]] = frozenset({CAP_CHAT_ADMIN})
     returns_untrusted: ClassVar[bool] = True  # other people's messages, verbatim
     description: ClassVar[str] = (

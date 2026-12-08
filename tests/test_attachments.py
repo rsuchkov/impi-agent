@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from crucible.attachments import (
+    STASH_ENTRIES,
     AttachmentStore,
     AttachmentTooLarge,
     IncomingFile,
@@ -16,6 +17,7 @@ from crucible.attachments import (
 )
 from crucible.content_types import sniff_image
 from crucible.ports.chat.types import Attachment
+from crucible.ports.stash import Stashed, StashError
 
 MB = 1024 * 1024
 
@@ -347,3 +349,48 @@ async def test_a_pipe_or_a_directory_standing_where_the_file_was_is_not_read(tmp
     Path(saved.path).mkdir()
     with pytest.raises(ReceivedFileChanged):
         await received.read(record)
+
+
+async def test_a_conversations_stash_keeps_values_and_their_mark_and_nothing_of_anothers(tmp_path: Path) -> None:
+    store = _store(tmp_path, max_bytes=1000)
+    mine = store.stash_for(store.conversation_dir("assistant", "c1"))
+    theirs = store.stash_for(store.conversation_dir("assistant", "c2"))
+    plain = await mine.put('{"total": 3}', untrusted=False)
+    quoted = await mine.put('["a stranger wrote this"]', untrusted=True)
+    assert await mine.get(plain) == Stashed(stash_id=plain, text='{"total": 3}', untrusted=False)
+    assert (await mine.get(quoted)).untrusted
+    for wrong in (plain, "../../c2/x", "", "zz" * 6):
+        with pytest.raises(StashError):
+            await theirs.get(wrong)
+    with pytest.raises(StashError, match="at most 1000"):
+        await mine.put("x" * 1001, untrusted=False)
+    # Out of the agent's tree, as the record is: what it may write is not where
+    # the mark is kept.
+    assert len(list((tmp_path / "attachments" / ".stash" / "assistant" / "c1").glob("*.json"))) == 2
+    assert not list(store.dir_for("assistant").rglob("*.json"))
+
+
+async def test_the_stash_keeps_its_newest_entries(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    stash = store.stash_for(store.conversation_dir("assistant", "c1"))
+    ids = []
+    for n in range(STASH_ENTRIES + 2):
+        ids.append(await stash.put(str(n), untrusted=False))
+        time.sleep(0.002)  # distinct times: the oldest is the one written first
+    for gone in ids[:2]:
+        with pytest.raises(StashError):
+            await stash.get(gone)
+    assert (await stash.get(ids[-1])).text == str(STASH_ENTRIES + 1)
+
+
+async def test_forgetting_a_conversation_takes_its_stash(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    stash = store.stash_for(store.conversation_dir("assistant", "c1"))
+    kept = store.stash_for(store.conversation_dir("assistant", "c2"))
+    gone_id = await stash.put("1", untrusted=False)
+    kept_id = await kept.put("2", untrusted=False)
+    await store.forget("assistant", "c1")
+    with pytest.raises(StashError):
+        await stash.get(gone_id)
+    assert (await kept.get(kept_id)).text == "2"
+    assert not (tmp_path / "attachments" / ".stash" / "assistant" / "c1").exists()

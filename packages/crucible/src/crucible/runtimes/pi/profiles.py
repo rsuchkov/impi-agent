@@ -85,7 +85,14 @@ def build_pi_profile(spec: AgentSpec) -> PiProfile:
     """Map a neutral ``AgentSpec`` onto this driver's profile. The pi runtime
     owns its own spec->profile mapping, so the profile loader stays runtime-
     agnostic. Per-agent env (tool token/manifest) is layered on at the
-    composition root, not here."""
+    composition root, not here. A spec naming ``codemode`` raises ValueError:
+    see ``CODEMODE``."""
+    named = {*spec.tools, *(name for _, names in (*spec.tools_by_gateway, *spec.tools_by_credential) for name in names)}
+    if CODEMODE in named:
+        raise ValueError(
+            f"agent {spec.name}: {CODEMODE} is not offered — a program that calls the agent's tools "
+            "is the engine's run_python, which every runtime has and which keeps a program to tools that only read"
+        )
     return PiProfile(
         name=spec.name,
         config_dir=spec.profile_dir,
@@ -114,6 +121,10 @@ def require_pi_profile(profile: AgentProfile) -> PiProfile:
 
 
 # The runtime's own tool that loads a deferred tool for the model's next call.
+# pi's own program tool: JavaScript that calls the session's other tools. Not
+# offered — the engine's run_python does that for every runtime, and keeps a
+# program to tools that only read, which pi's cannot be held to from here.
+CODEMODE = "codemode"
 TOOL_SEARCH = "tool_search"
 # What the model is told of the tools it is not told about: their names, so a
 # model that would not think to search knows there is something to find.

@@ -122,6 +122,14 @@ process with a note. A pi agent with a container moved to `claude` keeps its
 `AGENTS_HOST_TOKEN__<AGENT>` in `.env`: the log says `agent <name> is not
 started: it runs on claude, which cannot run in a container of its own yet`
 until that line is removed.
+A pi agent naming `codemode` is not started either: `agent <name>: codemode is
+not offered — a program that calls the agent's tools is the engine's
+run_python …` — replace `codemode` with `run_python` in its tool lists. A
+`run_python` program that fails says why in the tool's answer (`does not
+type-check`, `did not finish in N s`, `at most N tool calls`, `MemoryError`,
+`<tool>: this tool can only be called directly` for a tool that is not
+`read_only`); `run_python: Landlock is not available` in the log means its
+worker runs unconfined, within the interpreter's own boundary.
 
 ## 2. Turns fail
 

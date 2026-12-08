@@ -460,6 +460,7 @@ class DelegationStatus(Tool):
     name: ClassVar[str] = "delegation_status"
     display_name: ClassVar[str] = "Ask after a task handed on"
     destructive: ClassVar[bool] = False  # reads the task's record; changes nothing
+    read_only: ClassVar[bool] = True
     requires: ClassVar[frozenset[str]] = frozenset({CAP_DELEGATION})
     description: ClassVar[str] = (
         "Where a task you handed on with delegate or ask_agent stands, by its task id: running, "

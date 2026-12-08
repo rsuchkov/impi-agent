@@ -30,7 +30,8 @@ receiver and a store, and no runtime at all.
 | Connections | `crucible.connections` | People's own accounts at an OAuth provider: connect once (PKCE, a single-use link), tokens sealed at rest, refreshed once across replicas, handed to a tool acting for that person. The callback page on a listener of its own. `crucible[connections]`. |
 | Scheduler | `crucible.scheduler` | One ticker over the task tables: cron and one-shot runs, through ports. |
 | Skills | `crucible.skills` | The shared skill library as a plain file store. |
-| Attachments | `crucible.attachments` | Incoming and outgoing files as a plain file store. |
+| Programs | `crucible.python_runs`, `crucible.python_worker` | `run_python`: a program the model writes (Python, run by Monty in a confined worker — `crucible-confined-monty`, the `python_worker` module, starts it) that calls the agent's read-only tools through the runner and hands back what it computed. `crucible[run-python]`. |
+| Attachments | `crucible.attachments` | Incoming and outgoing files as a plain file store, and each conversation's stash of values too long to hand the model. |
 | Profiles | `crucible.profiles` | Load agent profiles from a directory into neutral `AgentSpec`s. |
 | Config | `crucible.config` | `Settings` (pydantic-settings); no module-level singleton. |
 

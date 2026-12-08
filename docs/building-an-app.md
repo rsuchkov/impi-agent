@@ -147,6 +147,7 @@ def build_app(settings, registry, loop_guard):  # registry implements AgentDirec
         dotenv_path=settings.dotenv_path,
         conversation_resolver=conversation_lookup(attachments, sessions),  # a tool call's conversation
         received_files_for=attachments.received_files_for,  # what a conversation received, for a tool that hands a file on
+        stash_for=attachments.stash_for,  # a conversation's stash, for run_python's long results
     )
     tool_server = tools.build_server(tool_runner)
     return units, tool_server, interactions.receiver, runtime, sessions
@@ -295,6 +296,24 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   as it always did. Declare it rather than writing the warning into the
   description yourself: one wording for every such tool, and a new one cannot be
   forgotten.
+  A tool whose result is a stranger's on some calls only returns
+  `Untrusted(value)` (`crucible.tools.base`) on those: the runner wraps it the
+  same way, and `ToolAnswer.untrusted` says so to a caller.
+- **Programs over your tools.** Name `crucible.python_runs` to
+  `build_registry` (and install crucible's `run-python` extra) and an agent
+  naming `run_python` can write a program that calls its tools itself
+  ([creating-agents.md](creating-agents.md) "Programs over many records").
+  A program calls only tools that declare `read_only = True`: a call that
+  changes nothing, asks nobody and reaches nobody — stricter than
+  `destructive = False`, which a tool asking a person also is. Say it of your
+  readers (a search, a get, a list) and of nothing else. A tool of your own
+  that calls tools declares `calls_tools = True` and gets
+  `ToolContext.nested` (`NestedCalls`: `declared`, `call`) — the same runner,
+  agent and conversation, read-only tools alone, each call filed with
+  `ToolCalled.parent_call_id`. `ToolContext.stash` is the conversation's
+  stash (`crucible.ports.stash`) when `build_runner(stash_for=)` is wired.
+  `run_python` keeps a pool of worker processes: call
+  `registry.aclose()` as the application shuts down.
 - **Operating the runtime, not only running it.** `PiRuntime` also implements
   `RuntimeControl` (`crucible.ports.agent`): `has_memory(agent, session_id)`
   says whether the conversation would resume or start over — the runtime

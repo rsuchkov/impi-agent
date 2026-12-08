@@ -6,7 +6,55 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **A program the model writes, which calls the agent's tools itself:
+  `run_python`.** For work over many records — read a hundred issues, sum,
+  filter, build a table — the model writes one program instead of a call per
+  item, and only what the program computes comes back into its context. The
+  program is Python as Monty runs it (`pydantic-monty`, an interpreter of its
+  own with no file system, network, environment or processes of the host's),
+  in a worker process the engine starts confined by Landlock: it reads its
+  binary and the system's libraries, writes nothing and opens no TCP
+  connection (`ProcessScope(no_tcp=True)`, the launcher's `--no-tcp`; the
+  worker starts by crucible's `crucible-confined-monty` command,
+  `crucible.python_worker`, which loads the confinement alone). Inside
+  it, `await call(tool, args)` and `await call_many(tool, [args, …])` (in
+  parallel, an answer or an error per item) reach the agent's tools through
+  the runner's whole path — the agent's allowlist and the conversation's, the
+  gateway, the turn's entitlements, the person's connections — and only tools
+  that declare `read_only`: a program changes nothing, posts nothing and asks
+  nobody; that stays a call the model makes, where a card can ask.
+  `tools()` lists what it may call. A result longer than the model is handed
+  is stashed in the conversation and handed over cut with its id, which a
+  later program takes back with `await unstash(id)` (`await stash(value)`
+  keeps one by hand); a result holding what a `returns_untrusted` tool
+  returned is marked as other people's text, from the stash too. Limits are
+  the tool's settings, `TOOL_RUN_PYTHON_*`: 300 calls, 8 at once, 120 s,
+  256 MB, a 16 000-character result. The engine names the tool in
+  `engine_tools`; an agent gets it by naming `run_python` in `runtime.tools`,
+  on any runtime. On a kernel without Landlock it runs within the
+  interpreter's own boundary alone, and says so once.
+  For an application built on crucible: `Tool.read_only` (false unless the
+  author says so — stricter than `destructive`: a tool that asks a person is
+  not destructive and still not for a loop) and `Tool.calls_tools` with
+  `ToolContext.nested` (`NestedCalls`: `declared`, `call`); `Untrusted(value)`
+  marks one call's result as a stranger's; `ToolAnswer.untrusted`; the
+  conversation's stash (`crucible.ports.stash`: `Stash`, `Stashed`,
+  `StashError`; `ToolContext.stash`, `build_runner(stash_for=)`,
+  `AttachmentStore.stash_for`, kept under `<attachments>/.stash` and forgotten
+  with the conversation); the outcome `not_read_only`; `ToolCalled.call_id`
+  and `parent_call_id`, so a program's calls sit under its span in a trace
+  (`otel_call_span_id`); `ToolRegistry.aclose()` for a tool that holds
+  something for the engine's lifetime; the `run-python` extra of crucible,
+  which impi depends on. An MCP tool is `read_only` on a trusted server's
+  `readOnlyHint`, unless the operator's `confirm:` names it or it takes a
+  person's file. The engine's readers are `read_only`: `delegation_status`,
+  `list_agents`, `get_channel_members`, `read_channel`, `list_skills`,
+  `list_tasks`, `connected_accounts`, `connected_api_read`.
+  **Breaks:** a pi agent naming `codemode` — pi's own program tool — in
+  `runtime.tools`, `tools_by_gateway` or `tools_by_credential` is not started:
+  `run_python` does that on every runtime and holds a program to tools that
+  only read, which pi's cannot be held to from the engine. Take `codemode`
+  out and name `run_python`.
 
 ## v0.63.0 — 2026-12-07
 

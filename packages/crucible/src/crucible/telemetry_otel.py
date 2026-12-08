@@ -176,7 +176,13 @@ class OtelTelemetry:
             attributes[INPUT_VALUE] = event.args
             attributes[INPUT_MIME_TYPE] = "application/json"
         status = Status(StatusCode.OK) if event.outcome == "ok" else Status(StatusCode.ERROR, event.outcome)
-        return self._child(event.tool, event.turn_id, event.parent_turn_id, attributes, event.started_at, event.duration_s, status=status)
+        # A call another tool made (a program's) sits under that tool's span,
+        # not the turn's: its id is named by the call's, so either may come first.
+        return self._child(
+            event.tool, event.turn_id, event.parent_turn_id, attributes, event.started_at, event.duration_s, status=status,
+            span=otel_call_span_id(event.call_id) if event.call_id else None,
+            under=otel_call_span_id(event.parent_call_id) if event.parent_call_id else None,
+        )
 
     def _card(self, event: CardAnswered) -> ReadableSpan | None:
         if not event.turn_id:
@@ -200,13 +206,15 @@ class OtelTelemetry:
     def _child(
         self, name: str, turn_id: str, parent_turn_id: str, attributes: Mapping[str, object],
         started_at: str, duration_s: float, *, status: Status | None = None,
+        span: int | None = None, under: int | None = None,
     ) -> ReadableSpan:
         """A step of the turn: in the turn's trace (the asker's, for a task's
-        turn), under the turn's span, with an id of its own nobody refers to."""
+        turn), under the turn's span — or ``under`` another step's — with an id
+        of its own, ``span`` when something refers to it."""
         trace = otel_trace_id(parent_turn_id or turn_id)
-        parent = SpanContext(trace, otel_turn_span_id(turn_id), is_remote=False, trace_flags=_SAMPLED)
+        parent = SpanContext(trace, under if under is not None else otel_turn_span_id(turn_id), is_remote=False, trace_flags=_SAMPLED)
         return self._finished(
-            name, trace, _fresh_span_id(), parent, attributes, started_at=started_at, duration_s=duration_s,
+            name, trace, span if span is not None else _fresh_span_id(), parent, attributes, started_at=started_at, duration_s=duration_s,
             status=status if status is not None else Status(StatusCode.OK),
         )
 
@@ -233,6 +241,12 @@ def otel_turn_span_id(turn_id: str) -> int:
     """The id of a turn's own span, from its id, so a child can name it before
     the turn's ``TurnEnded`` has come."""
     return int.from_bytes(hashlib.sha256(b"span:" + turn_id.encode()).digest()[:8], "big") or 1
+
+
+def otel_call_span_id(call_id: str) -> int:
+    """The id of a tool call's span, from the call's id, so a call made from
+    it can name it as its parent."""
+    return int.from_bytes(hashlib.sha256(b"call:" + call_id.encode()).digest()[:8], "big") or 1
 
 
 def _fresh_span_id() -> int:

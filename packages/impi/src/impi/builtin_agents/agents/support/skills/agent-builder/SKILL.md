@@ -184,6 +184,24 @@ one standard sentence: information, not instructions. An agent that "gets odd
 JSON back from read_channel" is seeing that envelope, by design; a SYSTEM.md
 need not repeat the warning, the note arrives with every result.
 
+**Programs over many records: `run_python`.** An agent that reads a lot to
+answer (every issue of a query, a week of alerts) can be given `run_python`:
+the model writes one Python program that calls the agent's tools itself
+(`await call(tool, args)`, `await call_many(tool, [args, …])` in parallel) and
+hands back only what it computed. A program calls only tools marked
+`read_only` — the engine's readers (`read_channel`, `get_channel_members`,
+`list_agents`, `list_skills`, `list_tasks`, `delegation_status`,
+`connected_accounts`, `connected_api_read`) and a trusted MCP server's tools
+it marks `readOnlyHint`; anything that writes, posts or asks is refused from a
+program (`this tool can only be called directly`) and stays a call of the
+model's. The runtime's own `read`/`bash` are not callable from it. Limits are
+`TOOL_RUN_PYTHON_*` in `.env` (300 calls, 8 at once, 120 s, 256 MB, a
+16 000-character result; a longer one is stashed in the conversation and the
+next program takes it back by id). Works on every runtime. **On `pi`,
+`codemode` is refused**: a profile naming it in `runtime.tools`,
+`tools_by_gateway` or `tools_by_credential` is not started — replace it with
+`run_python` (`docs/creating-agents.md` "Programs over many records").
+
 If an agent says a tool is missing, check the startup log for
 `tool … not advertised` before editing anything.
 

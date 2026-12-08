@@ -954,6 +954,7 @@ def build_app(settings: ImpiSettings) -> App:
         dotenv_path=settings.dotenv_path,
         conversation_resolver=conversation_resolver,
         received_files_for=attachments.received_files_for if attachments is not None else None,
+        stash_for=attachments.stash_for if attachments is not None else None,
         telemetry=telemetry, telemetry_content=settings.telemetry_content,
         connections=tool_access,
         tool_gate=interactions.tool_gate,
@@ -1264,6 +1265,8 @@ async def run(settings: ImpiSettings) -> None:
             await app.integrations.stop()
         if app.tool_server is not None:
             await app.tool_server.stop()
+        if app.tools is not None and app.tools.registry is not None:
+            await app.tools.registry.aclose()  # run_python's workers
         if app.mcp_servers is not None:
             await app.mcp_servers.stop()
         for unit in app.units:
