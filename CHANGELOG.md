@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.64.0 — 2026-12-09
+
 - **A program the model writes, which calls the agent's tools itself:
   `run_python`.** For work over many records — read a hundred issues, sum,
   filter, build a table — the model writes one program instead of a call per
