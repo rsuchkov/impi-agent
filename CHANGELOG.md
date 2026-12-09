@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.65.0 — 2026-12-09
+
 - **Tokens an application obtained itself become a person's connection.**
   `Connections.connect_with_tokens(owner, provider, tokens, facts=…)` keeps
   tokens a system issued for a person already signed in there — no consent
