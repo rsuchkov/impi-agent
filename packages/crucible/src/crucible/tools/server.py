@@ -114,7 +114,8 @@ class ToolServer:
         if self._model_proxy is not None:
             app.router.add_route("*", MODEL_PROXY_PATH + "/{connection}/{tail:.*}", self._model_call)
         # A caller that hangs up cancels its handler: the runtime's extension
-        # closes the connection when the turn is aborted (or gives up on a call),
+        # closes the connection when the turn is aborted (or gives up on a call
+        # at its deadline),
         # and a confirmation still waiting on a person must then be withdrawn
         # rather than run later for a turn that is gone.
         self._app_runner = web.AppRunner(app, handler_cancellation=True)

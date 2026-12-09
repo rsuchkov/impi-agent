@@ -41,6 +41,15 @@ def test_loads_valid_profile(tmp_path: Path) -> None:
     assert [s.name for s in store.list()] == ["assistant"]
 
 
+def test_a_relative_agents_directory_gives_absolute_profile_paths(tmp_path: Path, monkeypatch) -> None:
+    """``AGENTS_PATH=.``: a runtime runs in the profile's directory, so a path
+    relative to where the engine started would point nowhere from there."""
+    _write_agent(tmp_path, "assistant", GOOD_YAML)
+    monkeypatch.chdir(tmp_path)
+    spec = FsProfileStore(".", library=None).get("assistant")
+    assert spec.profile_dir.is_absolute() and spec.profile_dir == tmp_path / "agents" / "assistant"
+
+
 def test_build_pi_profile_maps_neutral_spec(tmp_path: Path) -> None:
     _write_agent(tmp_path, "assistant", GOOD_YAML)
     store = FsProfileStore(tmp_path, library=None)

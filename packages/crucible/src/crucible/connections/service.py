@@ -63,6 +63,7 @@ from crucible.connections.audit import (
     RESULT_REJECTED,
     RESULT_REVOKE_FAILED,
     RESULT_UNAVAILABLE,
+    VIA_APPLICATION,
     LoggingAudit,
 )
 from crucible.connections.errors import (
@@ -323,7 +324,10 @@ class Connections:
         except ProviderUnavailable:
             self._audit_and_tell(EVENT_CONNECT, RESULT_UNAVAILABLE, **where)
             raise
-        return await self._settle(link, account, tokens, issued_by=None, facts=facts)
+        return await self._settle(
+            link.owner, link.provider, account, tokens, issued_by=None, facts=facts,
+            return_to=link.return_to, sign_in=link.sign_in,
+        )
 
     async def finish(
         self, state: str, code: str, *, owner: str | None = None,
@@ -357,7 +361,43 @@ class Connections:
             await self._revoke_tokens(oauth, tokens)
             self._audit_and_tell(EVENT_CONNECT, RESULT_UNAVAILABLE, **where)
             raise
-        return await self._settle(link, account, tokens, issued_by=oauth, facts=facts)
+        return await self._settle(
+            link.owner, link.provider, account, tokens, issued_by=oauth, facts=facts,
+            return_to=link.return_to, sign_in=link.sign_in,
+        )
+
+    async def connect_with_tokens(
+        self, owner: str, provider: str, tokens: OAuthTokens, *, facts: Mapping[str, str] | None = None,
+    ) -> Connected:
+        """Keep, as ``owner``'s connection at ``provider``, tokens the
+        application obtained itself — from a system that issued them for a
+        person already signed in there, with no consent page and no form of
+        the engine's. The application vouches for whose they are; the
+        provider is still asked whom they belong to (``identify``), and the
+        rest is a connect's: the application's rule on the account, whose it
+        is saved as, the grant it replaces, the hook. Handed over, not shared:
+        the engine renews them as a grant of that provider (so they must be
+        issued to the client it is configured with), and a provider that
+        rotates refresh tokens leaves the application's copy dead; a later
+        connect, a disconnect or a 401 revokes them like any grant. The same
+        tokens handed over again are the connection already kept. Refused or
+        not kept, they are not revoked: they were issued to the application,
+        whose they remain. The application's call alone — nothing a model, a
+        page or a command reaches."""
+        source = self._provider(provider)
+        where = {"owner": owner, "provider": provider, "via": VIA_APPLICATION}
+        try:
+            account = await source.identify(tokens.access_token)
+        except ProviderRejected as exc:
+            self._audit_and_tell(EVENT_CONNECT, CREDENTIAL_REJECTED, **where)
+            raise LinkRefused(CREDENTIAL_REJECTED, provider=provider) from exc
+        except ProviderUnavailable:
+            self._audit_and_tell(EVENT_CONNECT, RESULT_UNAVAILABLE, **where)
+            raise
+        return await self._settle(
+            owner, provider, account, tokens, issued_by=None, facts=facts,
+            return_to="", sign_in=False, via=VIA_APPLICATION,
+        )
 
     async def _take_link(self, state: str, owner: str | None) -> ConnectionLinkRecord:
         """Spend the link ``state`` names: a second take finds nothing."""
@@ -371,36 +411,40 @@ class Connections:
         return link
 
     async def _settle(
-        self, link: ConnectionLinkRecord, account: ProviderAccount, tokens: OAuthTokens, *,
+        self, owner: str, provider: str, account: ProviderAccount, tokens: OAuthTokens, *,
         issued_by: OAuthProvider | None, facts: Mapping[str, str] | None,
+        return_to: str, sign_in: bool, via: str = "",
     ) -> Connected:
         """Store what a connect came to, once the account is known: the
         application's rule on the account, whose it is saved as, the record,
-        the grant it replaces. ``issued_by`` is the provider that issued the
-        tokens, to revoke them when they are not kept — None for a credential
-        the person entered, which is theirs to keep whatever happens here."""
-        where = {"owner": link.owner, "provider": link.provider}
-        if link.sign_in:
+        the grant it replaces. ``owner`` is whom the connect was started for.
+        ``issued_by`` is the provider that issued the tokens, to revoke them
+        when they are not kept — None for a credential the person entered, or
+        tokens the application brought, which are theirs to keep whatever
+        happens here. ``via`` names, in the audit, a connect that did not come
+        through a link."""
+        where = {"owner": owner, "provider": provider, "via": via}
+        if sign_in:
             # A sign-in: the account is the whole answer. The tokens were
             # issued for the asking and are not kept.
             if issued_by is not None:
                 await self._revoke_tokens(issued_by, tokens)
             self._audit_and_tell(EVENT_SIGN_IN, RESULT_OK, account=account.username, **where)
             return Connected(
-                owner=link.owner, provider=link.provider, account=account, return_to=link.return_to,
-                started_by=link.owner, sign_in=True,
+                owner=owner, provider=provider, account=account, return_to=return_to,
+                started_by=owner, sign_in=True,
             )
         known = dict(facts or {})
         try:
             refusal = (
-                await self._policy.refusal(link.owner, link.provider, account, known)
+                await self._policy.refusal(owner, provider, account, known)
                 if self._policy else None
             )
             # Whom it is saved for: whom the connect was started for, unless
             # the application names somebody else now that the account is known.
             saved_for = (
-                await self._owners.owner_of(link.owner, link.provider, account, known) if self._owners else ""
-            ) or link.owner
+                await self._owners.owner_of(owner, provider, account, known) if self._owners else ""
+            ) or owner
         except BaseException:
             if issued_by is not None:
                 await self._revoke_tokens(issued_by, tokens)
@@ -410,21 +454,24 @@ class Connections:
             if issued_by is not None:
                 await self._revoke_tokens(issued_by, tokens)
             self._audit_and_tell(EVENT_CONNECT, ACCOUNT_REFUSED, account=account.username, **where)
-            raise LinkRefused(ACCOUNT_REFUSED, provider=link.provider, account=account.username, detail=refusal)
-        if saved_for != link.owner:
-            where = {"owner": saved_for, "provider": link.provider, "started_by": link.owner}
-        previous = await self._connections.get_connection(saved_for, link.provider)
+            raise LinkRefused(ACCOUNT_REFUSED, provider=provider, account=account.username, detail=refusal)
+        if saved_for != owner:
+            where = {"owner": saved_for, "provider": provider, "started_by": owner, "via": via}
+        previous = await self._connections.get_connection(saved_for, provider)
         try:
-            await self._connections.save_connection(self._record(saved_for, link.provider, tokens, account))
+            await self._connections.save_connection(self._record(saved_for, provider, tokens, account))
         except BaseException:
             if issued_by is not None:
                 await self._revoke_tokens(issued_by, tokens)
             raise
-        if previous is not None:
-            await self._revoke_stored(previous)  # the grant this connect replaced
+        # The grant this connect replaced — unless it is the same one: tokens an
+        # application hands over again are the connection it already has, and
+        # revoking "the old one" would end what was just saved.
+        if previous is not None and not self._same_grant(previous, tokens):
+            await self._revoke_stored(previous)
         self._audit_and_tell(EVENT_CONNECT, RESULT_OK, account=account.username, **where)
         connected = Connected(
-            owner=saved_for, provider=link.provider, account=account, return_to=link.return_to, started_by=link.owner,
+            owner=saved_for, provider=provider, account=account, return_to=return_to, started_by=owner,
         )
         if self._on_connected is not None:
             try:
@@ -739,6 +786,13 @@ class Connections:
 
     async def _revoke_tokens(self, oauth: OAuthProvider, tokens: OAuthTokens) -> bool:
         return await _revoke(oauth, tokens.refresh_token or tokens.access_token)
+
+    def _same_grant(self, record: ConnectionRecord, tokens: OAuthTokens) -> bool:
+        """Whether ``tokens`` are the grant ``record`` holds: a token of one is a
+        token of the other (the access token alone, handed over again, is
+        still that grant)."""
+        held = {self._sealer.open(sealed) for sealed in (record.refresh_sealed, record.access_sealed) if sealed}
+        return bool((held - {None}) & ({tokens.refresh_token, tokens.access_token} - {""}))
 
     async def _revoke_stored(self, record: ConnectionRecord) -> bool:
         oauth = self._providers.get(record.provider)

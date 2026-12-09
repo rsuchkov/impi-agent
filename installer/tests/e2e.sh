@@ -1017,12 +1017,23 @@ if [ "${E2E_LLM:-0}" = 1 ]; then
     CHAN=$DM
     export CHAN
     QUESTION="Use connected_api_read with provider fake and path projects, then tell me the name of the project it returns."
+    turns_before=$(engine_log_count '"event": "turn_ended", "agent": "assistant"')
     ask "$QUESTION"
     person offer "$DM"
     check "a tool that found no connection posted the Connect offer" stepped offer "the offer offers Connect"
     check "the offer's link came privately" stepped offer "the link came privately"
     check "the offer says the connect worked" stepped offer "the same message says it worked"
-    ask "$QUESTION"
+    # The first turn over before the second question: asked while it still
+    # ran, the question waits behind it and meets a model fresh from "not
+    # connected". And the question says the account is connected now — asked
+    # word for word again, a model that remembers the refusal may answer from
+    # it rather than call the tool. What is checked is that the call, made
+    # again, reads as the person; not whether the model guessed to make it.
+    first_turn_over() {
+        [ "$(engine_log_count '"event": "turn_ended", "agent": "assistant"')" -gt "$turns_before" ]
+    }
+    for _ in $(seq 1 60); do first_turn_over && break; sleep 2; done
+    ask "I have connected my fake account now. Call connected_api_read again with provider fake and path projects, and tell me the name of the project it returns."
     read_as_them() { waits_for "e2e-marker-project" 90; }
     check "asked again, the agent read the provider as the person" read_as_them
     check "with the person's token" provider_saw "any(e['event'] == 'api' and e['authorized'] for e in log)"

@@ -136,7 +136,9 @@ def _profile_args(request: SpawnRequest) -> list[str]:
     # appended to it when the profile says so. And no AGENTS.md or CLAUDE.md
     # read from the working directory or above it: what the agent is told is
     # the profile's, not whatever file the agents directory happens to hold.
-    personality = str(request.profile_dir / SYSTEM_PROMPT_FILE)
+    # Absolute: pi reads the path from its own working directory, the profile's,
+    # and takes a path it cannot find as the prompt's text, without a word.
+    personality = str((request.profile_dir / SYSTEM_PROMPT_FILE).absolute())
     prompt_flag = "--append-system-prompt" if request.system_prompt_mode == SYSTEM_PROMPT_APPEND else "--system-prompt"
     args = [prompt_flag, personality, "--no-context-files"]
     args += ["--tools", ",".join(request.tools)]

@@ -176,6 +176,28 @@ a bearer; a system that takes it otherwise (`basic`) gets a tool of the
 application's own, which reads `grant()` and shapes the request as the
 system wants ([building-an-app.md](building-an-app.md)).
 
+## Tokens the application obtained itself
+
+Some systems hand an application a person's token with no consent page and no
+form: a gateway the person already signed in to issues one for the agent's
+client and passes it on, with proof of who the person is. The application
+keeps it as that person's connection with
+`Connections.connect_with_tokens(owner, provider, tokens, facts=…)` — a call
+of the application's alone, which no model, page or command reaches. The
+application vouches for whose the tokens are; the engine still asks the
+provider whom they belong to (`identify`) and refuses ones it does not know
+(`credential_rejected`), and the rest is a connect's: the `AccountPolicy`,
+the `ConnectionOwner`, the grant it replaces revoked, the `on_connected` hook,
+the audit — whose line says `via=application`. The provider must be one the
+application configured; tokens it did not issue to that provider's client
+will not renew, and the connection ends when they run out. The tokens are
+handed over, not shared: the engine renews them, and where the provider
+rotates refresh tokens the application's copy is dead after the first
+renewal; a later connect, a disconnect or a 401 revokes them like any grant.
+The same tokens handed over again — on every sign-in, say — keep the
+connection they already are. Refused, the tokens are not revoked: they were
+issued to the application, whose they remain.
+
 ## A sign-in before a turn
 
 A connection is also a sign-in: the person proved who they are at the

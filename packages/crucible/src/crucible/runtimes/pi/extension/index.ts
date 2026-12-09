@@ -17,6 +17,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { readFileSync } from "node:fs";
 
+import { postJson } from "./request.ts";
+
 const TOOL_URL = process.env.TOOL_URL || "";
 const TOOL_TOKEN = process.env.TOOL_TOKEN || "";
 const MANIFEST_PATH = process.env.TOOL_MANIFEST || "";
@@ -57,20 +59,21 @@ async function callTool(
     // The runtime's abort signal travels with the call: when the turn is
     // aborted, the connection closes and the engine knows the caller is gone —
     // a confirmation still waiting on a person is then abandoned instead of
-    // running later for a turn that no longer exists.
-    const resp = await fetch(`${TOOL_URL}/tool/${name}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+    // running later for a turn that no longer exists. Not by fetch: the
+    // runtime's own request timeout would end a call a card keeps waiting
+    // (request.ts).
+    const resp = await postJson(
+      `${TOOL_URL}/tool/${name}`,
+      {
         "X-Tool-Token": TOOL_TOKEN,
         "X-Runtime-Session": SESSION_ID,
         "X-Session-Proof": SESSION_PROOF,
       },
-      body: JSON.stringify(args),
+      JSON.stringify(args),
       signal,
-    });
-    const body = (await resp.json()) as { result?: unknown; error?: string; note?: string };
-    if (!resp.ok) return `tool error: ${body.error || resp.statusText}`;
+    );
+    const body = JSON.parse(resp.body) as { result?: unknown; error?: string; note?: string };
+    if (resp.status < 200 || resp.status >= 300) return `tool error: ${body.error || `HTTP ${resp.status}`}`;
     // A tool that speaks to the user for itself sends a note beside its result,
     // saying so. It goes to the model as part of what it reads back, because
     // this is the moment it decides whether to write anything more.

@@ -25,6 +25,9 @@ RESULT_UNAVAILABLE = "unavailable"
 RESULT_REJECTED = "rejected"
 RESULT_NOT_CONNECTED = "not_connected"
 RESULT_REVOKE_FAILED = "revoke_failed"
+# A connect that came through no link: tokens the application obtained itself
+# (``Connections.connect_with_tokens``), named in the audit as ``via``.
+VIA_APPLICATION = "application"
 
 _PLAIN = re.compile(r"[\w.@/:+~#-]+")
 _LIMIT = 300

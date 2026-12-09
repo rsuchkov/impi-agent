@@ -177,8 +177,8 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   answer never ends the turn — the same pause the runtime takes for the
   interactive requests it raises itself. Two things the pause does not change:
   the runtime's tool extension gives up on a call after `TOOL_CALL_DEADLINE_S`
-  (300 s, `crucible.config`), so your gate's own timeout has to end before
-  that; and when the caller hangs up — the turn was aborted, or the extension
+  (300 s, `crucible.config`; the pi bridge's own deadline, not its
+  `httpIdleTimeoutMs`), so your gate's own timeout has to end before that; and when the caller hangs up — the turn was aborted, or the extension
   gave up — the server withdraws the card (`abandoned` in the ledger) and a
   late click runs nothing.
 - **Finding the conversation from inside a tool.** A tool call carries the
@@ -1246,7 +1246,14 @@ credential, is another user's credential.
   `move(owner, provider, to=…)` (its grant, version and lease; never a copy,
   since a rotated refresh token leaves two records of one grant killing each
   other) — False when the new owner already has one, which is yours to
-  resolve. The consent URL `begin` returns goes to the
+  resolve. Tokens your application obtained for the person itself — from a
+  system they already signed in to, with no consent page and no form — are
+  kept with `connect_with_tokens(owner, provider, tokens, facts=…)`: the
+  provider is still asked whom they belong to, the rest is a connect's, they
+  are handed over rather than shared (the engine renews and, in the end,
+  revokes them), and nothing revokes them if they are refused
+  ([connections.md](connections.md)).
+  The consent URL `begin` returns goes to the
   person privately: whoever holds it can finish the connect. Seal with
   `FernetSealer(keys)` (`crucible[connections]`); the first key seals, every
   key opens. `OAuth2Provider(OAuth2Config(...))` covers a provider that

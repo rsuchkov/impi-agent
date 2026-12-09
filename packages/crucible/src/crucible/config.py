@@ -246,8 +246,8 @@ class SchedulerSettings(BaseModel):
 
 
 # How long the runtime's tool extension waits for the tool server to answer a
-# call before it gives up and tells the model the call failed (its HTTP client's
-# default header timeout, which the extension does not change). A wait for a
+# call before it gives up and tells the model the call failed (the pi bridge's
+# CALL_DEADLINE_MS, extension/request.ts, kept equal to it). A wait for a
 # human has to be over well before that: past it, the model is told "failed",
 # retries, and a late answer would run the first call as well as the second.
 TOOL_CALL_DEADLINE_S = 300.0

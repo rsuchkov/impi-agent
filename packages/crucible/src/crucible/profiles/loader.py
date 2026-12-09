@@ -153,7 +153,12 @@ class FsProfileStore:
         library: Callable[[str], Path | None] | None,
         app_secret_prefixes: tuple[str, ...] = (),
     ) -> None:
-        self._root = Path(profiles_path)
+        # Absolute, so every path a profile hands a runtime is one: a child runs
+        # in the profile's directory and reads a relative path from there, not
+        # from where the engine started (``AGENTS_PATH=.`` handed the runtime
+        # ``agents/<name>/SYSTEM.md``, which it did not find and took as the
+        # prompt's text).
+        self._root = Path(profiles_path).absolute()
         # The application's own secret families, never inherited by pattern.
         self._app_secret_prefixes = app_secret_prefixes
         self._default_timeout = default_timeout

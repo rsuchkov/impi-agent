@@ -988,3 +988,95 @@ async def test_a_connection_the_keys_no_longer_open_ends_as_unreadable_and_is_to
         await lost.grant(OWNER, "gitlab")
     assert refused.value.reason == REASON_UNREADABLE and ended == [REASON_UNREADABLE]
     assert await store.get_connection(OWNER, "gitlab") is None
+
+
+# --- tokens the application obtained itself ------------------------------------------
+
+
+def _issued_elsewhere(provider: FakeProvider, *, account: ProviderAccount = ALICE) -> OAuthTokens:
+    """Tokens another system issued for the person, to the same client."""
+    provider.accounts["xw-access"] = account
+    provider._next_account = account  # whom a refresh of them names
+    provider.live_refresh.add("xw-refresh")
+    return OAuthTokens("xw-access", "xw-refresh", 3600, "read_api")
+
+
+async def test_tokens_the_application_brings_are_a_connection_once_the_provider_names_their_account(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    provider, heard, clock = FakeProvider(), [], Clock()
+
+    async def on_connected(connected) -> None:
+        heard.append(connected)
+
+    service = _service(provider, clock=clock, on_connected=on_connected)
+    with caplog.at_level(logging.INFO, logger="crucible.connections.audit"):
+        connected = await service.connect_with_tokens(OWNER, "gitlab", _issued_elsewhere(provider), facts={"email": "a"})
+    assert (connected.owner, connected.provider, connected.account, connected.started_by) == (OWNER, "gitlab", ALICE, OWNER)
+    assert heard == [connected]
+    assert (await service.grant(OWNER, "gitlab")).token.reveal() == "xw-access"
+    lines = [r.getMessage() for r in caplog.records if r.name == "crucible.connections.audit"]
+    assert lines == ["event=connect result=ok account=alice owner=mattermost:u1 provider=gitlab via=application"]
+    assert "xw-" not in caplog.text
+    # They renew as a grant of that provider does.
+    clock.advance(3600)
+    assert (await service.grant(OWNER, "gitlab")).token.reveal() == "access-1" and provider.refreshes == 1
+
+
+async def test_tokens_the_provider_does_not_know_are_refused_and_nothing_is_kept() -> None:
+    provider = FakeProvider()
+    provider.identify_error = ProviderRejected("invalid_token")
+    service = _service(provider)
+    with pytest.raises(LinkRefused) as refused:
+        await service.connect_with_tokens(OWNER, "gitlab", OAuthTokens("forged", "r"))
+    assert refused.value.reason == CREDENTIAL_REJECTED
+    assert await service.connected(OWNER) == {} and provider.revoked == []
+    provider.identify_error = ProviderUnavailable("whoami down")
+    with pytest.raises(ProviderUnavailable):
+        await service.connect_with_tokens(OWNER, "gitlab", OAuthTokens("t", "r"))
+    with pytest.raises(ProviderUnavailable):
+        await service.connect_with_tokens(OWNER, "jira", OAuthTokens("t", "r"))  # no such provider here
+
+
+async def test_tokens_the_application_brings_and_its_rule_refuses_are_its_own_to_keep() -> None:
+    provider = FakeProvider()
+    service = _service(provider, policy=Refuse("not the chat user's"))
+    with pytest.raises(LinkRefused) as refused:
+        await service.connect_with_tokens(OWNER, "gitlab", _issued_elsewhere(provider))
+    assert (refused.value.reason, refused.value.account) == (ACCOUNT_REFUSED, "alice")
+    assert await service.connected(OWNER) == {} and provider.revoked == []  # issued to the application, not revoked
+
+
+async def test_tokens_the_application_brings_replace_a_connection_and_follow_the_owner_rule() -> None:
+    provider, owners = FakeProvider(), _Owners()
+    service = _service(provider, owners=owners)
+    state, code = provider.consent(await service.begin("slack:U1", "gitlab"))
+    await service.finish(state, code)  # person:7, through a link
+    connected = await service.connect_with_tokens("mattermost:u1", "gitlab", _issued_elsewhere(provider))
+    assert (connected.owner, connected.started_by) == ("person:7", "mattermost:u1")
+    assert provider.revoked == ["refresh-1"]  # the grant it replaced
+    assert (await service.grant("person:7", "gitlab")).token.reveal() == "xw-access"
+
+
+async def test_a_credential_the_application_brings_needs_no_form() -> None:
+    provider = FakeCredentialProvider()
+    service = _credential_service(provider, credential_form_url="")
+    connected = await service.connect_with_tokens(OWNER, "graylog", OAuthTokens("tok-alice"))
+    assert connected.account == ALICE and provider.identified == ["tok-alice"]
+    assert (await service.grant(OWNER, "graylog")).token.reveal() == "tok-alice"
+
+
+async def test_the_same_tokens_handed_over_again_keep_the_connection_they_are() -> None:
+    provider = FakeProvider()
+    service = _service(provider)
+    await service.connect_with_tokens(OWNER, "gitlab", _issued_elsewhere(provider))
+    await service.connect_with_tokens(OWNER, "gitlab", _issued_elsewhere(provider))  # every sign-in, say
+    assert provider.revoked == []
+    assert (await service.grant(OWNER, "gitlab")).token.reveal() == "xw-access"
+    # The access token alone is still that grant.
+    await service.connect_with_tokens(OWNER, "gitlab", OAuthTokens("xw-access"))
+    await service.connect_with_tokens(OWNER, "gitlab", OAuthTokens("xw-access"))
+    assert provider.revoked == []
+    # Other tokens are another grant, and the one they replace is revoked.
+    await _connect(service, provider)
+    assert provider.revoked == ["xw-access"]

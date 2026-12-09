@@ -316,7 +316,9 @@ mounted and reloads as usual.
   the fallbacks only if the runtime's own request timeout (`httpIdleTimeoutMs`,
   300 s unless set) comes before `idle_timeout`: `impi health` warns when it
   does not — set `httpIdleTimeoutMs` below `idle_timeout` in the agent's
-  `.pi/settings.json`, or raise `idle_timeout`.
+  `.pi/settings.json`, or raise `idle_timeout`. A short `httpIdleTimeoutMs`
+  does not cut a card a person takes longer over: the engine's tools are
+  called outside the runtime's request timeout.
 - Shared extensions live at `$AGENTS_PATH/_extensions/<name>/index.ts` and load only
   when the operator names them in `RUNTIME_EXTENSIONS` in `.env` — writing one is
   not enabling it; say so, and that a restart follows. Once named, it loads for

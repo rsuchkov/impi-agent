@@ -198,7 +198,8 @@ with `fallback_models`, keep `httpIdleTimeoutMs` below its `idle_timeout`: in
 the agent's own `.pi/settings.json` beside `agent.yaml` (that file is the
 runtime's, read for the agent's process alone), or in the runtime's global
 settings. `impi doctor` and the engine's start-up log warn when the order is
-the other way round.
+the other way round. It is the model's timeout alone: a tool call — a card
+a person takes minutes over — is not cut by it.
 
 ### Models a conversation may run on
 

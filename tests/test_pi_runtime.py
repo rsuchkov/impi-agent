@@ -11,6 +11,7 @@ from typing import cast
 
 import pytest
 
+from crucible.config import TOOL_CALL_DEADLINE_S
 from crucible.ports.agent.envelope import ENVELOPE_NOTE
 from crucible.ports.agent.errors import AgentBusy
 from crucible.ports.agent.runtime import PromptImage, RuntimeStats
@@ -22,6 +23,7 @@ from crucible.runtimes.common.memory import (
 )
 from crucible.runtimes.common.memory import safe_session_id as _safe_session_id
 from crucible.runtimes.common.pool import ManagedSession
+from crucible.runtimes.pi import EXTENSION_PATH
 from crucible.runtimes.pi.errors import PiProcessError
 from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.runtime import PiRuntime, SessionFactory, spawn_fingerprint
@@ -1266,7 +1268,16 @@ async def test_the_personality_is_appended_to_the_runtimes_own_prompt_when_the_p
     # The file first, by path, then the engine's additions as before: pi takes
     # the flag more than once and reads a path as the file's contents.
     appended = [args[i + 1] for i, flag in enumerate(args) if flag == "--append-system-prompt"]
-    assert appended == [str(Path("agents") / "assistant" / "SYSTEM.md"), f"{ENVELOPE_NOTE}\n\nFormat as Slack mrkdwn"]
+    assert appended == [str((Path("agents") / "assistant" / "SYSTEM.md").absolute()), f"{ENVELOPE_NOTE}\n\nFormat as Slack mrkdwn"]
     assert "--no-context-files" in args
     # The mode is baked into the process: a change restarts it.
     assert spawn_fingerprint(profile) != spawn_fingerprint(dataclasses.replace(profile, system_prompt_mode="override"))
+
+
+def test_the_bridge_gives_up_on_a_call_when_the_engine_says_it_does() -> None:
+    # The card window is held below TOOL_CALL_DEADLINE_S on the word that the
+    # bridge stops listening there; the bridge's own number has to be that one.
+    source = (EXTENSION_PATH.parent / "request.ts").read_text()
+    found = re.search(r"export const CALL_DEADLINE_MS = ([\d_]+);", source)
+    assert found is not None
+    assert int(found.group(1).replace("_", "")) == TOOL_CALL_DEADLINE_S * 1000

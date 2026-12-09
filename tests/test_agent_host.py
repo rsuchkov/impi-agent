@@ -1033,3 +1033,14 @@ async def test_a_host_that_cannot_answer_about_memory_says_why(tmp_path: Path) -
     finally:
         await old_runner.cleanup()
         await rig.stop()
+
+
+def test_the_personality_is_handed_by_an_absolute_path_from_a_relative_profile(tmp_path: Path, monkeypatch) -> None:
+    """pi reads ``--system-prompt`` from the profile's directory, which is its
+    working directory, and takes a path it cannot find as the prompt itself."""
+    profile, library = _dirs(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    request = _request(profile.relative_to(tmp_path), library)
+    args = command_args(request, session_dir=tmp_path / "sessions")
+    handed = args[args.index("--system-prompt") + 1]
+    assert Path(handed).is_absolute() and Path(handed) == profile / "SYSTEM.md"

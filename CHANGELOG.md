@@ -6,7 +6,37 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **Tokens an application obtained itself become a person's connection.**
+  `Connections.connect_with_tokens(owner, provider, tokens, facts=…)` keeps
+  tokens a system issued for a person already signed in there — no consent
+  page, no form — as that person's connection: the provider is asked whom
+  they belong to (`identify`; one it does not know is `credential_rejected`),
+  and the rest is a connect's — the `AccountPolicy`, the `ConnectionOwner`,
+  the grant replaced and revoked, `on_connected`, and an audit line with
+  `via=application` (`crucible.connections.audit.VIA_APPLICATION`). Handed
+  over, not shared: the engine renews them as that provider's grants, which
+  leaves the application's copy dead where the provider rotates refresh
+  tokens, and a later connect, a disconnect or a 401 revokes them. The same
+  tokens handed over again keep the connection they already are. Refused,
+  they are not revoked: they were issued to the application.
+  The application's call alone — no tool, page or command reaches it.
+- **A card that waits longer than the runtime's request timeout is answered.**
+  The tool bridge calls the engine's tool server by `node:http`
+  (`extension/request.ts`) rather than `fetch`, which in pi's process goes
+  through pi's own HTTP client and its `httpIdleTimeoutMs`: a confirmation a
+  person took longer over than that was cut, the engine saw the caller gone
+  and abandoned the card, and a click after did nothing while the model asked
+  again with a new card. `httpIdleTimeoutMs` is now the model's timeout alone,
+  and may be short for a fast fallback. A tool call ends when the engine
+  answers (a card unanswered is refused at `INTEGRATIONS_UI_TIMEOUT`), when
+  the turn is aborted, or at the bridge's own deadline, 300 s
+  (`TOOL_CALL_DEADLINE_S`) — the one `INTEGRATIONS_UI_TIMEOUT` stays below.
+- **A relative `AGENTS_PATH` hands pi its agent's prompt.** The profile store
+  makes its directory absolute, and pi is given `SYSTEM.md` by an absolute
+  path: pi runs in the profile's directory and read the relative path from
+  there, did not find it, and took the path's text as the whole system prompt
+  (`AGENTS_PATH=.` ran every agent on `agents/<name>/SYSTEM.md`). An
+  `AgentSpec.profile_dir` from `FsProfileStore` is absolute.
 
 ## v0.64.0 — 2026-12-09
 
