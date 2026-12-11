@@ -12,6 +12,10 @@ from crucible.store.base import ConnectionLinkRecord, ConnectionRecord
 from tests.conftest import BACKENDS, backend_for
 from tests.fakes.connections import MemoryConnectionStore, MemoryLinkStore
 
+# Builds its backend with backend_for rather than `stores`, so it says itself
+# that it belongs to the store suite.
+pytestmark = pytest.mark.store
+
 T0 = "2026-10-10T12:00:00+00:00"
 T1 = "2026-10-10T12:00:30+00:00"
 T2 = "2026-10-10T12:01:00+00:00"

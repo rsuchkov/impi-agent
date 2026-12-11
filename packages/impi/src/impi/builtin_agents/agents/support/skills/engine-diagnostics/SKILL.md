@@ -93,6 +93,22 @@ which in the first lines of `impi logs`:
 - on MongoDB, a `DB_COLLECTION_PREFIX` with a character outside letters,
   digits, `_` and `-`: the prefix goes on every collection name and must read
   in a shell without quoting (`$IMPI_ROOT/docs/storage.md`);
+- on PostgreSQL (`STORE_BACKEND=postgres`), any `DB_COLLECTION_PREFIX`: not
+  supported there yet — empty it, and give the engine a schema
+  (`DB_URL=…?search_path=<schema>`) or a database of its own instead;
+- `the postgres store backend needs the 'postgres' extra`: the engine's image
+  was built without asyncpg. The overlay `deploy/compose.postgres.yaml` asks the
+  build for it; the image has to be built again after the overlay is added
+  (`$IMPI_ROOT/docs/storage.md`, "Turning it on");
+- on PostgreSQL, an error raised out of `schema_versions` at the first query: a
+  schema migration failed, and the database stays at the version before it.
+  The error names the statement; `docker exec <engine container> impi store
+  migrate` says which version the database is at. A warning that the schema is
+  "newer than this engine knows" is not a refusal: an engine rolled back by an
+  update runs on the newer schema (`$IMPI_ROOT/docs/storage.md`, "Schema
+  versions");
+- `the mongo store backend needs a connection URL (DB_URL)`, or the same for
+  `postgres`: `STORE_BACKEND` names a server and `DB_URL` is empty;
 - a `RUNTIME_ENV`, `RUNTIME_ENV__<AXIS>` or `AGENTS_ENV__<AGENT>` entry that is
   not a variable name or a family with a real prefix, or that covers the
   engine's own (`AGENTS_*`, `TOOL_*`, `LLM_*`, …) — the error names the key;

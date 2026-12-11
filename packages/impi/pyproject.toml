@@ -14,6 +14,10 @@ dependencies = [
 # and not a rebuild; it stays an extra so a source install of the engine costs
 # nothing for the deployments that stay on SQLite.
 mongo = ["crucible[mongo]"]
+# The inventory on PostgreSQL. Passed through like Mongo, but NOT installed in
+# the image by default: deploy/compose.postgres.yaml asks for it with the
+# Dockerfile's IMPI_EXTRAS build argument.
+postgres = ["crucible[postgres]"]
 # People's accounts connected at OAuth providers, sealed at rest. Installed in
 # the image for the same reason as Mongo: turning connections on is a setting.
 connections = ["crucible[connections]"]

@@ -416,13 +416,13 @@ class Settings(BaseSettings):
 
     # The inventory, said the way a database is usually said: what KIND, which
     # ONE, and WHERE. What `db_name` means follows from the kind — a file path
-    # on SQLite, a database name on MongoDB — and `db_url` is where the server
+    # on SQLite, a database name on a server — and `db_url` is where the server
     # is, so it is empty for the backend that has none. Anything else a backend
     # needs goes in the URL, which is where a connection string already carries
     # replica sets, TLS and credentials.
     #
     # "sqlite" is a file under data_dir and needs nothing installed; "mongo"
-    # puts the inventory on a server instead, which is what a deployment wants
+    # and "postgres" put the inventory on a server instead, which is what a deployment wants
     # when the process should not own state it cannot lose — several replicas,
     # or a pod that can be rescheduled. Note what this does NOT externalise:
     # conversation memory is the runtime's own session files, so a stateless
@@ -432,10 +432,10 @@ class Settings(BaseSettings):
     # works, so a deployment that set it keeps opening the same file.
     db_name: str = Field(default="", validation_alias=AliasChoices("DB_NAME", "DB_PATH"))
     db_url: str = ""
-    # On a server backend, a prefix for every collection name — for a database
-    # shared with another engine or with an application's own collections.
-    # Empty keeps the plain names, so an existing deployment is untouched; a
-    # file backend ignores it.
+    # On MongoDB, a prefix for every collection name — for a database shared
+    # with another engine or with an application's own collections. Empty keeps
+    # the plain names, so an existing deployment is untouched; a file backend
+    # ignores it, and Postgres refuses one for now (a schema does that there).
     db_collection_prefix: str = ""
 
     # Files people attach in chat, and files agents send back. Off = attachments
@@ -1041,7 +1041,7 @@ class Settings(BaseSettings):
 
     @property
     def resolved_db_name(self) -> str | Path:
-        """Which inventory to open: a path on SQLite, a database name on Mongo.
+        """Which inventory to open: a path on SQLite, a database name on a server.
 
         Unset, the application's own STORE_NAME answers for both — under
         data_dir and with a suffix for the file, bare for the database.

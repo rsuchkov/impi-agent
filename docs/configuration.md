@@ -247,10 +247,10 @@ An agent is present only if its token is set; a tokenless profile is skipped.
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATA_DIR` | `data` | base dir for the inventory file, `pi` session dirs, logs |
-| `STORE_BACKEND` | `sqlite` | what kind of database holds the inventory: `sqlite` or `mongo` — see [storage.md](storage.md) |
-| `DB_NAME` | `""` | which one: a file path on `sqlite` (default `{DATA_DIR}/impi.db`), a database name on `mongo` (default `impi`) |
-| `DB_URL` | `""` | where the server is; required on `mongo`, unused on `sqlite`. Connection options (replica set, TLS, credentials) go in this URL |
-| `DB_COLLECTION_PREFIX` | `""` | on `mongo`, a prefix for every collection name, for a database shared with another engine or an application; letters, digits, `_` and `-`. Unused on `sqlite` |
+| `STORE_BACKEND` | `sqlite` | what kind of database holds the inventory: `sqlite`, `mongo` or `postgres` — see [storage.md](storage.md) |
+| `DB_NAME` | `""` | which one: a file path on `sqlite` (default `{DATA_DIR}/impi.db`), a database name on `mongo` and `postgres` (default `impi`; on `postgres` it must exist) |
+| `DB_URL` | `""` | where the server is; required on `mongo` and `postgres`, unused on `sqlite`. Connection options (replica set, TLS, credentials, `sslmode`, a Postgres `search_path`) go in this URL |
+| `DB_COLLECTION_PREFIX` | `""` | on `mongo`, a prefix for every collection name, for a database shared with another engine or an application; letters, digits, `_` and `-`. Unused on `sqlite`; not supported on `postgres` yet — the engine refuses to start with one set, and a schema (`DB_URL=…?search_path=<schema>`) or a database of its own isolates an engine there |
 
 `DB_PATH` is the name `DB_NAME` had when SQLite was the only option and still
 works, so a deployment that set it keeps opening the same file.

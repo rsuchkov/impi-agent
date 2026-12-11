@@ -18,6 +18,11 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = [
+    # Set by tests/conftest.py on every test that runs on the `stores` fixture;
+    # `make test-mongo` and `make test-postgres` run `-m store`.
+    "store: a store conformance test, run once per backend the environment reaches",
+]
 
 [tool.ruff]
 # On for one rule only (PLC2701 below). Preview also WIDENS ruff's implicit

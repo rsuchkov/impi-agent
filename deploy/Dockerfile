@@ -117,14 +117,21 @@ COPY packages/impi/pyproject.toml packages/impi/
 # keeps its Vault adapter and its certificate authority out of this image.
 COPY packages/wardline/pyproject.toml packages/wardline/
 COPY packages/ward/pyproject.toml packages/ward/
+# Extras beyond the fixed ones above, as space-separated words, each becoming
+# `--extra <word>`. Empty by default: an extra that is a choice rather than a
+# setting stays out of the image until an overlay asks for it —
+# compose.postgres.yaml sets `postgres` (asyncpg) here.
+ARG IMPI_EXTRAS=""
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-workspace \
-        --package impi --extra mongo --extra connections --extra otel --package wardline
+        --package impi --extra mongo --extra connections --extra otel --package wardline \
+        $(for extra in $IMPI_EXTRAS; do printf ' --extra %s' "$extra"; done)
 COPY packages/crucible/ packages/crucible/
 COPY packages/impi/ packages/impi/
 COPY packages/wardline/ packages/wardline/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --package impi --extra mongo --extra connections --extra otel --package wardline
+    uv sync --frozen --no-dev --package impi --extra mongo --extra connections --extra otel --package wardline \
+        $(for extra in $IMPI_EXTRAS; do printf ' --extra %s' "$extra"; done)
 # The engine's own support agent reads these at runtime ($IMPI_ROOT/docs) — they
 # are part of what it knows, so they ship with it.
 COPY docs/ docs/

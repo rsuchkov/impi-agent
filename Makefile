@@ -1,4 +1,4 @@
-.PHONY: install test test-mongo run run-bg stop reload lint relay-lint relay-test installer-lint installer-test e2e-install pi-lock acp-lock
+.PHONY: install test test-mongo test-postgres run run-bg stop reload lint relay-lint relay-test installer-lint installer-test e2e-install pi-lock acp-lock
 
 install:
 	uv sync
@@ -10,10 +10,13 @@ test: extension-test
 extension-test:
 	node --test packages/crucible/src/crucible/runtimes/pi/extension/*.test.ts
 
-# The store conformance suite against a real Mongo. `make test` covers SQLite
+# The store conformance suite against a real server. `make test` covers SQLite
 # only, on purpose: the tests here are offline, and the claim protocol rests on
-# atomicity a fake would agree with for the wrong reason. Needs the `mongo`
-# extra installed (`uv sync --extra mongo`).
+# atomicity a fake would agree with for the wrong reason. The suite is the tests
+# marked `store` — every test on the `stores` fixture is labelled by
+# tests/conftest.py — so a new store test runs on each server without a list.
+
+# Needs the `mongo` extra installed (`uv sync --extra mongo`).
 MONGO_TEST_PORT ?= 27077
 MONGO_RUNTIME ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo docker)
 test-mongo:
@@ -28,11 +31,28 @@ test-mongo:
 		sleep 1; \
 	done
 	@MONGO_TEST_URL=mongodb://localhost:$(MONGO_TEST_PORT) \
-		uv run pytest tests/test_session_store.py tests/test_scheduler_store.py \
-		tests/test_approval_store.py tests/test_trace_store.py tests/test_store_prefix.py \
-		tests/test_connection_store.py tests/test_lease_store.py tests/test_replica_store.py \
-		tests/test_delegation_store.py tests/test_mcp_grant_store.py tests/test_mcp_turn_store.py tests/test_budget.py -v; \
+		uv run pytest -m store -v; \
 		status=$$?; $(MONGO_RUNTIME) rm -f impi-test-mongo >/dev/null; exit $$status
+
+# Needs the `postgres` extra installed (`uv sync --extra postgres`). Readiness
+# is asked over TCP: on its first start the image runs a temporary server on
+# the socket only, which answers before the real one is up.
+POSTGRES_TEST_PORT ?= 55077
+POSTGRES_RUNTIME ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo docker)
+test-postgres:
+	@$(POSTGRES_RUNTIME) rm -f impi-test-postgres >/dev/null 2>&1 || true
+	$(POSTGRES_RUNTIME) run -d --rm --name impi-test-postgres -e POSTGRES_PASSWORD=test \
+		-p $(POSTGRES_TEST_PORT):5432 docker.io/library/postgres:17
+	@for i in $$(seq 1 60); do \
+		$(POSTGRES_RUNTIME) exec impi-test-postgres \
+			pg_isready -q -h 127.0.0.1 -U postgres && break; \
+		[ $$i = 60 ] && { echo "postgres did not come up"; \
+			$(POSTGRES_RUNTIME) rm -f impi-test-postgres; exit 1; }; \
+		sleep 1; \
+	done
+	@POSTGRES_TEST_URL=postgresql://postgres:test@localhost:$(POSTGRES_TEST_PORT)/postgres \
+		uv run pytest -m store -v; \
+		status=$$?; $(POSTGRES_RUNTIME) rm -f impi-test-postgres >/dev/null; exit $$status
 
 run:
 	uv run python -m impi.main

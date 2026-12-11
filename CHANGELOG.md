@@ -6,7 +6,32 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **The inventory can live on PostgreSQL.** `STORE_BACKEND=postgres` with
+  `DB_URL=postgresql://…` and `DB_NAME` keeps conversations, scheduled tasks and their runs, approvals, the
+  ledger, connected accounts and every other facet of the store on a Postgres
+  server. The driver is the `postgres` extra (`crucible[postgres]`, `impi[postgres]`) and is **not**
+  in the engine's image by default: the overlay `deploy/compose.postgres.yaml`
+  adds a `postgres` service, and asks the build for the driver
+  through the Dockerfile's new `IMPI_EXTRAS` build argument; the image has to
+  be built again once the overlay is added (docs/storage.md).
+- **The Postgres schema is versioned.** Its tables come from numbered
+  migrations with an up and a down file each
+  (`crucible/store/postgres/migrations/`), recorded in `schema_migrations`.
+  The engine applies the newest on its first query, under an advisory lock;
+  `impi store migrate [--to N]` moves the schema forward or back from the
+  engine's container. A database newer than the engine knows is run on, with
+  a warning, and not moved back. A migration file can be cut into steps with
+  `-- migration:split` (a transaction each) and `-- migration:split
+  no-transaction` (for `CREATE INDEX CONCURRENTLY`).
+- **Postgres tables are keys plus a JSONB `body`.** Each table has a column
+  for every field a query filters, orders, claims or sums on; the rest of the
+  record is one JSONB `body`, so a new field needs no migration. Text holding
+  a NUL character is refused with an error naming the table and field, since
+  Postgres cannot store it; SQLite and Mongo keep it.
+- **`make test-postgres`** runs the store conformance suite against a
+  throwaway Postgres container, as `make test-mongo` does against Mongo; both
+  run the tests marked `store` (`pytest -m store`), which `tests/conftest.py`
+  sets on every test that runs on the `stores` fixture.
 
 ## v0.65.0 — 2026-12-09
 
@@ -116,14 +141,14 @@ _Nothing yet._
   an unknown tool was answered first.
   **Breaks:** for an application built on crucible, `ToolWiring.build_server`
   is in two: `build_runner(directory=, interaction_svc=, …,
-  conversation_resolver=, received_files_for=, connections=, tool_gate=,
-  clock=, turns=, telemetry=)` for every tool call — what a tool's context is
+conversation_resolver=, received_files_for=, connections=, tool_gate=,
+clock=, turns=, telemetry=)` for every tool call — what a tool's context is
   resolved from goes here — and `build_server(runner, session_proofs=,
-  model_proxy=, turns=, conversation_resolver=, connections=)` for the door,
+model_proxy=, turns=, conversation_resolver=, connections=)` for the door,
   whose `turns=`, `conversation_resolver=` and `connections=` are the model
   proxy's alone, and required with `model_proxy=` (it refuses to build
   without them rather than refuse every proxied call); `ToolServer(registry,
-  …)` is `ToolServer(runner, tokens=, …)`.
+…)` is `ToolServer(runner, tokens=, …)`.
 - **A second runtime driver: ACP.** `crucible.runtimes.acp`
   runs an agent on any program speaking the Agent Client Protocol over its
   stdio — Claude Code through `claude-agent-acp` first (`ClaudeAdapter`): the
@@ -192,11 +217,11 @@ _Nothing yet._
   at the handshake, so `impi agent sync` and rebuild; a `runtime.kind` the
   deployment has not refuses the profile; `impi sessions list` prints
   `memory=yes|no|unknown` where it printed `pi_files=N`, and `impi sessions
-  delete` `memory: forgotten|none kept` where it printed a file count — a
+delete` `memory: forgotten|none kept` where it printed a file count — a
   script reading the old fields finds them no more. For an application built
   on crucible: `RuntimeControl.drop_session` is a new method of the port, which
   an application's own control implements; `FsProfileStore(runtimes=,
-  default_runtime=)` and `AgentSpec.runtime`/`system_prompt_mode`;
+default_runtime=)` and `AgentSpec.runtime`/`system_prompt_mode`;
   `PiRuntime(pool=)`, `AcpRuntime(pool=, profile_of=, session_proofs=)`,
   `AcpProfile.tool_door` and `ToolWiring.door(agent)` for it (`ToolDoor`, with
   the door's header words, in `crucible.ports.tool_service`); `ToolServer`
@@ -245,7 +270,7 @@ _Nothing yet._
   `ANTHROPIC_API_KEY`. The start-up report and `impi health` say, per `claude`
   agent, which of the two it has — `<agent>: a Claude subscription (<plan>)`,
   `<agent>: an API key`, or `<agent> is not signed in — run: impi runtime login
-  <agent>` — name the adapter and its version, warn once that an agent on a
+<agent>` — name the adapter and its version, warn once that an agent on a
   subscription runs on a consumer agreement rather than an API one, with the
   signed-in person's email in the model's context for anyone the agent
   answers to ask (a key carries neither), and, under
@@ -349,7 +374,7 @@ _Nothing yet._
   `SYSTEM.md` and `skills/<name>/` are at the profile root; `.pi/` holds only
   what is `pi`'s (`settings.json`, a permission policy). The engine hands the
   personality to `pi` as the whole system prompt (`--system-prompt
-  <profile>/SYSTEM.md`, as `.pi/SYSTEM.md` was before) and reads nothing else
+<profile>/SYSTEM.md`, as `.pi/SYSTEM.md` was before) and reads nothing else
   into it: `--no-context-files` on every process, so an `AGENTS.md` or
   `CLAUDE.md` in the profile, the agents directory or anywhere above it is a
   file like any other — the one change in what an agent is told. The loader
@@ -384,7 +409,7 @@ _Nothing yet._
   and wants the old look back meanwhile; the default is `blocks`, and the
   `text` way goes in v0.63.0.
 - **A chart written in Markdown.** An agent shows numbers as a chart by
-  writing a markvis 2 block — a fenced ```` ```chart ```` (or `markvis`, `vis`)
+  writing a markvis 2 block — a fenced ` ```chart ` (or `markvis`, `vis`)
   block: header lines (`type`, `title`, `x`, `y`, `series`, `unit`,
   `layout`…), a blank line, the data as CSV or a GFM table, several series in
   long form. `crucible.charts` (neutral) reads it (`parse_chart`, `Chart`,
@@ -427,7 +452,7 @@ _Nothing yet._
   `cwd=` on `scope_for`; a table over every `TurnOutcome` needs
   `OFF_SCHEMA`.
 - **A conversation runs on the model it is entitled to.** `Entitlement(model=
-  "provider/model")` runs the conversation on that model — the agent's own or
+"provider/model")` runs the conversation on that model — the agent's own or
   one of its profile's `runtime.models` (new), each a `provider/model` or
   `{model, credential}`; a model named in neither ends the turn before it
   starts (`ModelNotAllowed`, the notice `model_not_allowed`). `credential`
@@ -486,6 +511,7 @@ _Nothing yet._
   "trying again now"); a retry lost too is not tried again.
 
 ## v0.59.0 — 2026-11-28
+
 - **Two tools where there was one with a switch.** `ask_agent` waits for the
   trusted agent's answer, always; `ask_agent_later` returns the task id at
   once for `await_agents`, and exists only where somebody reads the
@@ -523,7 +549,7 @@ _Nothing yet._
   nothing was there). An OAuth refresh the provider refuses revokes the
   access token still alive before the record goes.
 - **A provider's connections, listed.** `Connections.accounts_at(provider,
-  connected_before=)` and `ConnectionStore.list_connections_at` list
+connected_before=)` and `ConnectionStore.list_connections_at` list
   everyone connected at a provider, oldest connect first, for an application
   that ends connections by rule — a session past its time, an account of
   somebody who left.
@@ -549,6 +575,7 @@ _Nothing yet._
   reads between turns denies `CAP_READ_LATER`.
 
 ## v0.58.0 — 2026-11-26
+
 - **`ask_agent` waits by default.** A trusted task ends with the turn that
   asked, so a model that asked without waiting and promised to come back had
   its task called off a second after it answered, and nobody knew. `wait`
@@ -570,7 +597,7 @@ _Nothing yet._
   failure that matches moves the turn to the fallback models as a retried
   one does (`RUNTIME_FALLBACK_ON` to the process, read by
   `extension/fallback.ts`). The default is LiteLLM's `There are no healthy
-  deployments`; `[]` turns it off.
+deployments`; `[]` turns it off.
 - **A stalled turn that the fallback models never see is warned about.**
   `idle_timeout` ends a silent turn before the runtime's own request timeout
   (`httpIdleTimeoutMs`, 300 s unless set) fails the request, so a model that
@@ -585,7 +612,7 @@ _Nothing yet._
   such a line — a task's text with one in it — lost the event, and with
   `message_end` the answer.
 - **A trusted task may outlive the asker's turn.** `trusted_agents.<name>.
-  outlives_turn: true` lets a task not awaited go on once the asker's turn
+outlives_turn: true` lets a task not awaited go on once the asker's turn
   ends — "I have passed it on and will report back" becomes true. The task
   loses its link to the turn (its steps show nowhere, a card finds nobody to
   answer) and its answer comes back as a turn of the asker's, as a delegated
@@ -608,7 +635,7 @@ _Nothing yet._
   — the latest remark or call and how many calls so far — and with an id adds
   the same to a running task; `cancel_delegation` calls off `ask_agent`'s
   tasks too. For the application's own panel: `running_for(agent,
-  conversation_id)` and `call_off(task_id)` on the service, `DelegationView`
+conversation_id)` and `call_off(task_id)` on the service, `DelegationView`
   with `task`, `trusted`, `progress` and `calls`,
   `DelegationStore.list_delegations(agent, conversation_id=, running_only=)`.
   The progress is recorded by `DelegationTurnTracer(links, turns, progress)`,
@@ -655,7 +682,7 @@ _Nothing yet._
   name held. It is `done` now, as it is when the run ends.
 
   **Breaks:** a `TaskStore` of your own needs `count_tasks(agent=None, *,
-  conversation_id=None)`, `complete_run(..., busy_since="")`, the
+conversation_id=None)`, `complete_run(..., busy_since="")`, the
   `TaskRecord.busy_since` column, and `find_task` leaving `done` out; the
   SQLite index `idx_tasks_name_in_conversation` is replaced by
   `idx_tasks_name_held` on open.
@@ -776,7 +803,7 @@ _Nothing yet._
   client's model.** v0.55.0 put `{conversation, state}` in every result's
   `structuredContent`, and a client that finds one hands its model that
   alone — Codex and Claude Code both do — so the model read `{"state":
-  "done"}` and never the answer, nor the word to call `wait_agent`. No
+"done"}` and never the answer, nor the word to call `wait_agent`. No
   result carries `structuredContent` now; the conversation stays the last
   line of the text (`Conversation: <handle>`) and, for a program,
   `_meta["crucible/conversation"]`. **Breaks:** a program that read the
@@ -825,7 +852,7 @@ _Nothing yet._
   `conversation_argument`; the `Store` port grows `McpTurns` (one table,
   seven methods); `AuthorizationServer(grant_ttl_s=)` is `grant_idle_s`
   and `grant_max_s`, and `subject_of` is `async (connected, request) ->
-  SignedIn | web.StreamResponse` — a `(subject, username)` tuple is refused
+SignedIn | web.StreamResponse` — a `(subject, username)` tuple is refused
   as no sign-in; `GatewayCall` takes `wait_turn=` and `turn_id=`.
 
 ## v0.54.0 — 2026-11-19
@@ -905,7 +932,7 @@ _Nothing yet._
   such a provider answers with the address of a form the engine serves
   (`Connections(credential_form_url=)`, `CallbackServer` at `/connect/{state}`):
   the person pastes the credential, `finish_with_credential(state,
-  credential, csrf)` validates it and keeps it as any grant — sealed, the
+credential, csrf)` validates it and keeps it as any grant — sealed, the
   person's, handed to tools as the token of their grant, forgotten on a
   refusal — never refreshed and never revoked by the engine
   (`Disconnection.revocable` is False: it goes on working at the system until
@@ -914,7 +941,7 @@ _Nothing yet._
   own (a post without it did not come from a form the engine drew: `forged`,
   and the link is spent), posts nowhere but to the engine, takes a small
   body, and the credential is never logged, audited or shown again; `impi
-  doctor` warns when a credential provider has `CONNECTION_MATCH_EMAIL__`
+doctor` warns when a credential provider has `CONNECTION_MATCH_EMAIL__`
   off, the form's word being the only guard then.
   The form is the application's to draw beside the outcome page
   (`CallbackPage.form(CredentialForm)`; the plain page draws one). `impi`:
@@ -954,7 +981,7 @@ _Nothing yet._
   (`SLACK_AGENT_SESSIONS`) is set in a direct message only: in a channel's
   thread "processing" and the Stop button were everyone's who read it.
   **Breaks:** `TurnStopper.stop`/`StoppableSink.stop(conversation_id, *,
-  gateway="", user_id="")` return `TurnStop` (`crucible.ports.chat.flow`,
+gateway="", user_id="")` return `TurnStop` (`crucible.ports.chat.flow`,
   where it now lives — `crucible.interactions.results` keeps only the
   answers) instead of a bool; a ws `cancel` frame and the http `/cancel`
   body still say `cancelled: true|false`;
@@ -991,7 +1018,7 @@ _Nothing yet._
   the thread, on the gateway they spoke through — where the chat client can
   (`WhisperedCards`, `crucible.ports.chat.client`: `whisper_confirmation`;
   the Slack and Mattermost clients do). **Breaks:** the word for "to one
-  person inside a conversation" is *whisper* throughout: `PrivateNotices` is
+  person inside a conversation" is _whisper_ throughout: `PrivateNotices` is
   `WhisperedNotices`, `post_private_notice` is `whisper_notice`,
   `PRIVATE_LINK_LABEL`/`PRIVATE_LINK_ACTION_ID` are
   `WHISPER_LINK_LABEL`/`WHISPER_LINK_ACTION_ID` — "private" read as a direct
@@ -1135,11 +1162,11 @@ _Nothing yet._
   answering from the last conversation. The key is now the port's —
   `per_conversation_key(asker, conversation_id)` in
   `crucible.ports.delegation`, fixed — and `EngineDelegationService.forget(asker,
-  conversation_id)` (`control=` the runtime) calls off the tasks still running
+conversation_id)` (`control=` the runtime) calls off the tasks still running
   from the conversation (`conversation_forgotten`) and resets the memory of
   every such agent asked from it, answering with their names. `impi` wires
   `control`; it starts no conversation over while it runs, and `impi sessions
-  delete` now takes the asked agents' conversations along with the one it
+delete` now takes the asked agents' conversations along with the one it
   deletes.
 
 ## v0.48.2 — 2026-11-07
@@ -1270,7 +1297,7 @@ _Nothing yet._
   where the asked agent's confined process can read them and the asker's turn
   cannot rewrite them.
   For an application: `EngineDelegationService(presence, sessions, directory,
-  store, dispatcher, DelegationChatClient, …)` in `crucible.interactions.delegation`,
+store, dispatcher, DelegationChatClient, …)` in `crucible.interactions.delegation`,
   the `DelegationStore` facet (`DelegationRecord`, a `delegations` table or
   collection, `end_delegation` the one step out of running), `DelegatedTurnChat`,
   `FilePreview` and the attribute names in
@@ -1361,7 +1388,7 @@ _Nothing yet._
   `ApprovalCard.display_name` carries the name; the http `confirmation`
   event has it as `displayName`.
 - **Tools the model is not told about until it asks.** `Entitlement(deferred=
-  …)` names the tools of a conversation whose declaration is held back: they
+…)` names the tools of a conversation whose declaration is held back: they
   stay the conversation's (the allowlist and the tool server's door are the
   whole set) but are left out of every request to the model, which is given
   the runtime's `tool_search` and a line naming what can be loaded, and loads
@@ -1379,7 +1406,7 @@ _Nothing yet._
 ## v0.44.0 — 2026-11-01
 
 - **Whether a turn may run at all, as the application says.** `AgentFlow(
-  admission=)` takes a `TurnAdmission` (`crucible.ports.admission`) asked
+admission=)` takes a `TurnAdmission` (`crucible.ports.admission`) asked
   from the message that opens a turn, once per author, every turn — synthetic
   messages included, so the rule decides what a run with nobody behind it
   gets. `None` admits; `NotAdmitted(text, link, label)` does not: nothing
@@ -1397,7 +1424,7 @@ _Nothing yet._
   not; the recipe is in building-an-app.md and connections.md.
 - **A word to one person in a conversation.** Chat clients may implement
   `PrivateNotices.post_private_notice(ref, user_id, text, *, code, link,
-  label)`; the bundled four do — an ephemeral post with a URL button on Slack,
+label)`; the bundled four do — an ephemeral post with a URL button on Slack,
   with a markdown link on Mattermost, a journal event and a frame with `link`
   and `label` on http and ws. The flow uses it for a turn not admitted; a
   client without it is told the text in the open and the link is kept back.
@@ -1426,7 +1453,7 @@ _Nothing yet._
   fresh one); the agent image loads the extension beside the bridge and the
   fallback, inert without the variable — an image built before this release
   has no guard to load, so the setting does nothing there until `impi agent
-  sync` rebuilds it. The engine's `LoopGuard` (cascades between agents) is
+sync` rebuilds it. The engine's `LoopGuard` (cascades between agents) is
   unchanged and always on.
 - **Fixed: a task with `on_missed: skip` never ran.** The skip was applied to
   every occurrence, punctual ones included, so such a task was recorded
@@ -1604,7 +1631,7 @@ _Nothing yet._
   channel's — on that gateway; a `/stop` typed in a channel still does not
   reach a thread of it.
 - **The Slack Home hook publishes its own view.** `SlackHome.opened(user_id,
-  tab, publish)` is handed `views.publish` for the person who opened the Home
+tab, publish)` is handed `views.publish` for the person who opened the Home
   (`PublishHome`) and publishes what it wants: `private_metadata`, and another
   view when Slack answers `invalid_blocks`. **Breaks:** `opened` took two
   arguments and returned blocks; it now takes `publish` and returns nothing.
@@ -1676,7 +1703,7 @@ _Nothing yet._
   menu on Mattermost too; a Slack menu has nowhere to put it), at most
   `ACTION_DATA_MAX` characters, and brought back with the click as
   `IncomingMessage.click` (`Click(action_id, data,
-  interaction_id)`), beside the text the agent hears (`value`) and shown to
+interaction_id)`), beside the text the agent hears (`value`) and shown to
   nobody. After a click the message says what the person saw on the control
   (`Selected: Approve` in chat, `You chose: Approve` in the http journal —
   the label) instead of the agent's value; Mattermost
@@ -1854,7 +1881,7 @@ _Nothing yet._
   that speak or post to the person (`Tool.speaks_to_user` or the new
   `Tool.posts_to_user`). `GatewayAddress`, `SessionConversation` and
   `ToolContext` gain `direct`; a tool that checked `conversation_kind ==
-  KIND_DM` to act as the person should check `direct`. `MattermostGateway`,
+KIND_DM` to act as the person should check `direct`. `MattermostGateway`,
   `SlackGateway`, `HttpHub`, `WsHub` and `InternalRoutes` take `keying=`;
   without it the platform's id, as before.
 
@@ -1918,7 +1945,7 @@ _Nothing yet._
 - **Fixed: a confirmation card on a conversation's first turn could not be
   answered by the person who asked.** Who may answer a card is the person whose
   turn it is, as a person of the gateway they wrote from — but the record's
-  gateway was written when a turn *ended*, so during the first turn it was
+  gateway was written when a turn _ended_, so during the first turn it was
   empty and the click from Slack was judged as another person's; on later turns
   it named the previous turn's gateway. The speaker's gateway is now recorded
   with the speaker when their message arrives. Tools that address the
@@ -1941,7 +1968,7 @@ _Nothing yet._
   the entry always asks, a new `safe:` list (`impi mcp add --safe PATTERN`)
   never does; of the rest, every tool of an untrusted server asks, and a
   trusted server's annotations decide with the protocol's defaults. `impi mcp
-  add`, `show` and `refresh` mark each tool `needs confirmation` and say how
+add`, `show` and `refresh` mark each tool `needs confirmation` and say how
   many are.
 - **Changed: a long or multi-line argument on an MCP tool's card is shown
   whole.** Each argument was one line cut at 200 characters, so a script or a
@@ -1952,8 +1979,8 @@ _Nothing yet._
   the life of the process.** Every `MCP_RECHECK_S` seconds (300; `0` for no
   timer), not more often than the server's own `ttlMs` allows; at once when a
   server on stdio sends `notifications/tools/list_changed`; and at `impi
-  reload`, which reads the snapshots from disk again — so after `impi mcp
-  refresh` a reload, not a restart, adopts the review and hands a withdrawn
+reload`, which reads the snapshots from disk again — so after `impi mcp
+refresh` a reload, not a restart, adopts the review and hands a withdrawn
   server's tools back (`ToolWiring.restore`). A drift found later withdraws
   the tools then, said once; a trusted server's snapshot follows at every
   check. An unreachable server is said once, and once more when reached again.
@@ -1996,8 +2023,8 @@ _Nothing yet._
   pinned in `_mcp/<name>.lock.json` when it is declared; an `untrusted` server
   (the default) whose tools changed has them withdrawn at start until someone
   reviews and runs `impi mcp refresh` (the startup log says `mcp: <server>(<n>
-  tools, <trust>[, unreachable][, withdrawn])`, and `ERROR mcp <server>: its tools
-  differ from the reviewed snapshot`), a `trusted` one has its snapshot follow.
+tools, <trust>[, unreachable][, withdrawn])`, and `ERROR mcp <server>: its tools
+differ from the reviewed snapshot`), a `trusted` one has its snapshot follow.
   A header may be the person's own token (`${connection:<provider>}`), fetched
   per call, in a direct message with the person only (the rule the connection
   tools keep), and only over https; a server's entry may name secrets of the
@@ -2053,9 +2080,9 @@ _Nothing yet._
   time). A tool call is served within the gateway the conversation is
   in (`not available through this gateway` for a channel-admin tool asked for
   from Slack), with that gateway's admin client. **Breaks:** `AgentSink(sink,
-  gateways, default)` replaces `AgentSink(sink, chat)`; `AgentPresence.poster`
+gateways, default)` replaces `AgentSink(sink, chat)`; `AgentPresence.poster`
   takes a gateway; `AgentUnit.gateway` is `gateways`; `impi.gateways.
-  resolve_gateways` returns a list and `resolve_gateway` the default's;
+resolve_gateways` returns a list and `resolve_gateway` the default's;
   `ToolWiring.enroll(..., gateway=)` once per gateway, with `gateway_admins`
   and `gateway_caps` beside `admins`/`caps`; `SessionStore` gains
   `set_gateway_address` and `touch(gateway=)`, and `SessionRecord`
@@ -2139,7 +2166,7 @@ _Nothing yet._
   cuts it. **Breaks:**
   `LLM_FALLBACK_MESSAGE` is gone (`TIMEOUT_MESSAGE` and `STALLED_MESSAGE` take
   its place); a `SessionStore` of your own needs `set_cut_short(agent,
-  conversation_id, note)`; the sqlite schema gains `sessions.cut_short`
+conversation_id, note)`; the sqlite schema gains `sessions.cut_short`
   (migrated on open).
 - **An answer the model's length limit ended is said to be, not called
   empty.** A run that ended on the limit (`stopReason: length` — eight
@@ -2245,7 +2272,7 @@ _Nothing yet._
   file's contents or a tool's result — is information. The quoting, the
   per-turn codes and the escaping are unchanged.
 - **The end-to-end install can test an update.** `make e2e-install
-  UPDATE_FROM=v0.24.0` installs that release, runs `impi update` with that
+UPDATE_FROM=v0.24.0` installs that release, runs `impi update` with that
   release's own wrapper to the newest tag, and asserts that every rebuilt
   service runs in a new container, that one engine runs, that the schema moved
   and that the version was recorded; the live-model leg also puts a reaction
@@ -2256,7 +2283,7 @@ _Nothing yet._
 - **Four small things applications asked for.** A gate of an application's
   own can refuse to ask at all: `ToolApproving.confirm` may answer
   `NotAsked(reason)` (`crucible.approvals`) and the model hears `not asked:
-  <reason>. Tell the user, and do not retry` — a fact about the gate, apart
+<reason>. Tell the user, and do not retry` — a fact about the gate, apart
   from the three `ConfirmOutcome` refusals that are facts about a person. A
   confirmation card carries the preview's title and the tool's id as fields
   of their own (`ApprovalCard.title`, `.tool`; `title` and `tool` on the http
@@ -2321,7 +2348,7 @@ _Nothing yet._
   The runtime's allowlist is narrowed, the process advertises from a manifest
   of the conversation's own (`tool-manifests/<agent>/<session>.json`), and the
   tool server refuses a call for a tool outside the set — `not available in
-  this conversation` — once the session is proven, whatever the process
+this conversation` — once the session is proven, whatever the process
   claims. The entitlement may change between turns: the runtime restarts a
   conversation's process whose profile is not the one it was started with
   (`spawn_fingerprint`) and resumes its memory from disk, which also means a
@@ -2372,7 +2399,7 @@ _Nothing yet._
   (`nobody answered the confirmation in time, so the call did not run` — not a
   refusal: ask the person for their approval when they are back, or go on with
   what needs none; do not retry now) and nobody to ask (`cannot be confirmed
-  here: there is nobody to ask`). The ledger and the card said which all
+here: there is nobody to ask`). The ledger and the card said which all
   along; now the model hears it too. **Breaks:** `ToolApproving.confirm`
   returns a `ConfirmOutcome` (`crucible.approvals`) instead of a `bool` — an
   application with its own gate returns `ALLOWED`, `DENIED`, `UNANSWERED` or
@@ -2411,7 +2438,7 @@ _Nothing yet._
     tool waits on a person; `"off"` in the runtime's own `settings.json`
     (`PI_CODING_AGENT_DIR`) stops it.
   - Its interactive screen (`impi escape`) is fullscreen by default.
-  **Breaks:**
+    **Breaks:**
   - the engine needs `pi` 1.0.4 or later (`--no-mcp`): a `PI_BIN` of your own
     pointing at an older `pi` fails every turn;
   - `pi` 1.0.3 renamed the `azure-openai-responses` provider to `azure` —
@@ -2480,6 +2507,7 @@ _Nothing yet._
     and says how it went in a short page (`start_again=` is what it tells a
     person to do when it did not); its access log is off (aiohttp's would
     print the state and the code), and the page sends no referrer.
+
 - **People connect their own GitLab (or any OAuth 2.0) account in a direct
   message, and an agent acts as them** (impi; [docs/connections.md](docs/connections.md)).
   A provider is the `CONNECTION_*__<NAME>` family — `CLIENT_ID`,
@@ -2539,7 +2567,7 @@ _Nothing yet._
   agent, stays a channel.
 - **An application can keep its own settings families from an agent's
   environment.** `Settings.APP_SECRET_PREFIXES`, `FsProfileStore(
-  app_secret_prefixes=…)` and `check_inherited_env(…, reserved=…)` refuse
+app_secret_prefixes=…)` and `check_inherited_env(…, reserved=…)` refuse
   them as a pattern beside the engine's own.
 - **A tool knows what kind of conversation it was called from**
   (`ToolContext.conversation_kind`, from `SessionConversation.kind`): `dm`,
@@ -2583,11 +2611,12 @@ _Nothing yet._
   writable — on a read-only root, every turn fails there.
   **Breaks:** `impi.app.prepare_conversation_memory` is gone; call
   `prepare_runtime_storage`.
+
 - **A tool is told its conversation's files directory, and the tool server
   asks about a conversation once.** `ToolContext.files_dir` is where what
   people sent in the conversation was saved. The tool server fills it, with
   `channel_id` and `user_id`, from one `conversation_resolver(agent,
-  runtime_session_id)` returning a `SessionConversation`
+runtime_session_id)` returning a `SessionConversation`
   (`crucible.ports.conversation`) — one read of the session record per call,
   and nothing for a session that is not the calling agent's.
   `conversation_lookup(attachments, store)` (`crucible.conversation_files`) is
@@ -2599,7 +2628,7 @@ _Nothing yet._
   **Breaks:** `ToolServer`/`ToolWiring.build_server` take
   `conversation_resolver=` instead of `session_resolver=` (and the
   `SessionResolver` type is gone): pass `conversation_lookup(attachments,
-  store)`, or wrap your own lookup to take the agent and return a
+store)`, or wrap your own lookup to take the agent and return a
   `SessionConversation`.
 - **The runtime hands a process's paths back when the process ends.**
   `ProcessScopes.release(agent, scope)` is called once a process has ended or
@@ -2614,6 +2643,7 @@ _Nothing yet._
   **Breaks:** `AgentProcessScopes(has_process=…)` and `PiRuntime.has_process`
   are gone, and an implementation of `ProcessScopes` of your own needs a
   `release` method.
+
 - **A closed confirmation says its verdict as a code.** `ApprovalCard` has
   `verdict` (`allowed_once`, `allowed_for`, `denied`, `expired`, `withdrawn`;
   `""` while it still asks) and `grant_s`, set on every card the tool gate and
@@ -2659,8 +2689,9 @@ _Nothing yet._
   The engine and the broker install the filter on their log at startup. A
   card's click is now logged as `card <first characters>…` rather than as
   `token=…`.
+
 - **An agent can name fallback models.** `runtime.fallback_models:
-  [provider/model, …]` in `agent.yaml`, `DEFAULT_FALLBACK_MODELS` for every
+[provider/model, …]` in `agent.yaml`, `DEFAULT_FALLBACK_MODELS` for every
   agent, `AGENTS_FALLBACK_MODELS__<AGENT>` to override one. When the agent's
   model fails the way a service fails — overloaded, rate-limited (429), 5xx,
   unreachable — the turn
@@ -2678,6 +2709,7 @@ _Nothing yet._
     new conversation's session notice at DEBUG, a switch at INFO.
 
   Agent images change (`impi update` rebuilds them).
+
 - **The tool trace no longer sits in the conversation's own stream.** In a
   direct message or a channel the "Running N tools" message now goes into a
   thread under the message the turn answers; the reply stays where it was. In
@@ -2948,7 +2980,7 @@ _Nothing yet._
   request, and warns about a named extension that is not there.
 - **A setting the engine cannot load is one line, not a traceback.** The
   `impi` commands report each bad value under its own key (`✘ settings:
-  RUNTIME_EXTENSIONS: '../x' is not an extension name …`); `RUNTIME_EXTENSIONS`,
+RUNTIME_EXTENSIONS: '../x' is not an extension name …`); `RUNTIME_EXTENSIONS`,
   `RUNTIME_ENV` and its axes are now checked as the settings load, like the
   rest.
 - **`impi health` says how each agent is confined.** A line with the
@@ -2960,7 +2992,7 @@ _Nothing yet._
 - **An agent's container stops when asked.** Its host ran as PID 1, which
   ignores SIGTERM, so a stop waited out the grace period and killed the
   runtime mid-write; the agent services now run with an init (`impi agent
-  sync` writes it).
+sync` writes it).
 - **The host's token no longer reaches the agent's process.** The agent's
   host handed its whole environment to the runtime it started,
   `RUNTIME_RELAY_TOKEN` included — enough for the agent's shell to ask its
@@ -3081,7 +3113,7 @@ _Nothing yet._
   on — `timeout`, `busy`, `quota`, `credentials`, `context`,
   `runtime_unavailable`, `agent_error`, `empty_answer`. Chat gateways show the
   sentence as before. (For applications on the library: `post_notice(...,
-  code=)` and `notice_for(error)`.)
+code=)` and `notice_for(error)`.)
 - **Fixed: a process of one conversation could name another.** The tool
   server identified the caller by the agent's token alone, and every
   conversation's process of that agent holds the same one — so anything with
@@ -3250,7 +3282,7 @@ _Nothing yet._
 
 - **For applications built on `crucible`: two import paths moved.** The SQLite
   backend is a package of its own — `from crucible.store.sqlite import
-  SqliteSessionStore`, where it was `crucible.store.sessions` — laid out the
+SqliteSessionStore`, where it was `crucible.store.sessions` — laid out the
   way `store/mongo/` already was, so the two backends read alike and neither is
   the other's reference. And the helpers that make caller-written text safe to
   render — `one_line`, `code_span`, `code_block`, `command_line`, and the new
@@ -3268,13 +3300,13 @@ _Nothing yet._
   nothing said why.** A Docker daemon older than 29.0 restores containers in no
   particular order, and the broker lives inside the store's network namespace:
   reached first it is refused at creation (`cannot join network namespace of a
-  non running container`), and no restart policy retries a container that
+non running container`), and no restart policy retries a container that
   never ran (moby #50326, fixed in Docker Engine 29.0). That order is the
   daemon's to keep and `impi` cannot impose it; what it does now is name it.
   `impi doctor` reports the runtime's version, says when it is a Docker before
   29.0 with the store on, and lists every container of the deployment that
   exists but is not running — with the daemon's own error and the fix, `impi
-  start`, which applies the order the daemon lacks and is safe on a stack that
+start`, which applies the order the daemon lacks and is safe on a stack that
   is already up. An engine container that did not come back gets the same line.
 - **Fixed: the unattended unlock lost the same race.** A broker with
   `WARD_UNSEAL_KEY_FILE` / `WARD_SECRET_ID_FILE` made one attempt at startup,
@@ -3547,6 +3579,7 @@ _Nothing yet._
   which would drop exactly the renderer isolation that matters when the renderer
   is parsing a stranger's HTML. The seccomp profile relaxes the four `CLONE_NEW*`
   flags that needs and nothing else.
+
 - **`impi skill install --bundled <name>`** installs a skill that ships with
   impi, without a path to type. The first one is **web-browsing**. The
   `install_skill` tool takes the same `bundled` flag, so the support agent can
@@ -3599,8 +3632,9 @@ _Nothing yet._
   hands a credential back — `rotate` and `cert` stay in the CLI. Every action
   lands in the ledger with the user id that did it, and a policy change with what
   it changed: `impi ward audit --kind operator`.
+
 - **A secret can be automatic for one command.** `impi ward policy set … --auto
-  'python kadence.py *'` serves that command without a card and sends a notice
+'python kadence.py *'` serves that command without a card and sends a notice
   instead; a run of them folds into the one message rather than filling the
   conversation. Everything the rules do not cover still asks. The middle that was
   missing: a policy could ask every time or never ask, and an agent running one
@@ -3613,6 +3647,7 @@ _Nothing yet._
   `secret-exec` runs exactly what it declared; it does not bind anything else in
   the agent's container, and an agent that can write files can rewrite the script
   a rule allows.
+
 - **The docs now say what being an approver means.** It was always true and never
   written: an approver can tell an agent to run something and then approve the
   card that arrives, so the list is effectively access to every secret some agent
@@ -3628,6 +3663,7 @@ _Nothing yet._
   **Existing deployments:** move `operator.crt` and `operator.key` from
   `~/.impi/certs` to `~/.impi/operator` (copy `ca.crt` too, leaving the original
   in place) and delete them from the first. Anything else keeps working.
+
 - **`impi ward audit` shows what operators did**, not only what agents asked for;
   `--kind secret` / `--kind operator` narrows it.
 
@@ -3655,12 +3691,12 @@ _Nothing yet._
   the first sign of a sealed store was an agent being refused.
 - **An answered approval card keeps the command it approved.** "assistant was
   allowed github-token for 15 minutes" does not say what for; `gh release create
-  v1.2.0` does, and the card is the history somebody reads months later.
+v1.2.0` does, and the card is the history somebody reads months later.
 
 ## v0.12.0 — 2026-08-24
 
 - **Secrets an agent can use but never read.** An agent runs `secret-exec --env
-  GITHUB_TOKEN=vault://github-token -- gh release create …`; you get a card in
+GITHUB_TOKEN=vault://github-token -- gh release create …`; you get a card in
   chat showing the agent, the secret, the reason and the exact command, and
   answer **Allow once**, **Allow for…** (1 min to 1 hour) or **Deny**. On an
   approval the value is injected straight into that child process — it never
@@ -3681,6 +3717,7 @@ _Nothing yet._
   be mapped by guessing names. Off by default; the installer asks. See
   [docs/secrets.md](docs/secrets.md), which is explicit about what this protects
   against and what it does not.
+
 - **`impi ward …`** — `init`, `unlock`, `status`, `set`, `ls`, `rm`, `policy`,
   `grants`, `revoke`, `audit`, `cert`.
 - **Turning the secret store on in a deployment that already runs** takes a few
@@ -3761,7 +3798,7 @@ _Nothing yet._
   task list it cannot read describes one anyway. It now answers for itself and
   says how to turn scheduling on.
 - **Fixed: session cleanup pointed at the wrong database.** `python -m
-  crucible.sessions_cli` resolves the inventory with the library's own default
+crucible.sessions_cli` resolves the inventory with the library's own default
   filename, so against an impi deployment it opened a file nobody writes and
   reported an empty stand — including in the documented recovery from a picture
   the model backend refuses. There is now `impi sessions list|delete|purge-idle`
@@ -3779,7 +3816,7 @@ _Nothing yet._
 - Smaller things: no redundant **Details** button inside a task's own detail
   view; `impi task status` prints times the way every other surface does;
   `impi task rm` with no terminal to ask on refuses instead of raising; `make
-  run-bg` appends to the engine log instead of truncating the evidence for
+run-bg` appends to the engine log instead of truncating the evidence for
   whatever prompted the restart.
 
 ## v0.8.0 — 2026-08-08
@@ -3820,12 +3857,12 @@ _Nothing yet._
   a successful update.** Two faults in the wrapper, both reported against 0.7.0:
   it replaced itself with a `cp` over the file bash was still reading, so the
   shell resumed at its old byte offset inside new content (`syntax error near
-  unexpected token`, printed after the update had already succeeded, hiding the
+unexpected token`, printed after the update had already succeeded, hiding the
   real exit code) — the new wrapper is now installed by rename, which leaves the
   running shell on its own inode. And every readiness check
   (`compose logs | grep -q "app built:"`) was unable to return success: `grep -q`
   stops at the first match, the compose process writing into the pipe dies of
-  SIGPIPE, and `set -o pipefail` reports *that* as the pipeline's status. So
+  SIGPIPE, and `set -o pipefail` reports _that_ as the pipeline's status. So
   `impi doctor` claimed the engine never started while it was running fine, and
   the update's wait loop ran its full 30 iterations before offering a rollback of
   a healthy engine.
@@ -3864,7 +3901,7 @@ _Nothing yet._
   merged after impi's own files on every call. Until now the only place to add
   one was `IMPI_COMPOSE_FILES` in `compose.env`, which the updater regenerates
   (it has to: a release may add an overlay), so the next update would have
-  dropped it. That key is gone: `compose.env` records the *intent*
+  dropped it. That key is gone: `compose.env` records the _intent_
   (`IMPI_MM_MODE`, `IMPI_COMPOSE_ROOTLESS`) and the file list is derived from it,
   leaving nothing to rewrite. An existing installation is migrated on the next
   wrapper call, and any file it had added by hand is named with the command to
@@ -3873,7 +3910,7 @@ _Nothing yet._
 ## v0.6.1 — 2026-08-05
 
 - **Fixed: every dropdown crashed on Slack.** `block_id` is a property of a
-  Block Kit *block*, and the renderer put it on the menu *element* — Slack
+  Block Kit _block_, and the renderer put it on the menu _element_ — Slack
   rejected the whole message (`invalid additional property: block_id`), so
   `ask_user_select`, the people/channel pickers and the `/skills` card menus all
   failed on that gateway; buttons and modal forms were unaffected. The token now
@@ -3934,7 +3971,7 @@ _Nothing yet._
 ## v0.4.3 — 2026-08-03
 
 - **Fixed: co-deploying Mattermost failed on Apple Silicon** with `no matching
-  manifest for linux/arm64` — Mattermost ships amd64 images only (no tag has an
+manifest for linux/arm64` — Mattermost ships amd64 images only (no tag has an
   arm64 manifest). The service now pins `platform: linux/amd64` so an ARM host
   emulates it, its health start-period allows for the slower emulated boot, and
   the installer says so up front on an ARM machine.

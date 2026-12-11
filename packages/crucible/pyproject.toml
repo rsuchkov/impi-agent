@@ -30,15 +30,15 @@ dependencies = [
 # installing this is a choice, not a tax on everyone. 4.9 is the floor because
 # `AsyncMongoClient` arrives there; earlier releases have no async API in the
 # package, and the engine is async throughout.
-mongo = [
-    "pymongo>=4.9",
-]
+mongo = ["pymongo>=4.9"]
+# The third inventory backend, PostgreSQL, for a deployment that already runs
+# a Postgres server. Optional for the same reason as Mongo, and unlike Mongo not
+# in the engine's default image either.
+postgres = ["asyncpg>=0.30"]
 # People's own accounts at OAuth providers: their tokens are sealed at rest
 # with Fernet (crucible.connections.sealing). Optional for the same reason as
 # Mongo — an application that connects no accounts carries no cryptography.
-connections = [
-    "cryptography>=43.0",
-]
+connections = ["cryptography>=43.0"]
 otel = [
     "opentelemetry-exporter-otlp-proto-http>=1.27",
     "opentelemetry-sdk>=1.27",
@@ -47,9 +47,7 @@ otel = [
 # Monty — a Python interpreter of its own, in a worker process the engine
 # confines — that calls the agent's read-only tools. Optional because the wheel
 # carries a 36 MB binary an application that offers no programs need not.
-run-python = [
-    "pydantic-monty>=1.7,<2",
-]
+run-python = ["pydantic-monty>=1.7,<2"]
 
 [project.scripts]
 # run_python's worker, started through the confinement launcher

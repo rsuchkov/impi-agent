@@ -12,6 +12,10 @@ import pytest
 from crucible.ports.mcp_grants import McpAuthRequest, McpGrant
 from tests.conftest import BACKENDS, backend_for
 
+# Builds its backend with backend_for rather than `stores`, so it says itself
+# that it belongs to the store suite.
+pytestmark = pytest.mark.store
+
 T0 = "2026-10-10T12:00:00+00:00"
 T1 = "2026-10-10T12:10:00+00:00"
 T2 = "2026-10-11T00:00:00+00:00"

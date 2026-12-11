@@ -1,0 +1,62 @@
+# Overlay: the inventory on PostgreSQL instead of a SQLite file. An axis of its
+# own, like compose.mongo.yaml — use one of the two, not both.
+#
+# What this buys is what the Mongo overlay buys, and no more: the ENGINE stops
+# owning the state it cannot afford to lose. Conversation memory stays in the
+# runtime's own session files under the agents' volumes. See docs/storage.md.
+#
+# Unlike Mongo's driver, asyncpg is not in the engine's image by default: this
+# overlay asks the build for it (IMPI_EXTRAS below), so bring it up with
+# `--build` the first time. An image built without the overlay has no asyncpg,
+# and the engine says so at start rather than in the middle of a turn.
+#
+# The password is the operator's to make and keep: set IMPI_POSTGRES_PASSWORD in
+# compose.env (`openssl rand -hex 24` — hex, so it needs no escaping in the URL
+# below). It is only ever used inside the deployment's network: the database
+# is on `default` and publishes nothing to the host. An operator who wants a
+# shell can `compose exec postgres psql -U impi`.
+
+services:
+  postgres:
+    image: docker.io/library/postgres:17
+    restart: unless-stopped
+    # Nothing published: see above. Adding a ports: line here puts the whole
+    # inventory on the host's network interface.
+    environment:
+      POSTGRES_USER: impi
+      POSTGRES_PASSWORD: "${IMPI_POSTGRES_PASSWORD:?set in compose.env, e.g. openssl rand -hex 24}"
+      # The database the engine opens by default (its own name). A DB_NAME set
+      # in conf/.env must name a database that exists on this server.
+      POSTGRES_DB: impi
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    # Over TCP, not the socket: on its first start the image runs a temporary
+    # server on the socket only, which would pass before the real one is up.
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "impi", "-d", "impi"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  impi:
+    build:
+      args:
+        IMPI_EXTRAS: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # What this overlay creates, and nothing else: the kind of database and
+      # where it is. DB_NAME is an ordinary engine setting — leave it and the
+      # engine uses its own name, which is the database made above.
+      STORE_BACKEND: postgres
+      DB_URL: "postgresql://impi:${IMPI_POSTGRES_PASSWORD:?set in compose.env}@postgres:5432/"
+
+volumes:
+  postgres-data:

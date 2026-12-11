@@ -11,12 +11,13 @@ ordering trick instead of a transaction, and both say so.
 from __future__ import annotations
 
 import asyncio
-import re
 from dataclasses import MISSING, fields
 from typing import Any, TypeVar
 
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.asynchronous.database import AsyncDatabase
+
+from crucible.store.base import check_collection_prefix
 
 T = TypeVar("T")
 
@@ -47,23 +48,6 @@ MCP_TURNS = "mcp_turns"
 # so there is nothing to choose between.
 HEARTBEAT_ID = 1
 
-# What a collection prefix may be made of. Mongo itself allows more; this keeps
-# a prefix something a person can read in a collection list and type into a
-# shell without quoting.
-_PREFIX = re.compile(r"[A-Za-z0-9_-]*")
-
-
-def check_prefix(prefix: str) -> str:
-    """The prefix, or a ValueError that says what is wrong with it — at
-    composition, not from the first query that creates a collection."""
-    if not _PREFIX.fullmatch(prefix):
-        raise ValueError(
-            f"collection prefix {prefix!r} may only contain letters, digits, '_' and '-' "
-            "(DB_COLLECTION_PREFIX)"
-        )
-    return prefix
-
-
 class Collections:
     """The database seen through a collection-name prefix.
 
@@ -78,7 +62,7 @@ class Collections:
 
     def __init__(self, db: AsyncDatabase, prefix: str = "") -> None:
         self._db = db
-        self._prefix = check_prefix(prefix)
+        self._prefix = check_collection_prefix(prefix)
 
     @property
     def prefix(self) -> str:

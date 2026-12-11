@@ -1140,7 +1140,7 @@ credential, is another user's credential.
   runtime memories. Wrap such a gateway in `LeasedGateway(gateway, store,
   name="gateway:slack:<agent>", owner="<host>:<pid>")` (`crucible.gateways`):
   it runs the gateway only while it holds the named lease in the store
-  (`ports.lease.Leases`, implemented by the sqlite and MongoDB stores,
+  (`ports.lease.Leases`, implemented by the SQLite, MongoDB and PostgreSQL stores,
   compare-and-swap), renews it every 10 s for 30 s, closes the connection when
   the lease is lost and queues up again; a replica that stops renewing — a
   crash, a rollout — is replaced within one lease. Sending needs no connection

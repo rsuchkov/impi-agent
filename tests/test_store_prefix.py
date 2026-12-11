@@ -19,6 +19,8 @@ from tests.conftest import MONGO_URL_ENV, MongoBackend
 
 pymongo = pytest.importorskip("pymongo")
 
+pytestmark = pytest.mark.store
+
 
 def test_the_prefix_goes_on_every_logical_name_in_one_place() -> None:
     from crucible.store.mongo.base import SESSIONS, TASKS, Collections

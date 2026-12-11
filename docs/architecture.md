@@ -714,8 +714,9 @@ back the same way.
   wrote survive. One source of truth, visible in a diff.
 - **State is inventory, not truth.** The store maps conversations to
   deterministic session ids; the source of truth is `pi`'s on-disk memory. Which
-  is why the store is a port with two implementations — SQLite in a file by
-  default, MongoDB on a server when the engine should be replaceable — and why
+  is why the store is a port with three implementations — SQLite in a file by
+  default, MongoDB or PostgreSQL on a server when the engine should be
+  replaceable — and why
   neither choice moves what an agent remembers. See [storage.md](storage.md).
 - **Schema changes are additive, applied on open.** There is no migration tool:
   `SqliteSessionStore` runs its `CREATE TABLE IF NOT EXISTS` script and then
@@ -724,4 +725,11 @@ back the same way.
   file. Every query names its columns explicitly, so an older engine keeps
   working on a database a newer one has migrated (which is what makes `impi
   update`'s rollback safe). Anything beyond adding a defaulted column — renames,
-  backfills, dropped tables — has no mechanism yet and would need a real one.
+  backfills, dropped tables — has no mechanism on SQLite or Mongo yet. The
+  PostgreSQL store is the exception: its schema is numbered migrations
+  (`crucible/store/postgres/migrations/`, an up and a down file each,
+  recorded in `schema_migrations`; each table is the columns its queries read
+  plus one JSONB `body` for the rest of the record, so a new field needs no
+  migration), applied up to the newest on the first
+  query under an advisory lock and movable either way with
+  `impi store migrate --to N` ([storage.md](storage.md#schema-versions-postgresql)).

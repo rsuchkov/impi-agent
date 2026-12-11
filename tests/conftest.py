@@ -8,9 +8,11 @@ easiest. What stays backend-specific — a PRAGMA, a transaction, a file being
 reopened — belongs in that backend's own test file, not here.
 """
 
+import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,8 @@ from crucible.store.sqlite import SqliteSessionStore
 # reason. Tests here are offline by contract, so the Mongo pass is opt-in —
 # `make test-mongo` starts one and sets this.
 MONGO_URL_ENV = "MONGO_TEST_URL"
+# The same for Postgres, for the same reason — `make test-postgres`
+POSTGRES_URL_ENV = "POSTGRES_TEST_URL"
 
 
 class StoreBackend:
@@ -68,10 +72,47 @@ class MongoBackend(StoreBackend):
             client.drop_database(self._database)
 
 
+class PostgresBackend(StoreBackend):
+    """A database of its own, created here and dropped by ``cleanup``: the
+    store expects its database to exist, as a deployment's does."""
+
+    name = "postgres"
+
+    def __init__(self, url: str, database: str) -> None:
+        self._url = url
+        self._database = database
+        self._admin(f'CREATE DATABASE "{database}"')
+
+    def open(self) -> Store:
+        from crucible.store.postgres import PostgresSessionStore
+
+        return PostgresSessionStore(self._url, self._database)
+
+    def cleanup(self) -> None:
+        self._admin(f'DROP DATABASE IF EXISTS "{self._database}" WITH (FORCE)')
+
+    def _admin(self, statement: str) -> None:
+        """Run one statement on the server's default database. On a thread of
+        its own, since some fixtures build the backend inside a running loop."""
+        import asyncpg
+
+        async def run() -> None:
+            conn = await asyncpg.connect(self._url)
+            try:
+                await conn.execute(statement)
+            finally:
+                await conn.close()
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            worker.submit(asyncio.run, run()).result()
+
+
 def _backends() -> list[str]:
     names = ["sqlite"]
     if os.environ.get(MONGO_URL_ENV):
         names.append("mongo")
+    if os.environ.get(POSTGRES_URL_ENV):
+        names.append("postgres")
     return names
 
 
@@ -85,7 +126,20 @@ def backend_for(name: str, tmp_path: Path) -> StoreBackend:
         return SqliteBackend(tmp_path / "db.sqlite")
     # A database per test: these tests create, claim and delete by fixed
     # ids, and sharing one would make them depend on each other's order.
-    return MongoBackend(os.environ[MONGO_URL_ENV], f"crucible_test_{uuid.uuid4().hex}")
+    database = f"crucible_test_{uuid.uuid4().hex}"
+    if name == "postgres":
+        return PostgresBackend(os.environ[POSTGRES_URL_ENV], database)
+    return MongoBackend(os.environ[MONGO_URL_ENV], database)
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Label every test that runs on ``stores`` as a store test: it is one by
+    definition, so the server passes (`pytest -m store`) pick a new one up
+    without a list to keep. A test that builds its backend itself
+    (`backend_for`, or a server backend by hand) marks its module."""
+    for item in items:
+        if "stores" in getattr(item, "fixturenames", ()):
+            item.add_marker(pytest.mark.store)
 
 
 @pytest.fixture(params=BACKENDS)

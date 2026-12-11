@@ -26,7 +26,7 @@ receiver and a store, and no runtime at all.
 | Tools | `crucible.tools` | The typed-tool framework: an explicit registry (`build_registry` over the modules the root names, `@tool` marking what each offers), capability gating, an HTTP tool-server. |
 | Interactions | `crucible.interactions` | The widget/form callback machinery (dispatcher, receiver, UI bridge). Stateless: reads an `AgentPresence` the app owns. |
 | Approvals | `crucible.approvals` | Asking a human: who may answer, once / for a window / deny, and the containment that keeps a card's content from forging its structure. A leaf — it imports only the chat vocabulary and `containment`. |
-| Store | `crucible.store` | Persistence for sessions, interactions, forms, scheduled tasks, approval windows, the decision ledger and people's connected accounts. A port with two backends — SQLite in a file, or MongoDB on a server — chosen with `open_store`. |
+| Store | `crucible.store` | Persistence for sessions, interactions, forms, scheduled tasks, approval windows, the decision ledger and people's connected accounts. A port with three backends — SQLite in a file, or MongoDB or PostgreSQL on a server — chosen with `open_store`. |
 | Connections | `crucible.connections` | People's own accounts at an OAuth provider: connect once (PKCE, a single-use link), tokens sealed at rest, refreshed once across replicas, handed to a tool acting for that person. The callback page on a listener of its own. `crucible[connections]`. |
 | Scheduler | `crucible.scheduler` | One ticker over the task tables: cron and one-shot runs, through ports. |
 | Skills | `crucible.skills` | The shared skill library as a plain file store. |
@@ -100,7 +100,7 @@ An application wires the concretes together in one place (its composition root).
 Sketch:
 
 ```python
-sessions = open_store(backend, name=db_name, url=db_url)  # sqlite | mongo
+sessions = open_store(backend, name=db_name, url=db_url)  # sqlite | mongo | postgres
 runtime  = PiRuntime(pi_bin=..., extra_extensions=[EXTENSION_PATH, ...], ui_bridge=...)
 store    = CompositeProfileStore([FsProfileStore(agents_dir), FsProfileStore(builtin_dir)])
 for spec in store.list():

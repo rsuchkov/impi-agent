@@ -15,7 +15,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from crucible.ports.chat.directory import AgentInfo
 from crucible.ports.chat.types import KIND_DM
@@ -32,7 +32,25 @@ from crucible.ports.traces import Traces
 # to be caught and said out loud rather than falling through to a default.
 SQLITE = "sqlite"
 MONGO = "mongo"
-STORE_BACKENDS = (SQLITE, MONGO)
+POSTGRES = "postgres"
+STORE_BACKENDS = (SQLITE, MONGO, POSTGRES)
+
+# What a collection prefix may be made of. Mongo itself allows more; this keeps
+# a prefix something a person can read in a collection list and type into a
+# shell without quoting. Here rather than in the Mongo backend so the factory
+# can check it without importing the backend's optional package.
+COLLECTION_PREFIX_PATTERN = re.compile(r"[A-Za-z0-9_-]*")
+
+
+def check_collection_prefix(prefix: str) -> str:
+    """The prefix, or a ValueError that says what is wrong with it — at
+    composition, not from the first query that creates a collection."""
+    if not COLLECTION_PREFIX_PATTERN.fullmatch(prefix):
+        raise ValueError(
+            f"collection prefix {prefix!r} may only contain letters, digits, '_' and '-' "
+            "(DB_COLLECTION_PREFIX)"
+        )
+    return prefix
 
 # How much of the digest a coerced id carries: enough that two conversations of
 # one agent colliding is not a thing that happens, short enough to read.
@@ -1035,3 +1053,17 @@ class Store(
     scheduler. A BACKEND, though, owes all of them: this is the name for that
     obligation, and what a store factory returns.
     """
+
+
+@runtime_checkable
+class VersionedSchema(Protocol):
+    """A store whose schema is a sequence of numbered migrations it can be moved
+    along — PostgreSQL's. Apart from ``Store`` on purpose: a SQLite file and a
+    Mongo database bring themselves up to date on open and have no versions to
+    move between, so an operator's command asks for this and says so when the
+    store is not one."""
+
+    async def migrate_schema(self, to: int | None = None) -> tuple[int, int]:
+        """Move the schema to version ``to`` — the newest when None — forward or
+        back, and return (version before, version after)."""
+        ...

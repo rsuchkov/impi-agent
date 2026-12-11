@@ -67,7 +67,7 @@ from crucible.skills import (
     unassign_skill,
 )
 from crucible.store import open_store
-from crucible.store.base import Store
+from crucible.store.base import Store, VersionedSchema
 from impi import provisioning as prov
 from impi.agent_containers import RenderError, sync
 from impi.config import ImpiSettings, load_settings
@@ -1359,6 +1359,31 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     return _with_store(work)
 
 
+def _cmd_store_migrate(args: argparse.Namespace) -> int:
+    """Move the inventory's schema to a version, on the database this engine
+    actually writes. The engine applies the newest on its own when it opens
+    the store; this is for doing it ahead of a rollout, or for going back."""
+    async def work(store: Store) -> int:
+        if not isinstance(store, VersionedSchema):
+            _fail(
+                f"the {_settings().store_backend} inventory has no schema versions: "
+                "it brings itself up to date when the engine opens it"
+            )
+            return 1
+        try:
+            before, after = await store.migrate_schema(args.to)
+        except ValueError as exc:
+            _fail(str(exc))
+            return 1
+        if before == after:
+            _ok(f"inventory schema at version {after}; nothing to do")
+        else:
+            _ok(f"inventory schema moved from version {before} to {after}")
+        return 0
+
+    return _with_store(work)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="impi", description="impi engine companion CLI"
@@ -1583,6 +1608,17 @@ def _build_parser() -> argparse.ArgumentParser:
     s_purge.add_argument("--days", type=int, required=True)
     s_purge.add_argument("--agent", default=None)
     s_purge.set_defaults(func=_cmd_sessions, run=_sessions_purge_idle)
+
+    store_cmd = sub.add_parser("store", help="the inventory's database")
+    store_sub = store_cmd.add_subparsers(dest="store_command", required=True)
+    s_migrate = store_sub.add_parser(
+        "migrate", help="move the schema to a version — the newest by default (PostgreSQL)"
+    )
+    s_migrate.add_argument(
+        "--to", type=int, default=None, metavar="VERSION",
+        help="the version to move to, forward or back; 0 drops every table",
+    )
+    s_migrate.set_defaults(func=_cmd_store_migrate)
 
     mm = sub.add_parser("mm", help="Mattermost helpers")
     mm_sub = mm.add_subparsers(dest="mm_command", required=True)

@@ -638,3 +638,10 @@ def test_runtime_login_runs_the_clis_login_for_a_claude_agent_and_refuses_for_pi
     assert cli.main(["runtime", "login", "plain"]) == 2
     assert not ran and "plain runs on pi; pi signs in once for every agent, with /login" in capsys.readouterr().err
     assert cli.main(["runtime", "login", "nobody"]) == 2
+
+
+def test_store_migrate_says_a_sqlite_inventory_has_no_versions(tmp_path, monkeypatch, capsys) -> None:
+    _task_db(tmp_path, monkeypatch)
+
+    assert cli.main(["store", "migrate"]) == 1
+    assert "no schema versions" in capsys.readouterr().err
