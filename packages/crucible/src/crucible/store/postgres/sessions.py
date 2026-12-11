@@ -9,7 +9,6 @@ conformance suite holds all three to the same answers.
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 
 from crucible.ports.chat.directory import AgentInfo
@@ -62,22 +61,15 @@ class PostgresSessionStore(
     no sync core underneath.
     """
 
-    SESSION_TABLE = RecordTable(
+    SESSION_TABLE = RecordTable.of(
         SessionRecord, "sessions",
         columns=("agent", "conversation_id", "runtime_session_id", "last_active", "last_engine_turn_at"), body="body",
     )
-    INTERACTION_TABLE = RecordTable(
+    INTERACTION_TABLE = RecordTable.of(
         InteractionRecord, "pending_interactions", columns=("token", "conversation_id"), body="body"
     )
-    FORM_TABLE = RecordTable(FormRecord, "pending_forms", columns=("token", "conversation_id", "post_id"), body="body")
-    AGENT_TABLE = RecordTable(RegisteredAgent, "agents", columns=("name", "updated_at"), body="body")
-
-    def __init__(self, url: str, database: str) -> None:
-        self._url = url
-        self._database = database
-        self._pool = None
-        self._pool_lock = asyncio.Lock()
-        self._migrated = False
+    FORM_TABLE = RecordTable.of(FormRecord, "pending_forms", columns=("token", "conversation_id", "post_id"), body="body")
+    AGENT_TABLE = RecordTable.of(RegisteredAgent, "agents", columns=("name", "updated_at"), body="body")
 
     # -- sessions -------------------------------------------------------------
 
@@ -103,8 +95,8 @@ class PostgresSessionStore(
         # statement inserted.
         refreshed = table.merge(len(values) + 1, "last_user_id", "last_gateway", unless_empty=True)
         row = await pool.fetchrow(
-            f"{table.insert} ON CONFLICT (agent, conversation_id) DO UPDATE SET {refreshed} "
-            f"RETURNING {table.select}, xmax = 0 AS created",
+            f"{table.insert()} ON CONFLICT (agent, conversation_id) DO UPDATE SET {refreshed} "
+            f"RETURNING {table.column_list()}, xmax = 0 AS created",
             *values, user_id, gateway,
         )
         assert row is not None  # DO UPDATE returns the row either way
@@ -132,7 +124,7 @@ class PostgresSessionStore(
         async with pool.acquire() as conn, conn.transaction():
             table = self.SESSION_TABLE
             row = await conn.fetchrow(
-                f"SELECT {table.select} FROM sessions WHERE agent = $1 AND conversation_id = $2 FOR UPDATE",
+                f"SELECT {table.column_list()} FROM sessions WHERE agent = $1 AND conversation_id = $2 FOR UPDATE",
                 agent, conversation_id,
             )
             if row is None:
@@ -153,7 +145,7 @@ class PostgresSessionStore(
     async def list(self, agent: str | None = None) -> list[SessionRecord]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.SESSION_TABLE.select} FROM sessions WHERE $1::text IS NULL OR agent = $1 "
+            f"SELECT {self.SESSION_TABLE.column_list()} FROM sessions WHERE $1::text IS NULL OR agent = $1 "
             "ORDER BY last_active DESC",
             agent,
         )
@@ -162,7 +154,7 @@ class PostgresSessionStore(
     async def recent_engine_turns(self, agent: str, since: str) -> list[SessionRecord]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.SESSION_TABLE.select} FROM sessions WHERE agent = $1 AND last_engine_turn_at >= $2 "
+            f"SELECT {self.SESSION_TABLE.column_list()} FROM sessions WHERE agent = $1 AND last_engine_turn_at >= $2 "
             "AND last_engine_turn_at <> '' ORDER BY last_engine_turn_at DESC",
             agent, since,
         )
@@ -171,7 +163,7 @@ class PostgresSessionStore(
     async def delete(self, agent: str, conversation_id: str) -> SessionRecord | None:
         pool = await self._ready()
         row = await pool.fetchrow(
-            f"DELETE FROM sessions WHERE agent = $1 AND conversation_id = $2 RETURNING {self.SESSION_TABLE.select}",
+            f"DELETE FROM sessions WHERE agent = $1 AND conversation_id = $2 RETURNING {self.SESSION_TABLE.column_list()}",
             agent, conversation_id,
         )
         return self.SESSION_TABLE.from_row(row) if row else None
@@ -179,7 +171,7 @@ class PostgresSessionStore(
     async def get_by_runtime_session(self, runtime_session_id: str) -> SessionRecord | None:
         pool = await self._ready()
         row = await pool.fetchrow(
-            f"SELECT {self.SESSION_TABLE.select} FROM sessions WHERE runtime_session_id = $1", runtime_session_id
+            f"SELECT {self.SESSION_TABLE.column_list()} FROM sessions WHERE runtime_session_id = $1", runtime_session_id
         )
         return self.SESSION_TABLE.from_row(row) if row else None
 
@@ -202,24 +194,24 @@ class PostgresSessionStore(
 
     async def create_interaction(self, record: InteractionRecord) -> None:
         pool = await self._ready()
-        await pool.execute(self.INTERACTION_TABLE.insert, *self.INTERACTION_TABLE.values(record))
+        await pool.execute(self.INTERACTION_TABLE.insert(), *self.INTERACTION_TABLE.values(record))
 
     async def take_interaction(self, token: str) -> InteractionRecord | None:
         pool = await self._ready()
         # One-shot: found and deleted in one statement, so a replayed click
         # cannot fire the interaction twice.
         row = await pool.fetchrow(
-            f"DELETE FROM pending_interactions WHERE token = $1 RETURNING {self.INTERACTION_TABLE.select}", token
+            f"DELETE FROM pending_interactions WHERE token = $1 RETURNING {self.INTERACTION_TABLE.column_list()}", token
         )
         return self.INTERACTION_TABLE.from_row(row) if row else None
 
     async def create_form(self, record: FormRecord) -> None:
         pool = await self._ready()
-        await pool.execute(self.FORM_TABLE.insert, *self.FORM_TABLE.values(record))
+        await pool.execute(self.FORM_TABLE.insert(), *self.FORM_TABLE.values(record))
 
     async def get_form(self, token: str) -> FormRecord | None:
         pool = await self._ready()
-        row = await pool.fetchrow(f"SELECT {self.FORM_TABLE.select} FROM pending_forms WHERE token = $1", token)
+        row = await pool.fetchrow(f"SELECT {self.FORM_TABLE.column_list()} FROM pending_forms WHERE token = $1", token)
         return self.FORM_TABLE.from_row(row) if row else None
 
     async def delete_form(self, token: str) -> None:
@@ -236,13 +228,13 @@ class PostgresSessionStore(
             username=info.username, user_id=info.user_id,
         )
         await pool.execute(
-            f"{table.insert} ON CONFLICT (name) DO UPDATE SET {table.set_from_excluded(keep=('name',))}",
+            f"{table.insert()} ON CONFLICT (name) DO UPDATE SET {table.set_from_excluded(keep=('name',))}",
             *table.values(registered),
         )
 
     async def list_agents(self) -> list[AgentInfo]:
         pool = await self._ready()
-        rows = await pool.fetch(f"SELECT {self.AGENT_TABLE.select} FROM agents ORDER BY name")
+        rows = await pool.fetch(f"SELECT {self.AGENT_TABLE.column_list()} FROM agents ORDER BY name")
         return [
             AgentInfo(
                 name=agent.name, role=agent.role, description=agent.description, username=agent.username,

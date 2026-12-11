@@ -13,7 +13,7 @@ from crucible.store.postgres.base import PostgresBase, RecordTable
 
 
 class PostgresDelegationMixin(PostgresBase):
-    DELEGATION_TABLE = RecordTable(
+    DELEGATION_TABLE = RecordTable.of(
         DelegationRecord, "delegations", columns=("id", "agent", "conversation_id", "status", "started_at"), body="body"
     )
 
@@ -21,7 +21,7 @@ class PostgresDelegationMixin(PostgresBase):
         pool = await self._ready()
         table = self.DELEGATION_TABLE
         await pool.execute(
-            f"{table.insert} ON CONFLICT (id) DO UPDATE SET {table.set_from_excluded(keep=('id',))}",
+            f"{table.insert()} ON CONFLICT (id) DO UPDATE SET {table.set_from_excluded(keep=('id',))}",
             *table.values(record),
         )
 
@@ -39,13 +39,13 @@ class PostgresDelegationMixin(PostgresBase):
 
     async def get_delegation(self, task_id: str) -> DelegationRecord | None:
         pool = await self._ready()
-        row = await pool.fetchrow(f"SELECT {self.DELEGATION_TABLE.select} FROM delegations WHERE id = $1", task_id)
+        row = await pool.fetchrow(f"SELECT {self.DELEGATION_TABLE.column_list()} FROM delegations WHERE id = $1", task_id)
         return self.DELEGATION_TABLE.from_row(row) if row else None
 
     async def running_delegations(self) -> list[DelegationRecord]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.DELEGATION_TABLE.select} FROM delegations WHERE status = $1 ORDER BY started_at, id", DELEGATION_RUNNING
+            f"SELECT {self.DELEGATION_TABLE.column_list()} FROM delegations WHERE status = $1 ORDER BY started_at, id", DELEGATION_RUNNING
         )
         return [self.DELEGATION_TABLE.from_row(row) for row in rows]
 
@@ -54,7 +54,7 @@ class PostgresDelegationMixin(PostgresBase):
     ) -> list[DelegationRecord]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.DELEGATION_TABLE.select} FROM delegations WHERE agent = $1 AND conversation_id = $2 "
+            f"SELECT {self.DELEGATION_TABLE.column_list()} FROM delegations WHERE agent = $1 AND conversation_id = $2 "
             "AND (NOT $3 OR status = $4) ORDER BY started_at, id",
             agent, conversation_id, running_only, DELEGATION_RUNNING,
         )

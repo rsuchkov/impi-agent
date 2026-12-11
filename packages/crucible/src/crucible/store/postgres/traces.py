@@ -18,17 +18,17 @@ from crucible.store.postgres.base import PostgresBase, RecordTable, affected_row
 
 
 class PostgresTraceMixin(PostgresBase):
-    TRACE_TABLE = RecordTable(
+    TRACE_TABLE = RecordTable.of(
         TraceRecord, "tool_traces", columns=("token", "conversation_id", "post_id", "finished_at"), body="body"
     )
 
     async def create_trace(self, record: TraceRecord) -> None:
         pool = await self._ready()
-        await pool.execute(self.TRACE_TABLE.insert, *self.TRACE_TABLE.values(record))
+        await pool.execute(self.TRACE_TABLE.insert(), *self.TRACE_TABLE.values(record))
 
     async def get_trace(self, token: str) -> TraceRecord | None:
         pool = await self._ready()
-        row = await pool.fetchrow(f"SELECT {self.TRACE_TABLE.select} FROM tool_traces WHERE token = $1", token)
+        row = await pool.fetchrow(f"SELECT {self.TRACE_TABLE.column_list()} FROM tool_traces WHERE token = $1", token)
         return self.TRACE_TABLE.from_row(row) if row else None
 
     async def prune_traces(self, *, before: str) -> int:

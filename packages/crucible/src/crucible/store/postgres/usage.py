@@ -12,11 +12,11 @@ from crucible.store.postgres.base import PostgresBase, RecordTable, affected_row
 
 class PostgresUsageMixin(PostgresBase):
     # What is summed is a column; the token kinds summed into ``total`` are the body.
-    USAGE_TABLE = RecordTable(UsageRecord, "usage", columns=("agent", "user_id", "at", "total", "cost_usd"), body="body")
+    USAGE_TABLE = RecordTable.of(UsageRecord, "usage", columns=("agent", "user_id", "at", "total", "cost_usd"), body="body")
 
     async def add_usage(self, record: UsageRecord) -> None:
         pool = await self._ready()
-        await pool.execute(self.USAGE_TABLE.insert, *self.USAGE_TABLE.values(record))
+        await pool.execute(self.USAGE_TABLE.insert(), *self.USAGE_TABLE.values(record))
 
     async def usage_since(self, agent: str, since: str, *, user_id: str | None = None) -> UsageSum:
         pool = await self._ready()

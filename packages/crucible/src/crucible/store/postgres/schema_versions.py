@@ -23,17 +23,16 @@ engine rolled back to an older release keeps working on a newer schema.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from contextlib import nullcontext
+from dataclasses import dataclass
 from importlib.resources import files
-from typing import TYPE_CHECKING
+
+import asyncpg
+from asyncpg.pool import PoolConnectionProxy
 
 from crucible.store import clock
 
-if TYPE_CHECKING:
-    import asyncpg
-    from asyncpg.pool import PoolConnectionProxy
-
-    AnyConnection = asyncpg.Connection | PoolConnectionProxy
+type AnyConnection = asyncpg.Connection | PoolConnectionProxy
 
 # Any fixed number; this one is "crstore" in ASCII.
 SCHEMA_LOCK = 0x63_72_73_74_6F_72_65
@@ -110,15 +109,18 @@ def split_steps(sql: str, file_label: str) -> tuple[Step, ...]:
 class Migration:
     version: int
     name: str
-    up_sql: str
-    down_sql: str
-    up_steps: tuple[Step, ...] = field(init=False, repr=False)
-    down_steps: tuple[Step, ...] = field(init=False, repr=False)
+    up_steps: tuple[Step, ...]
+    down_steps: tuple[Step, ...]
 
-    def __post_init__(self) -> None:
-        file_label = f"migration {self.version:04d}_{self.name}"
-        object.__setattr__(self, "up_steps", split_steps(self.up_sql, f"{file_label}.up.sql"))
-        object.__setattr__(self, "down_steps", split_steps(self.down_sql, f"{file_label}.down.sql"))
+    @classmethod
+    def parse(cls, version: int, name: str, up_sql: str, down_sql: str) -> Migration:
+        file_label = f"migration {version:04d}_{name}"
+        return cls(
+            version=version,
+            name=name,
+            up_steps=split_steps(up_sql, f"{file_label}.up.sql"),
+            down_steps=split_steps(down_sql, f"{file_label}.down.sql"),
+        )
 
 
 def load_migrations() -> list[Migration]:
@@ -146,7 +148,7 @@ def load_migrations() -> list[Migration]:
         sql_by_direction = sql_by_version[version]
         if set(sql_by_direction) != {"up", "down"}:
             raise ValueError(f"migration {version:04d}_{name_by_version[version]} needs both an up and a down file")
-        migrations.append(Migration(version, name_by_version[version], sql_by_direction["up"], sql_by_direction["down"]))
+        migrations.append(Migration.parse(version, name_by_version[version], sql_by_direction["up"], sql_by_direction["down"]))
     return migrations
 
 
@@ -198,18 +200,12 @@ async def run_steps(
 ) -> None:
     """The version row is written with the last step: in its transaction, or
     right after it when it runs outside one."""
-    *leading_steps, last_step = steps or (Step(""),)
-    for step in leading_steps:
-        if step.in_transaction:
-            async with connection.transaction():
-                await connection.execute(step.sql)
-        else:
-            await connection.execute(step.sql)
-    if last_step.in_transaction:
-        async with connection.transaction():
-            if last_step.sql:
-                await connection.execute(last_step.sql)
-            await connection.execute(version_row_sql, *version_row_params)
-    else:
-        await connection.execute(last_step.sql)
+    if not steps:
         await connection.execute(version_row_sql, *version_row_params)
+        return
+    last_step = steps[-1]
+    for step in steps:
+        async with connection.transaction() if step.in_transaction else nullcontext():
+            await connection.execute(step.sql)
+            if step is last_step:
+                await connection.execute(version_row_sql, *version_row_params)

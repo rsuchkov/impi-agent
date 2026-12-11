@@ -9,10 +9,10 @@ from crucible.store.postgres.base import PostgresBase, RecordTable, affected_row
 
 
 class PostgresMcpGrantMixin(PostgresBase):
-    MCP_REQUEST_TABLE = RecordTable(
+    MCP_REQUEST_TABLE = RecordTable.of(
         McpAuthRequest, "mcp_auth_requests", columns=("id", "code_hash", "expires_at"), body="body"
     )
-    MCP_GRANT_TABLE = RecordTable(
+    MCP_GRANT_TABLE = RecordTable.of(
         McpGrant, "mcp_grants",
         columns=(
             "id", "subject", "signed_in_at", "expires_at", "access_hash", "refresh_hash", "previous_refresh_hash"
@@ -24,13 +24,13 @@ class PostgresMcpGrantMixin(PostgresBase):
         pool = await self._ready()
         table = self.MCP_REQUEST_TABLE
         await pool.execute(
-            f"{table.insert} ON CONFLICT (id) DO UPDATE SET {table.set_from_excluded(keep=('id',))}",
+            f"{table.insert()} ON CONFLICT (id) DO UPDATE SET {table.set_from_excluded(keep=('id',))}",
             *table.values(record),
         )
 
     async def get_mcp_request(self, request_id: str) -> McpAuthRequest | None:
         pool = await self._ready()
-        row = await pool.fetchrow(f"SELECT {self.MCP_REQUEST_TABLE.select} FROM mcp_auth_requests WHERE id = $1", request_id)
+        row = await pool.fetchrow(f"SELECT {self.MCP_REQUEST_TABLE.column_list()} FROM mcp_auth_requests WHERE id = $1", request_id)
         return self.MCP_REQUEST_TABLE.from_row(row) if row else None
 
     async def take_mcp_request_by_code(self, code_hash: str) -> McpAuthRequest | None:
@@ -41,7 +41,7 @@ class PostgresMcpGrantMixin(PostgresBase):
         row = await pool.fetchrow(
             "DELETE FROM mcp_auth_requests WHERE id = ("
             "  SELECT id FROM mcp_auth_requests WHERE code_hash = $1 LIMIT 1 FOR UPDATE) "
-            f"RETURNING {self.MCP_REQUEST_TABLE.select}",
+            f"RETURNING {self.MCP_REQUEST_TABLE.column_list()}",
             code_hash,
         )
         return self.MCP_REQUEST_TABLE.from_row(row) if row else None
@@ -54,7 +54,7 @@ class PostgresMcpGrantMixin(PostgresBase):
         pool = await self._ready()
         table = self.MCP_GRANT_TABLE
         await pool.execute(
-            f"{table.insert} ON CONFLICT (id) DO UPDATE SET {table.set_from_excluded(keep=('id',))}",
+            f"{table.insert()} ON CONFLICT (id) DO UPDATE SET {table.set_from_excluded(keep=('id',))}",
             *table.values(record),
         )
 
@@ -73,7 +73,7 @@ class PostgresMcpGrantMixin(PostgresBase):
 
     async def get_mcp_grant_by_access(self, access_hash: str) -> McpGrant | None:
         pool = await self._ready()
-        row = await pool.fetchrow(f"SELECT {self.MCP_GRANT_TABLE.select} FROM mcp_grants WHERE access_hash = $1", access_hash)
+        row = await pool.fetchrow(f"SELECT {self.MCP_GRANT_TABLE.column_list()} FROM mcp_grants WHERE access_hash = $1", access_hash)
         return self.MCP_GRANT_TABLE.from_row(row) if row else None
 
     async def get_mcp_grant_by_refresh(self, refresh_hash: str) -> McpGrant | None:
@@ -81,7 +81,7 @@ class PostgresMcpGrantMixin(PostgresBase):
             return None
         pool = await self._ready()
         row = await pool.fetchrow(
-            f"SELECT {self.MCP_GRANT_TABLE.select} FROM mcp_grants WHERE refresh_hash = $1 OR previous_refresh_hash = $1 LIMIT 1",
+            f"SELECT {self.MCP_GRANT_TABLE.column_list()} FROM mcp_grants WHERE refresh_hash = $1 OR previous_refresh_hash = $1 LIMIT 1",
             refresh_hash,
         )
         return self.MCP_GRANT_TABLE.from_row(row) if row else None
@@ -89,7 +89,7 @@ class PostgresMcpGrantMixin(PostgresBase):
     async def mcp_grants_of(self, subject: str) -> list[McpGrant]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.MCP_GRANT_TABLE.select} FROM mcp_grants WHERE subject = $1 ORDER BY signed_in_at", subject
+            f"SELECT {self.MCP_GRANT_TABLE.column_list()} FROM mcp_grants WHERE subject = $1 ORDER BY signed_in_at", subject
         )
         return [self.MCP_GRANT_TABLE.from_row(row) for row in rows]
 

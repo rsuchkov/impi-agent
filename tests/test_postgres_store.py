@@ -159,7 +159,7 @@ async def test_a_step_outside_a_transaction_builds_an_index_concurrently_and_bac
     )
 
     shipped = load_migrations()
-    extra = Migration(
+    extra = Migration.parse(
         len(shipped) + 1, "notes",
         "CREATE TABLE IF NOT EXISTS notes (agent TEXT NOT NULL);\n"
         "-- migration:split no-transaction\n"
@@ -192,11 +192,11 @@ async def test_a_split_migration_that_fails_part_way_keeps_its_earlier_steps_and
 
     shipped = load_migrations()
     version = len(shipped) + 1
-    broken = Migration(
+    broken = Migration.parse(
         version, "notes",
         "CREATE TABLE IF NOT EXISTS notes (agent TEXT NOT NULL);\n-- migration:split\nCREATE TABLE nope (;\n", "",
     )
-    mended = Migration(
+    mended = Migration.parse(
         version, "notes",
         "CREATE TABLE IF NOT EXISTS notes (agent TEXT NOT NULL);\n-- migration:split\n"
         "CREATE TABLE IF NOT EXISTS more_notes (agent TEXT NOT NULL);\n",
@@ -222,8 +222,8 @@ TRACE = TraceRecord(token="t1", agent="assistant", conversation_id="c1", created
 def test_a_record_table_keeps_the_rest_in_its_body_and_skips_what_it_does_not_know() -> None:
     from crucible.store.postgres.base import RecordTable
 
-    table = RecordTable(TraceRecord, "tool_traces", columns=("token", "finished_at"), body="body")
-    assert table.insert == 'INSERT INTO "tool_traces" ("token", "finished_at", "body") VALUES ($1, $2, $3::jsonb)'
+    table = RecordTable.of(TraceRecord, "tool_traces", columns=("token", "finished_at"), body="body")
+    assert table.insert() == 'INSERT INTO "tool_traces" ("token", "finished_at", "body") VALUES ($1, $2, $3::jsonb)'
 
     token, finished_at, body = table.values(TRACE)
     kept = json.loads(body) | {"added_by_a_newer_engine": 1}
@@ -250,7 +250,7 @@ def test_a_record_table_refuses_what_could_change_its_sql(
     from crucible.store.postgres.base import RecordTable
 
     with pytest.raises(ValueError, match=refusal):
-        RecordTable(TraceRecord, name, columns=columns, body=body)
+        RecordTable.of(TraceRecord, name, columns=columns, body=body)
 
 
 @pytest.mark.parametrize(
@@ -263,7 +263,7 @@ def test_a_record_table_refuses_what_could_change_its_sql(
 def test_a_record_table_refuses_a_body_it_did_not_write(body: str, refusal: str) -> None:
     from crucible.store.postgres.base import RecordTable
 
-    table = RecordTable(TraceRecord, "tool_traces", columns=("token", "finished_at"), body="body")
+    table = RecordTable.of(TraceRecord, "tool_traces", columns=("token", "finished_at"), body="body")
     with pytest.raises(ValueError, match=refusal):
         table.from_row({"token": "t1", "finished_at": "b", "body": body})
 
@@ -272,7 +272,7 @@ def test_a_record_table_refuses_a_body_it_did_not_write(body: str, refusal: str)
 def test_a_record_table_refuses_a_nul_postgres_cannot_store_and_names_where(changed: dict[str, str]) -> None:
     from crucible.store.postgres.base import RecordTable
 
-    table = RecordTable(TraceRecord, "tool_traces", columns=("token", "finished_at"), body="body")
+    table = RecordTable.of(TraceRecord, "tool_traces", columns=("token", "finished_at"), body="body")
     with pytest.raises(ValueError, match=rf"^tool_traces: {next(iter(changed))} holds a NUL character"):
         table.values(dataclasses.replace(TRACE, **changed))
 
@@ -280,9 +280,19 @@ def test_a_record_table_refuses_a_nul_postgres_cannot_store_and_names_where(chan
 def test_a_record_table_cannot_be_changed_once_made() -> None:
     from crucible.store.postgres.base import RecordTable
 
-    table = RecordTable(TraceRecord, "tool_traces", columns=("token",), body="body")
+    table = RecordTable.of(TraceRecord, "tool_traces", columns=("token",), body="body")
     with pytest.raises(dataclasses.FrozenInstanceError):
-        table.insert = "DELETE FROM sessions"  # type: ignore[misc]
+        table.table_name = "sessions"  # type: ignore[misc]
+
+
+def test_a_column_list_names_every_stored_column_or_the_ones_asked() -> None:
+    from crucible.store.postgres.base import RecordTable
+
+    table = RecordTable.of(TraceRecord, "tool_traces", columns=("token", "finished_at"), body="body")
+    assert table.column_list() == '"token", "finished_at", "body"'
+    assert table.column_list("token") == '"token"'
+    with pytest.raises(ValueError, match=r"^tool_traces: owner is not a column$"):
+        table.column_list("token", "owner")
 
 
 def test_no_two_postgres_facets_name_a_constant_alike() -> None:
@@ -308,8 +318,10 @@ def test_the_migrations_are_numbered_paired_and_undo_what_they_make() -> None:
     tables_of_earlier_migrations: set[str] = set()
     for migration in migrations:
         label = f"{migration.version:04d}_{migration.name}"
-        tables_created = set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", migration.up_sql))
-        tables_dropped = set(re.findall(r"DROP TABLE IF EXISTS (\w+)", migration.down_sql))
+        up_sql = "\n".join(step.sql for step in migration.up_steps)
+        down_sql = "\n".join(step.sql for step in migration.down_steps)
+        tables_created = set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", up_sql))
+        tables_dropped = set(re.findall(r"DROP TABLE IF EXISTS (\w+)", down_sql))
         assert tables_created == tables_dropped, f"{label}: its down file does not undo its up file"
         assert not tables_created & tables_of_earlier_migrations, f"{label} makes a table an earlier migration made"
         for step in migration.up_steps:  # one table per step: a failed step keeps the tables made before it
@@ -354,4 +366,4 @@ def test_a_migration_file_the_migrator_cannot_run_as_written_is_refused_with_its
     from crucible.store.postgres.schema_versions import Migration
 
     with pytest.raises(ValueError, match=rf"^migration 0002_x\.up\.sql: {refusal}"):
-        Migration(2, "x", sql, "")
+        Migration.parse(2, "x", sql, "")

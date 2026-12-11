@@ -12,7 +12,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, fields
 from typing import Any, Generic, TypeVar, get_type_hints
 
 import asyncpg
@@ -56,55 +56,65 @@ class RecordTable(Generic[T]):
     ``body`` column, so a new field needs no migration. Without ``body`` every
     field is a column.
 
-    All SQL it builds comes from checked names and is fixed when it is made;
-    values always go as parameters.
+    Made with ``of``, which checks every name, so the SQL its methods build
+    holds only checked names; values always go as parameters.
     """
 
     record_type: type[T]
     table_name: str
-    columns: Sequence[str] = field(default=(), kw_only=True)
-    body: str = field(default="", kw_only=True)
+    columns: tuple[str, ...]
+    body: str
+    body_fields: tuple[str, ...]
+    plain_field_types: Mapping[str, type]
 
-    body_fields: tuple[str, ...] = field(init=False, repr=False)
-    plain_field_types: Mapping[str, type] = field(init=False, repr=False)
-    select: str = field(init=False, repr=False)
-    insert: str = field(init=False, repr=False)
-
-    def __post_init__(self) -> None:
-        record_name = self.record_type.__name__
-        field_names = tuple(record_field.name for record_field in fields(self.record_type))  # type: ignore[arg-type]
-        if self.columns and not self.body:
-            raise ValueError(f"{self.table_name}: columns are chosen only when the rest goes in a body column")
-        if unknown := set(self.columns) - set(field_names):
-            raise ValueError(f"{self.table_name}: {', '.join(sorted(unknown))} is not a field of {record_name}")
-        if len(set(self.columns)) != len(self.columns):
-            raise ValueError(f"{self.table_name}: a column is named twice")
-        if self.body in field_names:
-            raise ValueError(f"{self.table_name}: the body column {self.body!r} is also a field of {record_name}")
+    @classmethod
+    def of(
+        cls, record_type: type[T], table_name: str, *, columns: Sequence[str] = (), body: str = ""
+    ) -> RecordTable[T]:
+        record_name = record_type.__name__
+        field_names = tuple(record_field.name for record_field in fields(record_type))  # type: ignore[arg-type]
+        if columns and not body:
+            raise ValueError(f"{table_name}: columns are chosen only when the rest goes in a body column")
+        if unknown := set(columns) - set(field_names):
+            raise ValueError(f"{table_name}: {', '.join(sorted(unknown))} is not a field of {record_name}")
+        if len(set(columns)) != len(columns):
+            raise ValueError(f"{table_name}: a column is named twice")
+        if body in field_names:
+            raise ValueError(f"{table_name}: the body column {body!r} is also a field of {record_name}")
         # Body field names are checked too: merge writes them into SQL as JSON keys.
-        for name in (self.table_name, *field_names):
+        for name in (table_name, *field_names, *([body] if body else [])):
             quote_identifier(name)
 
-        columns = tuple(self.columns) if self.body else field_names
-        type_hints = get_type_hints(self.record_type)
-        set_once = object.__setattr__  # the dataclass is frozen
-        set_once(self, "columns", columns)
-        set_once(self, "body_fields", tuple(name for name in field_names if name not in columns))
-        set_once(self, "plain_field_types", {
-            name: type_hints[name] for name in field_names if type_hints.get(name) in SQL_TYPE_OF_FIELD_TYPE
-        })
-        set_once(self, "select", ", ".join(quote_identifier(name) for name in self.stored_columns))
-        placeholders = [f"${number}" for number in range(1, len(columns) + 1)]
-        if self.body:
-            placeholders.append(f"${len(columns) + 1}::jsonb")
-        set_once(self, "insert", (
-            f"INSERT INTO {quote_identifier(self.table_name)} ({self.select}) VALUES ({', '.join(placeholders)})"
-        ))
+        column_names = tuple(columns) if body else field_names
+        type_hints = get_type_hints(record_type)
+        return cls(
+            record_type=record_type,
+            table_name=table_name,
+            columns=column_names,
+            body=body,
+            body_fields=tuple(name for name in field_names if name not in column_names),
+            plain_field_types={
+                name: type_hints[name] for name in field_names if type_hints.get(name) in SQL_TYPE_OF_FIELD_TYPE
+            },
+        )
 
     @property
     def stored_columns(self) -> tuple[str, ...]:
         """In the order ``values`` returns them."""
         return (*self.columns, self.body) if self.body else tuple(self.columns)
+
+    def column_list(self, *columns: str) -> str:
+        """The quoted column list for SELECT, RETURNING or INSERT: every stored
+        column, which ``from_row`` needs, unless ``columns`` names fewer."""
+        self.check_columns(columns)
+        return ", ".join(quote_identifier(name) for name in columns or self.stored_columns)
+
+    def insert(self) -> str:
+        """INSERT of a whole record; ``values`` gives its parameters."""
+        placeholders = [f"${number}" for number in range(1, len(self.columns) + 1)]
+        if self.body:
+            placeholders.append(f"${len(self.columns) + 1}::jsonb")
+        return f"INSERT INTO {quote_identifier(self.table_name)} ({self.column_list()}) VALUES ({', '.join(placeholders)})"
 
     def values(self, record: T) -> tuple[Any, ...]:
         """The parameters for ``insert``. A NUL character is refused here, with
@@ -211,11 +221,12 @@ class PostgresBase:
     POOL_MIN_SIZE = 1
     POOL_MAX_SIZE = 10
 
-    _url: str
-    _database: str
-    _pool: asyncpg.Pool | None
-    _pool_lock: asyncio.Lock
-    _migrated: bool
+    def __init__(self, url: str, database: str) -> None:
+        self._url = url
+        self._database = database
+        self._pool: asyncpg.Pool | None = None
+        self._pool_lock = asyncio.Lock()
+        self._migrated = False
 
     async def _ready(self) -> asyncpg.Pool:
         pool = await self._connected()

@@ -16,25 +16,25 @@ from crucible.store.postgres.base import PostgresBase, RecordTable, affected_row
 class PostgresApprovalMixin(PostgresBase):
     # -- windows --------------------------------------------------------------
 
-    APPROVAL_GRANT_TABLE = RecordTable(
+    APPROVAL_GRANT_TABLE = RecordTable.of(
         ApprovalGrant, "approval_grants",
         columns=("id", "kind", "principal", "scope", "granted_at", "expires_at", "revoked_at"), body="body",
     )
     # The row's seq is the store's — the order rows were written in — not the record's.
-    APPROVAL_AUDIT_TABLE = RecordTable(
+    APPROVAL_AUDIT_TABLE = RecordTable.of(
         ApprovalAudit, "approval_audit", columns=("id", "at", "kind", "principal", "scope"), body="body"
     )
 
     async def create_grant(self, grant: ApprovalGrant) -> None:
         pool = await self._ready()
-        await pool.execute(self.APPROVAL_GRANT_TABLE.insert, *self.APPROVAL_GRANT_TABLE.values(grant))
+        await pool.execute(self.APPROVAL_GRANT_TABLE.insert(), *self.APPROVAL_GRANT_TABLE.values(grant))
 
     async def live_grant(
         self, kind: str, principal: str, scope: str, *, now: str
     ) -> ApprovalGrant | None:
         pool = await self._ready()
         row = await pool.fetchrow(
-            f"SELECT {self.APPROVAL_GRANT_TABLE.select} FROM approval_grants "
+            f"SELECT {self.APPROVAL_GRANT_TABLE.column_list()} FROM approval_grants "
             "WHERE kind = $1 AND principal = $2 AND scope = $3 AND revoked_at = '' AND expires_at > $4 "
             # The newest wins: asking again before the old window closes
             # extends the permission rather than being ignored.
@@ -48,7 +48,7 @@ class PostgresApprovalMixin(PostgresBase):
     ) -> list[ApprovalGrant]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.APPROVAL_GRANT_TABLE.select} FROM approval_grants "
+            f"SELECT {self.APPROVAL_GRANT_TABLE.column_list()} FROM approval_grants "
             "WHERE ($1 = '' OR kind = $1) AND ($2 OR (revoked_at = '' AND expires_at > $3)) "
             "ORDER BY granted_at DESC, id DESC",
             kind, include_dead, now,
@@ -77,14 +77,14 @@ class PostgresApprovalMixin(PostgresBase):
 
     async def record_decision(self, record: ApprovalAudit) -> None:
         pool = await self._ready()
-        await pool.execute(self.APPROVAL_AUDIT_TABLE.insert, *self.APPROVAL_AUDIT_TABLE.values(record))
+        await pool.execute(self.APPROVAL_AUDIT_TABLE.insert(), *self.APPROVAL_AUDIT_TABLE.values(record))
 
     async def list_audit(
         self, *, limit: int = 50, kind: str = "", principal: str = "", scope: str = ""
     ) -> list[ApprovalAudit]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.APPROVAL_AUDIT_TABLE.select} FROM approval_audit "
+            f"SELECT {self.APPROVAL_AUDIT_TABLE.column_list()} FROM approval_audit "
             "WHERE ($1 = '' OR kind = $1) AND ($2 = '' OR principal = $2) AND ($3 = '' OR scope = $3) "
             "ORDER BY at DESC, seq DESC LIMIT $4",
             kind, principal, scope, limit,

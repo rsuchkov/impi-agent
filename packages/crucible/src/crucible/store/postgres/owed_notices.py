@@ -10,18 +10,18 @@ from crucible.store.postgres.base import PostgresBase, RecordTable, affected_row
 class PostgresOwedNoticeMixin(PostgresBase):
     # The row's id is the store's — the order notices owed in one moment were
     # owed in — not the record's.
-    OWED_NOTICE_TABLE = RecordTable(
+    OWED_NOTICE_TABLE = RecordTable.of(
         OwedNotice, "owed_notices", columns=("conversation", "owner", "owed_at"), body="body"
     )
 
     async def owe_notice(self, record: OwedNotice) -> None:
         pool = await self._ready()
-        await pool.execute(self.OWED_NOTICE_TABLE.insert, *self.OWED_NOTICE_TABLE.values(record))
+        await pool.execute(self.OWED_NOTICE_TABLE.insert(), *self.OWED_NOTICE_TABLE.values(record))
 
     async def owed_notices(self, conversation: str, owner: str) -> list[OwedNotice]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.OWED_NOTICE_TABLE.select} FROM owed_notices WHERE conversation = $1 AND owner IN ($2, '') "
+            f"SELECT {self.OWED_NOTICE_TABLE.column_list()} FROM owed_notices WHERE conversation = $1 AND owner IN ($2, '') "
             "ORDER BY owed_at, id",
             conversation, owner,
         )

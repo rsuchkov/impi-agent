@@ -19,24 +19,24 @@ from crucible.store.postgres.base import PostgresBase, RecordTable, affected_row
 class PostgresConnectionMixin(PostgresBase):
     # -- connections ------------------------------------------------------------
 
-    CONNECTION_TABLE = RecordTable(
+    CONNECTION_TABLE = RecordTable.of(
         ConnectionRecord, "connections",
         columns=("owner", "provider", "connect_id", "version", "connected_at"), body="body",
     )
-    CONNECTION_LINK_TABLE = RecordTable(
+    CONNECTION_LINK_TABLE = RecordTable.of(
         ConnectionLinkRecord, "connection_links", columns=("state_digest", "expires_at"), body="body"
     )
 
     async def get_connection(self, owner: str, provider: str) -> ConnectionRecord | None:
         pool = await self._ready()
         row = await pool.fetchrow(
-            f"SELECT {self.CONNECTION_TABLE.select} FROM connections WHERE owner = $1 AND provider = $2", owner, provider
+            f"SELECT {self.CONNECTION_TABLE.column_list()} FROM connections WHERE owner = $1 AND provider = $2", owner, provider
         )
         return self.CONNECTION_TABLE.from_row(row) if row else None
 
     async def list_connections(self, owner: str) -> list[ConnectionRecord]:
         pool = await self._ready()
-        rows = await pool.fetch(f"SELECT {self.CONNECTION_TABLE.select} FROM connections WHERE owner = $1 ORDER BY provider", owner)
+        rows = await pool.fetch(f"SELECT {self.CONNECTION_TABLE.column_list()} FROM connections WHERE owner = $1 ORDER BY provider", owner)
         return [self.CONNECTION_TABLE.from_row(row) for row in rows]
 
     async def list_connections_at(
@@ -44,7 +44,7 @@ class PostgresConnectionMixin(PostgresBase):
     ) -> list[ConnectionRecord]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.CONNECTION_TABLE.select} FROM connections "
+            f"SELECT {self.CONNECTION_TABLE.column_list()} FROM connections "
             "WHERE provider = $1 AND ($2::text IS NULL OR connected_at < $2) ORDER BY connected_at, owner",
             provider, connected_before,
         )
@@ -55,7 +55,7 @@ class PostgresConnectionMixin(PostgresBase):
         table = self.CONNECTION_TABLE
         # A new credential starts with no refresh running: the lease goes with the old one.
         await pool.execute(
-            f"{table.insert} ON CONFLICT (owner, provider) DO UPDATE SET "
+            f"{table.insert()} ON CONFLICT (owner, provider) DO UPDATE SET "
             f"{table.set_from_excluded(keep=('owner', 'provider'))}, lease_until = ''",
             *table.values(record),
         )
@@ -120,12 +120,12 @@ class PostgresConnectionMixin(PostgresBase):
             # Links nobody came back for go when the next one is put: nothing
             # else reads them, and a sweep of its own would be one more loop.
             await conn.execute("DELETE FROM connection_links WHERE expires_at <= $1", clock.now_iso())
-            await conn.execute(self.CONNECTION_LINK_TABLE.insert, *self.CONNECTION_LINK_TABLE.values(link))
+            await conn.execute(self.CONNECTION_LINK_TABLE.insert(), *self.CONNECTION_LINK_TABLE.values(link))
 
     async def peek_link(self, state_digest: str) -> ConnectionLinkRecord | None:
         pool = await self._ready()
         row = await pool.fetchrow(
-            f"SELECT {self.CONNECTION_LINK_TABLE.select} FROM connection_links WHERE state_digest = $1", state_digest
+            f"SELECT {self.CONNECTION_LINK_TABLE.column_list()} FROM connection_links WHERE state_digest = $1", state_digest
         )
         return self.CONNECTION_LINK_TABLE.from_row(row) if row else None
 
@@ -133,6 +133,6 @@ class PostgresConnectionMixin(PostgresBase):
         pool = await self._ready()
         # Single use: found and deleted in one statement.
         row = await pool.fetchrow(
-            f"DELETE FROM connection_links WHERE state_digest = $1 RETURNING {self.CONNECTION_LINK_TABLE.select}", state_digest
+            f"DELETE FROM connection_links WHERE state_digest = $1 RETURNING {self.CONNECTION_LINK_TABLE.column_list()}", state_digest
         )
         return self.CONNECTION_LINK_TABLE.from_row(row) if row else None

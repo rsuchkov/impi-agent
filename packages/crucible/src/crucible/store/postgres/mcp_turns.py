@@ -9,7 +9,7 @@ from crucible.store.postgres.base import PostgresBase, RecordTable, affected_row
 
 
 class PostgresMcpTurnMixin(PostgresBase):
-    MCP_TURN_TABLE = RecordTable(
+    MCP_TURN_TABLE = RecordTable.of(
         McpTurnRecord, "mcp_turns",
         columns=(
             "turn_id", "conversation", "subject", "client", "replica", "state", "started_at", "expires_at",
@@ -25,20 +25,20 @@ class PostgresMcpTurnMixin(PostgresBase):
         # A save rewrites everything but the cancel mark, which another replica
         # may have set meanwhile.
         await pool.execute(
-            f"{table.insert} ON CONFLICT (turn_id) DO UPDATE SET "
+            f"{table.insert()} ON CONFLICT (turn_id) DO UPDATE SET "
             f"{table.set_from_excluded(keep=('turn_id', 'cancel_requested'))}",
             *table.values(record),
         )
 
     async def get_mcp_turn(self, turn_id: str) -> McpTurnRecord | None:
         pool = await self._ready()
-        row = await pool.fetchrow(f"SELECT {self.MCP_TURN_TABLE.select} FROM mcp_turns WHERE turn_id = $1", turn_id)
+        row = await pool.fetchrow(f"SELECT {self.MCP_TURN_TABLE.column_list()} FROM mcp_turns WHERE turn_id = $1", turn_id)
         return self.MCP_TURN_TABLE.from_row(row) if row else None
 
     async def latest_mcp_turn(self, conversation: str) -> McpTurnRecord | None:
         pool = await self._ready()
         row = await pool.fetchrow(
-            f"SELECT {self.MCP_TURN_TABLE.select} FROM mcp_turns WHERE conversation = $1 ORDER BY started_at DESC LIMIT 1",
+            f"SELECT {self.MCP_TURN_TABLE.column_list()} FROM mcp_turns WHERE conversation = $1 ORDER BY started_at DESC LIMIT 1",
             conversation,
         )
         return self.MCP_TURN_TABLE.from_row(row) if row else None
@@ -48,7 +48,7 @@ class PostgresMcpTurnMixin(PostgresBase):
             return None
         pool = await self._ready()
         row = await pool.fetchrow(
-            f"SELECT {self.MCP_TURN_TABLE.select} FROM mcp_turns WHERE subject = $1 AND client = $2 AND request_digest = $3 "
+            f"SELECT {self.MCP_TURN_TABLE.column_list()} FROM mcp_turns WHERE subject = $1 AND client = $2 AND request_digest = $3 "
             "AND state <> ALL($4::text[]) ORDER BY started_at DESC LIMIT 1",
             subject, client, request_digest, self.MCP_TURN_ENDED_STATES,
         )

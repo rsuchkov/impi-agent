@@ -31,7 +31,7 @@ class PostgresTaskMixin(PostgresBase):
     """Scheduled work and its run history, on Postgres."""
 
     # The counters are columns: they are counted on in place.
-    TASK_TABLE = RecordTable(
+    TASK_TABLE = RecordTable.of(
         TaskRecord, "tasks",
         columns=(
             "id", "agent", "name", "conversation_id", "state", "next_run_at", "due_at", "created_by",
@@ -39,18 +39,18 @@ class PostgresTaskMixin(PostgresBase):
         ),
         body="body",
     )
-    TASK_RUN_TABLE = RecordTable(
+    TASK_RUN_TABLE = RecordTable.of(
         TaskRunRecord, "task_runs",
         columns=("run_id", "task_id", "scheduled_at", "finished_at", "status", "notified"), body="body",
     )
     # One row, id 1, which is the table's and not the record's: all of the record is the body.
-    HEARTBEAT_TABLE = RecordTable(SchedulerHeartbeat, "scheduler_heartbeat", body="body")
+    HEARTBEAT_TABLE = RecordTable.of(SchedulerHeartbeat, "scheduler_heartbeat", body="body")
 
     # -- reads ----------------------------------------------------------------
 
     async def get_task(self, task_id: str) -> TaskRecord | None:
         pool = await self._ready()
-        row = await pool.fetchrow(f"SELECT {self.TASK_TABLE.select} FROM tasks WHERE id = $1", task_id)
+        row = await pool.fetchrow(f"SELECT {self.TASK_TABLE.column_list()} FROM tasks WHERE id = $1", task_id)
         return self.TASK_TABLE.from_row(row) if row else None
 
     async def find_task(
@@ -58,7 +58,7 @@ class PostgresTaskMixin(PostgresBase):
     ) -> TaskRecord | None:
         pool = await self._ready()
         row = await pool.fetchrow(
-            f"SELECT {self.TASK_TABLE.select} FROM tasks WHERE agent = $1 AND name = $2 AND state <> $3 "
+            f"SELECT {self.TASK_TABLE.column_list()} FROM tasks WHERE agent = $1 AND name = $2 AND state <> $3 "
             "AND ($4::text IS NULL OR conversation_id = $4) ORDER BY created_at, id LIMIT 1",
             agent, name, STATE_DONE, conversation_id,
         )
@@ -70,7 +70,7 @@ class PostgresTaskMixin(PostgresBase):
     ) -> list[TaskRecord]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.TASK_TABLE.select} FROM tasks "
+            f"SELECT {self.TASK_TABLE.column_list()} FROM tasks "
             "WHERE (COALESCE($1, '') = '' OR agent = $1) AND (COALESCE($2, '') = '' OR conversation_id = $2) "
             "AND (COALESCE($3, '') = '' OR created_by = $3) "
             # id breaks ties: created_at has second resolution, and two tasks
@@ -93,7 +93,7 @@ class PostgresTaskMixin(PostgresBase):
     async def due_tasks(self, now: str, *, limit: int = 50) -> list[TaskRecord]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.TASK_TABLE.select} FROM tasks "
+            f"SELECT {self.TASK_TABLE.column_list()} FROM tasks "
             "WHERE state IN ($1, $2) AND due_at IS NOT NULL AND due_at <= $3 ORDER BY due_at LIMIT $4",
             STATE_IDLE, STATE_RUNNING, now, limit,
         )
@@ -102,7 +102,7 @@ class PostgresTaskMixin(PostgresBase):
     async def peek_next(self) -> TaskRecord | None:
         pool = await self._ready()
         row = await pool.fetchrow(
-            f"SELECT {self.TASK_TABLE.select} FROM tasks WHERE state = $1 AND next_run_at IS NOT NULL "
+            f"SELECT {self.TASK_TABLE.column_list()} FROM tasks WHERE state = $1 AND next_run_at IS NOT NULL "
             "ORDER BY next_run_at LIMIT 1",
             STATE_IDLE,
         )
@@ -111,7 +111,7 @@ class PostgresTaskMixin(PostgresBase):
     async def list_runs(self, task_id: str, *, limit: int = 20) -> list[TaskRunRecord]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.TASK_RUN_TABLE.select} FROM task_runs WHERE task_id = $1 ORDER BY scheduled_at DESC LIMIT $2",
+            f"SELECT {self.TASK_RUN_TABLE.column_list()} FROM task_runs WHERE task_id = $1 ORDER BY scheduled_at DESC LIMIT $2",
             task_id, limit,
         )
         return [self.TASK_RUN_TABLE.from_row(row) for row in rows]
@@ -119,7 +119,7 @@ class PostgresTaskMixin(PostgresBase):
     async def unnotified_runs(self, *, limit: int = 20) -> list[TaskRunRecord]:
         pool = await self._ready()
         rows = await pool.fetch(
-            f"SELECT {self.TASK_RUN_TABLE.select} FROM task_runs WHERE notified = 0 AND status <> $1 "
+            f"SELECT {self.TASK_RUN_TABLE.column_list()} FROM task_runs WHERE notified = 0 AND status <> $1 "
             "ORDER BY finished_at LIMIT $2",
             RUN_RUNNING, limit,
         )
@@ -129,12 +129,12 @@ class PostgresTaskMixin(PostgresBase):
 
     async def create_task(self, task: TaskRecord) -> None:
         pool = await self._ready()
-        await pool.execute(self.TASK_TABLE.insert, *self.TASK_TABLE.values(task))
+        await pool.execute(self.TASK_TABLE.insert(), *self.TASK_TABLE.values(task))
 
     async def delete_task(self, task_id: str) -> TaskRecord | None:
         pool = await self._ready()
         async with pool.acquire() as conn, conn.transaction():
-            row = await conn.fetchrow(f"DELETE FROM tasks WHERE id = $1 RETURNING {self.TASK_TABLE.select}", task_id)
+            row = await conn.fetchrow(f"DELETE FROM tasks WHERE id = $1 RETURNING {self.TASK_TABLE.column_list()}", task_id)
             if row is None:
                 return None
             # The ledger goes with the task. Keeping it would only accumulate
@@ -212,7 +212,7 @@ class PostgresTaskMixin(PostgresBase):
                 )
                 if claimed is None:
                     return None
-                await conn.execute(self.TASK_RUN_TABLE.insert, *self.TASK_RUN_TABLE.values(run))
+                await conn.execute(self.TASK_RUN_TABLE.insert(), *self.TASK_RUN_TABLE.values(run))
         except asyncpg.UniqueViolationError:  # UNIQUE (task_id, scheduled_at): the claim is undone
             return None
         return run
@@ -237,7 +237,7 @@ class PostgresTaskMixin(PostgresBase):
                 )
                 if advanced is None:
                     return False
-                await conn.execute(self.TASK_RUN_TABLE.insert, *self.TASK_RUN_TABLE.values(run))
+                await conn.execute(self.TASK_RUN_TABLE.insert(), *self.TASK_RUN_TABLE.values(run))
         except asyncpg.UniqueViolationError:
             return False
         return True
@@ -271,7 +271,7 @@ class PostgresTaskMixin(PostgresBase):
 
     async def running_runs(self) -> list[TaskRunRecord]:
         pool = await self._ready()
-        rows = await pool.fetch(f"SELECT {self.TASK_RUN_TABLE.select} FROM task_runs WHERE status = $1", RUN_RUNNING)
+        rows = await pool.fetch(f"SELECT {self.TASK_RUN_TABLE.column_list()} FROM task_runs WHERE status = $1", RUN_RUNNING)
         return [self.TASK_RUN_TABLE.from_row(row) for row in rows]
 
     async def interrupt_run(self, run_id: str, *, now: str, detail: str) -> bool:
@@ -328,5 +328,5 @@ class PostgresTaskMixin(PostgresBase):
 
     async def read_heartbeat(self) -> SchedulerHeartbeat | None:
         pool = await self._ready()
-        row = await pool.fetchrow(f"SELECT {self.HEARTBEAT_TABLE.select} FROM scheduler_heartbeat WHERE id = 1")
+        row = await pool.fetchrow(f"SELECT {self.HEARTBEAT_TABLE.column_list()} FROM scheduler_heartbeat WHERE id = 1")
         return self.HEARTBEAT_TABLE.from_row(row) if row else None
