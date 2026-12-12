@@ -28,9 +28,19 @@ it covers: "allow for fifteen minutes" said in one thread does not let the same
 tool run unasked in another, where someone else may be talking to the agent
 and nobody saw the question. So the window's scope is the tool *in* the
 conversation, not the tool alone.
+
+A turn nobody waits in (``TurnScope.nobody_waits`` — a program runs it as a step
+and may wait on a person for hours) gets no card: the call does not run, the
+model is told there is nobody to ask, and the turn's ``awaiting`` gets the call
+as the card would have shown it. The program asks the person its own way; a
+yes comes back as ``grant_call`` — that one call, with those arguments, in that
+conversation, once — and the next turn's identical call runs without a card.
+Nothing is parked here: the model makes the call again, and a call with other
+arguments is asked about afresh.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import secrets as tokens
@@ -68,21 +78,33 @@ from crucible.ports.delegation import (
 )
 from crucible.ports.replica import tag_token
 from crucible.ports.telemetry import CardAnswered, Telemetry
-from crucible.ports.turn import TurnFeed, TurnPlace, TurnPlaces, TurnScopes
+from crucible.ports.turn import (
+    AWAITING_CONFIRMATION,
+    Awaiting,
+    TurnFeed,
+    TurnPlace,
+    TurnPlaces,
+    TurnScope,
+    TurnScopes,
+)
 from crucible.store.base import (
     DECISION_ABANDONED,
     DECISION_APPROVED_GRANT,
     DECISION_APPROVED_ONCE,
     DECISION_DENIED,
+    DECISION_GRANTED_CALL,
     DECISION_NO_APPROVER,
+    DECISION_NOBODY_WAITS,
     DECISION_REUSED_GRANT,
     DECISION_TIMEOUT,
     KIND_TOOL,
+    KIND_TOOL_CALL,
     ApprovalAudit,
     ApprovalGrant,
     ApprovalStore,
     SessionRecord,
     SessionStore,
+    derive_runtime_session_id,
     gateway_addresses,
 )
 
@@ -135,6 +157,7 @@ class ToolGate:
         places: TurnPlaces | None = None,
         events: TurnFeed | None = None,
         turns: TurnScopes | None = None,
+        call_grant_ttl_s: int = 86400,
     ) -> None:
         self._presence = presence
         self._telemetry = telemetry
@@ -165,6 +188,8 @@ class ToolGate:
         # Who may answer every card, by platform user id. Empty = the person
         # whose message started the turn.
         self._approvers = approvers
+        # How long a call granted ahead (``grant_call``) waits to be made.
+        self._call_grant_ttl_s = call_grant_ttl_s
 
     async def confirm(
         self,
@@ -178,13 +203,23 @@ class ToolGate:
         grantable: bool = True,
     ) -> ConfirmOutcome:
         """``grantable`` False: the card offers no window and honours none —
-        every call of the tool is read by a person."""
+        every call of the tool is read by a person. A call granted ahead
+        (``grant_call``) runs either way: a person read exactly that call."""
         started = asyncio.get_running_loop().time()
         request_id = f"rq_{tokens.token_hex(6)}"
         scope = tool_scope(tool, runtime_session_id)
         bound = self._turns.current(runtime_session_id) if self._turns is not None else None
         turn_id = bound.turn_id if bound is not None else ""
         parent_turn_id = parent_turn_of(bound)
+
+        granted = await self._take_granted_call(agent, tool, args, runtime_session_id)
+        if granted is not None:
+            await self._record(
+                agent, scope, args, DECISION_REUSED_GRANT, started, request_id,
+                approver=granted.granted_by, grant_id=granted.id,
+            )
+            self._tell(agent, tool, "reused_grant", started, turn_id, parent_turn_id)
+            return ConfirmOutcome.ALLOWED
 
         record = await self._sessions.get_by_runtime_session(runtime_session_id)
         place = self._places.place(runtime_session_id) if self._places is not None else None
@@ -200,6 +235,13 @@ class ToolGate:
             )
             self._tell(agent, tool, "reused_grant", started, turn_id, parent_turn_id)
             return ConfirmOutcome.ALLOWED
+        if bound is not None and bound.nobody_waits:
+            # Nobody waits in this turn: no card, the call does not run, and
+            # what would have been asked is the turn's to report.
+            await self._record(agent, scope, args, DECISION_NOBODY_WAITS, started, request_id)
+            _leave_awaiting(bound, agent, tool, args, preview, display_name)
+            self._tell(agent, tool, "nobody_waits", started, turn_id, parent_turn_id)
+            return ConfirmOutcome.NOBODY_WAITS
 
         try:
             answer = await self._ask(
@@ -216,6 +258,7 @@ class ToolGate:
             # Nowhere to ask. Fail closed, and say so — an engine whose
             # interactivity is off should not be silently running gated tools.
             await self._record(agent, scope, args, DECISION_NO_APPROVER, started, request_id)
+            _leave_awaiting(bound, agent, tool, args, preview, display_name)
             self._tell(agent, tool, "no_approver", started, turn_id, parent_turn_id)
             return ConfirmOutcome.NO_APPROVER
         if not answer.allowed:
@@ -223,6 +266,10 @@ class ToolGate:
             await self._record(
                 agent, scope, args, decision, started, request_id, approver=answer.approver
             )
+            if answer.timed_out:
+                # Nobody said yes or no: the call still waits on a person, for
+                # whoever started the turn to take up. A no is final.
+                _leave_awaiting(bound, agent, tool, args, preview, display_name)
             self._tell(agent, tool, "unanswered" if answer.timed_out else "denied", started, turn_id, parent_turn_id)
             return ConfirmOutcome.UNANSWERED if answer.timed_out else ConfirmOutcome.DENIED
 
@@ -237,6 +284,67 @@ class ToolGate:
         )
         self._tell(agent, tool, "allowed_for" if answer.grant_s > 0 else "allowed_once", started, turn_id, parent_turn_id, answer.grant_s)
         return ConfirmOutcome.ALLOWED
+
+    async def grant_call(
+        self, agent: str, conversation_id: str, tool: str, args: Mapping[str, Any], *, granted_by: str,
+    ) -> ApprovalGrant:
+        """Let exactly one call of ``tool`` with exactly ``args`` run without a
+        card, made by ``agent`` in the conversation ``conversation_id`` names
+        (the engine's key for it, as a ``TurnRequest`` names it). For an
+        application whose person said yes in its own place to a call a turn
+        reported waiting (``Awaiting``): the next turn's identical call runs,
+        once; a call with other arguments is asked about as any other. Lapses
+        unused after ``call_grant_ttl_s``. ``granted_by`` is who said yes, for
+        the ledger, which gets a row now and another when the call is made.
+        Raises ``ValueError`` for arguments that are not JSON."""
+        if not granted_by.strip():
+            raise ValueError("a call granted ahead needs the person who granted it (granted_by)")
+        runtime_session_id = derive_runtime_session_id(agent, conversation_id)
+        scope = call_scope(tool, runtime_session_id, args)
+        now = datetime.now(timezone.utc)
+        grant = ApprovalGrant(
+            id=f"gr_{tokens.token_hex(6)}",
+            kind=KIND_TOOL_CALL,
+            principal=agent,
+            scope=scope,
+            granted_by=granted_by,
+            granted_at=now.isoformat(timespec="seconds"),
+            expires_at=(now + timedelta(seconds=self._call_grant_ttl_s)).isoformat(timespec="seconds"),
+        )
+        await self._ledger.create_grant(grant)
+        await self._ledger.record_decision(
+            ApprovalAudit(
+                id=f"au_{tokens.token_hex(8)}",
+                at=grant.granted_at,
+                kind=KIND_TOOL,
+                principal=agent,
+                scope=tool_scope(tool, runtime_session_id),
+                reason="",
+                detail=_arguments(dict(args)),
+                decision=DECISION_GRANTED_CALL,
+                approver=granted_by,
+                grant_id=grant.id,
+                request_id=f"rq_{tokens.token_hex(6)}",
+                duration_ms=0,
+            )
+        )
+        logger.info(
+            "tool %s: %s may make one call of it in %s within %s (granted by %s)",
+            tool, agent, runtime_session_id, humanize(self._call_grant_ttl_s), granted_by,
+        )
+        return grant
+
+    async def _take_granted_call(
+        self, agent: str, tool: str, args: dict[str, Any], runtime_session_id: str,
+    ) -> ApprovalGrant | None:
+        """The call granted ahead for exactly this call, used up as it is
+        found; None when there is none (or the arguments are not JSON, which
+        no grant could have named)."""
+        try:
+            scope = call_scope(tool, runtime_session_id, args)
+        except ValueError:
+            return None
+        return await self._ledger.take_grant(KIND_TOOL_CALL, agent, scope, now=_now())
 
     def _tell(self, agent: str, tool: str, outcome: str, started: float, turn_id: str, parent_turn_id: str, grant_s: int = 0) -> None:
         if self._telemetry is None:
@@ -459,6 +567,38 @@ def tool_scope(tool: str, runtime_session_id: str) -> str:
     conversation. The conversation is named by its runtime session id — the one
     key the gate is handed — so the same window is found again by the same call."""
     return f"{tool}@{runtime_session_id}"
+
+
+def arguments_digest(args: Mapping[str, Any]) -> str:
+    """The arguments of a call as one fixed-length key: the SHA-256 of their
+    canonical JSON (keys sorted, no spaces), so the same arguments give the
+    same digest however they were spelled. Raises ``ValueError`` for
+    arguments that are not JSON."""
+    try:
+        canonical = json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"the arguments are not JSON: {exc}") from exc
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def call_scope(tool: str, runtime_session_id: str, args: Mapping[str, Any]) -> str:
+    """What a call granted ahead covers, as the ledger spells it: this tool,
+    in this conversation, with exactly these arguments."""
+    return f"{tool_scope(tool, runtime_session_id)}#{arguments_digest(args)}"
+
+
+def _leave_awaiting(
+    bound: TurnScope | None, agent: str, tool: str, args: dict[str, Any],
+    preview: CallPreview | None, display_name: str,
+) -> None:
+    """Leave the call on the turn's scope as waiting on a person, with the
+    card the gate would have posted (or did, and nobody answered)."""
+    if bound is None:
+        return
+    bound.add_awaiting(Awaiting(
+        kind=AWAITING_CONFIRMATION, tool=tool, args=dict(args),
+        card=_card(agent, tool, args, preview, display_name=display_name),
+    ))
 
 
 def _arguments(args: dict[str, Any]) -> str:

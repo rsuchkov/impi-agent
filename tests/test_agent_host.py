@@ -1044,3 +1044,33 @@ def test_the_personality_is_handed_by_an_absolute_path_from_a_relative_profile(t
     args = command_args(request, session_dir=tmp_path / "sessions")
     handed = args[args.index("--system-prompt") + 1]
     assert Path(handed).is_absolute() and Path(handed) == profile / "SYSTEM.md"
+
+
+def test_a_confined_pi_reads_every_file_the_engines_extensions_import(tmp_path: Path, monkeypatch) -> None:
+    """Each extension is a module that imports its neighbours (the bridge's
+    ``./request.ts``): a confined pi given only the one file it was handed
+    fails to load it (EACCES) on every turn. The check runs without Landlock,
+    against the scope the process would be started with."""
+    import re
+
+    from crucible.runtimes.pi import EXTENSION_PATH
+    from crucible.runtimes.pi.hosts.local import runtime_process_scope
+
+    profile, library = _dirs(tmp_path)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pihome"))
+    sources = sorted(p for p in EXTENSION_PATH.parent.glob("*.ts") if not p.name.endswith(".test.ts"))
+    # What pi is handed with -e: the modules that are extensions (a default
+    # export), not the helpers they import.
+    extensions = [p for p in sources if "export default" in p.read_text()]
+    assert EXTENSION_PATH in extensions and (EXTENSION_PATH.parent / "request.ts") not in extensions
+    scope = runtime_process_scope(
+        _scoped(profile, library, tmp_path, extensions=tuple(str(p) for p in extensions)), None, program="pi"
+    )
+    imported = {
+        (source.parent / name).resolve()
+        for source in sources
+        for name in re.findall(r"""from\s+["'](\./[^"']+)["']""", source.read_text())
+    }
+    assert (EXTENSION_PATH.parent / "request.ts").resolve() in imported  # the import that broke v0.65.0
+    for path in imported:
+        assert any(path.is_relative_to(Path(allowed).resolve()) for allowed in scope.readable), path

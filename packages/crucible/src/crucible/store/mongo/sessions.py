@@ -185,6 +185,11 @@ class MongoSessionStore(
         db = await self._ready()
         await db[INTERACTIONS].insert_one(to_doc(record, _id=record.token))
 
+    async def get_interaction(self, token: str) -> InteractionRecord | None:
+        db = await self._ready()
+        doc = await db[INTERACTIONS].find_one({"_id": token})
+        return from_doc(InteractionRecord, doc) if doc else None
+
     async def take_interaction(self, token: str) -> InteractionRecord | None:
         db = await self._ready()
         # One-shot: find and delete in a single operation, so a replayed click

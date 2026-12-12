@@ -64,7 +64,7 @@ class FakeDispatcher:
         self.approval_outcome = ApprovalOutcome.RESOLVED
         self.resolves = True
 
-    async def resolve_approval(self, token, value, user_id, *, gateway=""):
+    async def resolve_approval(self, token, value, user_id, *, gateway="", origin):
         self.approvals.append((token, value, user_id, gateway))
         return self.approval_outcome
 
@@ -73,14 +73,14 @@ class FakeDispatcher:
     async def may_answer(self, token, user_id, *, gateway=""):
         return self.answerers is None or user_id in self.answerers
 
-    async def resolve_pending(self, token, value) -> bool:
+    async def resolve_pending(self, token, value, *, origin) -> bool:
         self.pending.append((token, value))
         return self.resolves
 
-    async def consume_action(self, token, value, user_id, *, pick="", action_id="", data=""):
+    async def consume_action(self, token, value, user_id, *, pick="", action_id="", data="", origin):
         self.consumed.append((token, value, user_id, pick))
 
-    async def redraw_screen(self, state_raw, value, *, post_id, user_id):
+    async def redraw_screen(self, state_raw, value, *, post_id, user_id, origin):
         from crucible.interactions.screens import Redrawn
 
         return Redrawn(f"for {user_id} only" if value == "whisper" else "")
@@ -1368,8 +1368,9 @@ def test_a_card_and_its_controls_come_back_from_json_as_they_went() -> None:
 
     card = ApprovalCard(
         agent="helper", headline="wants to run wipe", icon="⚠️", title="wipe (files)", tool="mcp__files__wipe",
+        display_name="Wipe files",
         fields=(PreviewRow("path", "/tmp", before="/"), PreviewRow("script", "a\nb", passage=True)),
-        block_label="Arguments", block="{}", danger=True, expires_at="2026-10-04T12:00:00+00:00",
+        block_label="Arguments", block="{}", block_language="json", danger=True, expires_at="2026-10-04T12:00:00+00:00",
         verdict="", grant_s=0,
     )
     actions = (
@@ -1946,5 +1947,31 @@ async def test_a_notice_said_between_turns_is_owed_to_the_conversation() -> None
             assert theirs_now["pendingNotices"] == []
             _, still = await _get(s, 8487, "/v1/agents/helper/conversations/c1")
             assert [n["code"] for n in still["pendingNotices"]] == ["asker_turn_ended"]
+    finally:
+        await hub.stop()
+
+
+async def test_a_turn_the_engine_starts_on_the_hub_returns_what_waited_on_a_person() -> None:
+    """The hub's dispatcher keeps the same promise as any: the scope says
+    nobody waits, and what the turn left waiting comes back with the result."""
+    from crucible.ports.engine_turn import AWAITING_QUESTION, Awaiting, TurnRequest
+
+    waited = Awaiting(kind=AWAITING_QUESTION, tool="ask_user_buttons", question="Ship it?", options=("Yes", "No"))
+    seen: list[bool] = []
+
+    async def asks(msg, chat):
+        seen.append(msg.turn.nobody_waits)
+        msg.turn.add_awaiting(waited)
+        await chat.post_reply(msg.ref, "do we ship?")
+        return TurnOutcome.REPLIED
+
+    hub, _ = _hub(8698, script=asks)
+    await hub.start()
+    try:
+        result = await hub.run_turn(TurnRequest(
+            agent="helper", channel_id="portal:c9", conversation_id="portal:c9", kind="dm",
+            text="release step", message_id="ev-9", user_id="u-7", nobody_waits=True,
+        ))
+        assert seen == [True] and result.awaiting == (waited,)
     finally:
         await hub.stop()

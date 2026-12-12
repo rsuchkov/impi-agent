@@ -37,10 +37,12 @@ class FakePoster:
         pass
 
 
-def _bridge(store, poster, pending, *, timeout: float = 5.0, replica_id: str = "", places=None) -> WidgetUiBridge:
+def _bridge(
+    store, poster, pending, *, timeout: float = 5.0, replica_id: str = "", places=None, turns=None,
+) -> WidgetUiBridge:
     return WidgetUiBridge(
         presence_of(poster), store, pending, callback_url="http://x/interact", timeout=timeout,
-        replica_id=replica_id, places=places,
+        replica_id=replica_id, places=places, turns=turns,
     )
 
 
@@ -207,5 +209,45 @@ async def test_a_question_is_asked_in_the_thread_the_turn_answers_in(tmp_path: P
             assert poster.posted[0][0].thread_root_id == "1700.1"
             pending.resolve(poster.posted[0][2][0].context["token"], CONFIRM_YES)
             await task
+    finally:
+        await store.close()
+
+
+async def test_in_a_turn_nobody_waits_in_nothing_is_posted_and_the_question_is_left_waiting(tmp_path: Path) -> None:
+    """A step of a program: the runtime's question is declined at once, no
+    widget goes up, and the turn carries the question as the widget would
+    have put it."""
+    from crucible.ports.engine_turn import AWAITING_QUESTION, Awaiting
+    from crucible.ports.turn import TurnScope
+    from crucible.turns import TurnRegistry
+
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    poster, pending, turns = FakePoster(), PendingUiRequests(), TurnRegistry()
+    try:
+        rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
+        bridge = _bridge(store, poster, pending, places=turns, turns=turns)
+        scope = TurnScope(turn_id="step-1", nobody_waits=True)
+        async with turns.bind(rec.runtime_session_id, scope):
+            confirmed = await bridge.request(
+                rec.runtime_session_id, UiRequest(request_id="r1", method="confirm", title="Send email?", message="to Bob"),
+            )
+            picked = await bridge.request(
+                rec.runtime_session_id, UiRequest(request_id="r2", method="select", title="Which?", options=("a", "b")),
+            )
+            typed = await bridge.request(rec.runtime_session_id, UiRequest(request_id="r3", method="input", title="Name?"))
+        assert confirmed.cancelled and picked.cancelled and typed.cancelled
+        assert poster.posted == []
+        assert scope.awaiting == [
+            Awaiting(kind=AWAITING_QUESTION, tool="", question="Send email?\n\nto Bob", options=("Allow", "Block")),
+            Awaiting(kind=AWAITING_QUESTION, tool="", question="Which?", options=("a", "b")),
+        ]  # a free-text request is declined as ever, with nothing to wait on
+        # A turn somebody waits in is asked as before.
+        async with turns.bind(rec.runtime_session_id, TurnScope(turn_id="t-2")):
+            task = asyncio.ensure_future(bridge.request(
+                rec.runtime_session_id, UiRequest(request_id="r4", method="confirm", title="Again?"),
+            ))
+            await _wait_until(lambda: len(poster.posted) == 1)
+            assert pending.resolve(poster.posted[0][2][0].context["token"], CONFIRM_YES)
+            assert (await task).confirmed is True
     finally:
         await store.close()

@@ -54,7 +54,7 @@ class FakeDispatcher:
         self.stoppers.append(user_id)
         return self.stop_result if self.stop_result is not None else TurnStop.STOPPED
 
-    async def resolve_approval(self, token, value, user_id, *, gateway=""):
+    async def resolve_approval(self, token, value, user_id, *, gateway="", origin):
         self.calls.append(("resolve_approval", token, value, user_id))
         self.gateways.append(gateway)
         return self._approval
@@ -62,16 +62,16 @@ class FakeDispatcher:
     async def may_answer(self, token, user_id, *, gateway=""):
         return True
 
-    async def resolve_pending(self, token, value) -> bool:
+    async def resolve_pending(self, token, value, *, origin) -> bool:
         self.calls.append(("resolve_pending", token, value))
         return self._pending_ok
 
-    async def consume_action(self, token, value, user_id, *, pick="", action_id="", data=""):
+    async def consume_action(self, token, value, user_id, *, pick="", action_id="", data="", origin):
         self.calls.append(("consume_action", token, value, user_id))
         self.picks.append(pick)
         self.clicks.append((action_id, data))
 
-    async def load_form(self, form_token):
+    async def load_form(self, form_token, *, origin):
         self.calls.append(("load_form", form_token))
         return self._form
 
@@ -79,11 +79,11 @@ class FakeDispatcher:
         self.calls.append(("open_screen", agent, command, channel_id, conversation_id, kind, user_id))
         return self._opened
 
-    async def redraw_screen(self, state_raw, value, *, post_id, user_id) -> Redrawn | None:
+    async def redraw_screen(self, state_raw, value, *, post_id, user_id, origin) -> Redrawn | None:
         self.calls.append(("redraw_screen", state_raw, value, post_id, user_id))
         return self._redrawn
 
-    async def submit_form(self, state, submission, cancelled, user_id):
+    async def submit_form(self, state, submission, cancelled, user_id, *, origin):
         self.calls.append(("submit_form", state, submission, cancelled, user_id))
 
     def invoke_command(

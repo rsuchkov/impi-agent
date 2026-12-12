@@ -146,12 +146,12 @@ def approval_card_to_json(card: ApprovalCard) -> str:
     """A card as the store keeps it, whole: what a gateway redraws it from."""
     return json.dumps({
         "agent": card.agent, "headline": card.headline, "icon": card.icon, "title": card.title,
-        "tool": card.tool,
+        "tool": card.tool, "display_name": card.display_name,
         "fields": [
             {"label": r.label, "value": r.value, "before": r.before, "passage": r.passage} for r in card.fields
         ],
-        "block_label": card.block_label, "block": card.block, "danger": card.danger,
-        "expires_at": card.expires_at, "verdict": card.verdict, "grant_s": card.grant_s,
+        "block_label": card.block_label, "block": card.block, "block_language": card.block_language,
+        "danger": card.danger, "expires_at": card.expires_at, "verdict": card.verdict, "grant_s": card.grant_s,
         "asked_through": card.asked_through,
     })
 
@@ -160,12 +160,13 @@ def approval_card_from_json(spec: str) -> ApprovalCard:
     d = json.loads(spec)
     return ApprovalCard(
         agent=d["agent"], headline=d["headline"], icon=d.get("icon", "⚙️"), title=d.get("title", ""),
-        tool=d.get("tool", ""),
+        tool=d.get("tool", ""), display_name=d.get("display_name", ""),
         fields=tuple(
             PreviewRow(label=f["label"], value=f["value"], before=f.get("before", ""), passage=f.get("passage", False))
             for f in d.get("fields", ())
         ),
-        block_label=d.get("block_label", ""), block=d.get("block", ""), danger=d.get("danger", False),
+        block_label=d.get("block_label", ""), block=d.get("block", ""), block_language=d.get("block_language", ""),
+        danger=d.get("danger", False),
         expires_at=d.get("expires_at", ""), verdict=d.get("verdict", ""), grant_s=d.get("grant_s", 0),
         asked_through=d.get("asked_through", ""),
     )

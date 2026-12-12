@@ -26,6 +26,12 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Protocol
 
+from crucible.ports.admission import (
+    CLICK_APPROVAL,
+    CLICK_PENDING,
+    ClickOrigin,
+    NotAdmitted,
+)
 from crucible.ports.chat.flow import TurnOutcome
 from crucible.ports.chat.types import IncomingMessage
 
@@ -71,14 +77,20 @@ class Replicas(Protocol):
 
 class TurnForwarder(Protocol):
     """Hands a batch of messages to the replica that owns their conversation,
-    and waits for the turn's outcome."""
+    and waits for the turn's outcome — with what the turn's tools left on it
+    (``TurnScope.flags``, ``TurnScope.awaiting``) put back on each message's
+    own scope, as if the turn had run here."""
 
     async def forward_turn(self, url: str, agent: str, msgs: list[IncomingMessage]) -> TurnOutcome: ...
 
 
 class ClickKind(Enum):
-    APPROVAL = auto()  # a request for authorization: a gated tool call, a credential
-    PENDING = auto()  # a blocking question the turn waits on
+    """The clicks one replica hands another — those answering a question held
+    in the process that asked it — in the admission's words for them
+    (``ports.admission.CLICK_*``). On the wire a kind goes by its name."""
+
+    APPROVAL = CLICK_APPROVAL  # a request for authorization: a gated tool call, a credential
+    PENDING = CLICK_PENDING  # a blocking question the turn waits on
 
 
 class ForwardedClick(Enum):
@@ -91,8 +103,15 @@ class ForwardedClick(Enum):
 
 class ClickForwarder(Protocol):
     async def forward_click(
-        self, url: str, kind: ClickKind, token: str, value: str, user_id: str, gateway: str
-    ) -> ForwardedClick: ...
+        self, url: str, kind: ClickKind, token: str, value: str, user_id: str, gateway: str,
+        *, origin: ClickOrigin | None = None,
+    ) -> ForwardedClick | NotAdmitted:
+        """What the replica at ``url``, which asked the question the token
+        names, did with the click — or, when its admission did not admit the
+        clicker (judged there, where the agent the question is for is known),
+        what to tell them. ``origin`` is who clicked and where, for that
+        judgement."""
+        ...
 
     async def ask_may_answer(self, url: str, token: str, user_id: str, gateway: str) -> bool:
         """Whether the replica at ``url``, which asked the question the token

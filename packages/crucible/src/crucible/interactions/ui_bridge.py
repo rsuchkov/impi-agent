@@ -7,6 +7,10 @@ agent's turn is waiting on — so the turn continues in-place with the answer.
 
 Platform-neutral: it builds neutral ``Action``s and posts through the ChatClient,
 so it works over any gateway whose client implements the widget verbs.
+
+In a turn nobody waits in (``TurnScope.nobody_waits``) nothing is posted: the
+request is declined at once and left on the turn as a question waiting on a
+person (``Awaiting``), for whoever started the turn to put to them.
 """
 
 import asyncio
@@ -24,7 +28,7 @@ from crucible.ports.chat.types import (
     Choice,
 )
 from crucible.ports.replica import tag_token
-from crucible.ports.turn import TurnPlaces
+from crucible.ports.turn import AWAITING_QUESTION, Awaiting, TurnPlaces, TurnScopes
 from crucible.store.base import SessionStore
 
 logger = logging.getLogger(__name__)
@@ -48,6 +52,7 @@ class WidgetUiBridge:
         timeout: float = 90.0,
         replica_id: str = "",
         places: TurnPlaces | None = None,
+        turns: TurnScopes | None = None,
     ) -> None:
         self._presence = presence
         self._sessions = sessions
@@ -57,8 +62,22 @@ class WidgetUiBridge:
         self._replica_id = replica_id  # in front of every token minted here
         # Where the turn answers, so the question goes there (None: the address).
         self._places = places
+        # The turn's scope, which says whether anybody waits in it.
+        self._turns = turns
 
     async def request(self, runtime_session_id: str, req: UiRequest) -> UiOutcome:
+        scope = self._turns.current(runtime_session_id) if self._turns is not None else None
+        if scope is not None and scope.nobody_waits:
+            # Nobody to ask in this turn: declined at once, and what would have
+            # been asked — the buttons the widget would have drawn — is left
+            # for whoever started the turn.
+            if self._build_actions(req, "") is not None:
+                scope.add_awaiting(Awaiting(
+                    kind=AWAITING_QUESTION, tool="", question=self._prompt_text(req),
+                    options=(CONFIRM_YES, CONFIRM_NO) if req.method == "confirm" else req.options,
+                ))
+            logger.info("ui bridge: nobody waits in this turn; %r declined unasked", req.method)
+            return UiOutcome(cancelled=True)
         record = await self._sessions.get_by_runtime_session(runtime_session_id)
         poster = self._presence.poster(record.agent, record.last_gateway) if record else None
         if record is None or poster is None:

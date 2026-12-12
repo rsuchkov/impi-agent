@@ -15,6 +15,7 @@ from crucible.interactions import (
 )
 from crucible.interactions.pending_ui import PendingUiRequests
 from crucible.interactions.service import InteractionService
+from crucible.ports.admission import ClickOrigin
 from crucible.ports.chat.types import KIND_DM, KIND_THREAD, Action, ConversationRef
 from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.fake_chat import FakeChat
@@ -289,7 +290,7 @@ async def test_what_a_screen_tells_the_clicker_alone_comes_back_as_an_ephemeral_
     from crucible.interactions.screens import Redrawn
 
     class _Screens:
-        async def redraw_screen(self, state_raw, value, *, post_id, user_id):
+        async def redraw_screen(self, state_raw, value, *, post_id, user_id, origin=None):
             return Redrawn(f"for {user_id} only")
 
     server = InteractionsServer(
@@ -355,7 +356,9 @@ async def test_a_widget_and_a_form_go_through_the_gateway_the_conversation_last_
         token = slack.posted[1][2][0].context["form"]
         record = await store.get_form(token)
         assert record is not None and record.gateway == "slack"
-        assert await dispatcher.submit_form(token, {"summary": "done"}, False, "uid-roman")
+        assert await dispatcher.submit_form(
+            token, {"summary": "done"}, False, "uid-roman", origin=ClickOrigin(user_id="uid-roman", gateway="slack"),
+        )
         assert spy.chats[-1] is slack and spy.submitted[-1].gateway == "slack"
         assert slack.retracted  # the button retired on Slack, where it was
     finally:

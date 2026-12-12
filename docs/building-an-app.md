@@ -575,7 +575,27 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   no session of theirs — so the rule decides whether a run in their name
   counts as them. A `prompt`-mode task runs no turn (the runtime answers a
   prompt and the result is delivered) and is never put to the rule; it acts
-  with the deployment's credential alone, as [tasks.md](tasks.md) says. One agent reached
+  with the deployment's credential alone, as [tasks.md](tasks.md) says.
+
+  **Clicks are asked the same rule — hand it to the interactions too.**
+  `InteractionWiring(..., admission=<the same rule>)` — behind
+  `BudgetAdmission(…, then=rule)` when you use budgets, as for the flow — and
+  every click is put to it before it answers anything: a card's approval, an
+  answer to a question the agent asked (`ask_user_*`), a widget, a form, a
+  screen, on every gateway, and on the replica that holds the question when
+  another received the click. Without it clicks are admitted as before. The
+  rule gets a message `click_message` built, `synthetic=True`, with the
+  click's kind and its control's `action_id` in the turn's attributes
+  (`CLICK_KIND_ATTRIBUTE`, `CLICK_ACTION_ATTRIBUTE`; kinds `CLICK_APPROVAL`,
+  `CLICK_PENDING`, `CLICK_WIDGET`, `CLICK_FORM`, `CLICK_SCREEN`), so a rule
+  may let a kind or one control through by its id. A refused click resolves,
+  takes and opens nothing: the person is told privately with the verdict's
+  words and link — on the http gateway a 403 (`not_admitted` or the rule's
+  own code, [http-gateway.md](http-gateway.md)) — and the card stays live for
+  a click after they sign in. The budget holds only the clicks that start a
+  turn (a widget, a form): an approval or an answer inside a turn it already
+  admitted is not stopped by it. Stopping a turn is not asked: it starts
+  nothing. One agent reached
   through two gateways may need the bar on one and not the other:
   `AdmissionByGateway({"slack": rule})` (`crucible.flows.admission`) asks the
   rule for the gateway named and admits the rest. The recipe for a sign-in:
@@ -741,14 +761,35 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   `TurnOutcome` the flow ended with; `text`, the final answer when the
   request asked for it back or the gateway keeps a record of it anyway (the
   http journal); `flags`, the notes the turn's tools left (`TurnScope.flag`,
-  a `connection_wanted:<provider>` among them); and `data`, below. Three
-  fields of the request shape a turn that is **a step of a program's own
+  a `connection_wanted:<provider>` among them); `awaiting`, below; and `data`,
+  below. Four fields of the request shape a turn that is **a step of a program's own
   process** rather than a message to a conversation: `reply=REPLY_RETURN`
   keeps the answer for the caller and posts nothing into the conversation on
   a chat gateway — the http gateway journals the turn either way, its journal
-  being the conversation — (the agent's memory still moves; a card the turn raises finds nobody to
-  answer it, so such a turn is for reads and for tools that need no
-  approval); `cwd` is the directory the agent's process works in for this
+  being the conversation — (the agent's memory still moves);
+  `nobody_waits=True` says nobody waits in this turn for a card: the gate
+  raises none and an `ask_user_*` tool posts no question — each tells the
+  model at once that nobody can be asked in this turn, so it says what it
+  needs and finishes, and a gated call does not run. What the turn waited
+  on is the result's `awaiting`, as the engine saw it rather than as the
+  model told it: `Awaiting(kind, tool, args, question, options, card)` —
+  `AWAITING_CONFIRMATION` with the tool, its arguments and the card the gate
+  would have posted, or `AWAITING_QUESTION` with the question and its
+  choices (a card left unanswered in a turn somebody waited in is listed
+  too). The program waits as long as it likes, shows the person what is
+  waiting in its own interface, and goes on with an ordinary `run_turn` in
+  the same conversation: an answer is the next message; an approval is
+  `ToolGate.grant_call(agent, conversation_id, tool, args, granted_by=)`
+  before it (the gate is `InteractionWiring.tool_gate`) — one call of that
+  tool with exactly those arguments, in that conversation, runs without a
+  card, once, within `TOOL_CALL_GRANT_TTL_S` (a day), written to the
+  approval audit with who granted it — and the
+  model, asked again, makes the call. Nothing is parked in the engine: the
+  call runs in a turn, the way every call does. Limits: the runtime's own
+  confirm (`ask_user_confirm` on pi) can only be told no, not why; a
+  trusted agent's task inherits `nobody_waits` and says in words what it
+  needs; with a `ToolApproving` of your own (`tool_gate=`), the asking tools
+  honour `nobody_waits` and your gate decides for itself; `cwd` is the directory the agent's process works in for this
   turn — an empty directory of the program's own per step is the usual
   shape — which a confined process may write to (`ProcessScopes.scope_for(…,
   cwd=)`) and whose change restarts the process, as another profile does;
@@ -756,7 +797,10 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   the final text as JSON (a code fence around it is forgiven), asks the
   model once more with what did not match when it misses, and a turn that
   still misses ends `TurnOutcome.OFF_SCHEMA` with its text as it is, while
-  one that matches hands the object back as `data`. **Watching for the event** is the
+  one that matches hands the object back as `data`. The agent's session
+  outlives its process — the file is under `RUNTIME_SESSION_DIR`, so
+  replicas that share that volume continue a conversation on any of them,
+  however long the program waited between steps. **Watching for the event** is the
   scheduler's: `TaskService.watch(agent, runtime_session_id, name=, watch_key=,
   every_s=, until=, prompt=)` (from a tool) or `TaskAdmin.watch_in(...)` (from
   your own code) opens a `watch` task — `watch_key` is an opaque key of yours
@@ -836,6 +880,8 @@ tools = ToolWiring(settings.tools, registry=build_registry(builtin_tools, my_too
                    data_dir=settings.data_dir, interactivity_on=False, confirmations_on=True)
 tools.enroll(spec, None)                       # no admin client: no chat
 profile = replace(build_pi_profile(spec), env=tools.profile_env(spec) or {})
+# A confined process reads the whole directory of each extension it loads:
+# keep an extension of your own in a directory of its own.
 runtime = PiRuntime(..., extra_extensions=[str(EXTENSION_PATH.resolve())])
 runner = tools.build_runner(
     directory=directory, interaction_svc=None, dotenv_path=settings.dotenv_path,

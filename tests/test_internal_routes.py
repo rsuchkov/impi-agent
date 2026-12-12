@@ -1,6 +1,8 @@
 """What the replicas hand each other over the hub: a turn, a click."""
 
 import asyncio
+import json
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,22 +16,35 @@ from crucible.gateways.http.internal import (
     CLICKS_PATH,
     TURNS_PATH,
     ForwardFailed,
+    awaiting_from_wire,
+    awaiting_to_wire,
     message_from_wire,
     message_to_wire,
+    take_back_turn_left,
 )
 from crucible.interactions import AgentSink
 from crucible.interactions.presence import MappingPresence
+from crucible.ports.admission import CLICK_APPROVAL, CLICK_PENDING
 from crucible.ports.chat.flow import TurnOutcome
 from crucible.ports.chat.types import (
     KIND_THREAD,
+    ApprovalCard,
     Attachment,
     ConversationRef,
     EventReport,
     IncomingMessage,
+    PreviewRow,
     QuotedMessage,
 )
+from crucible.ports.engine_turn import requested_result
 from crucible.ports.replica import ClickKind, ForwardedClick
-from crucible.ports.turn import TurnScope, TurnSecrets
+from crucible.ports.turn import (
+    AWAITING_CONFIRMATION,
+    AWAITING_QUESTION,
+    Awaiting,
+    TurnScope,
+    TurnSecrets,
+)
 from tests.fakes.fake_chat import FakeChat
 from tests.test_http_hub import FakeDirectory, FakeDispatcher, FakeSink
 
@@ -63,6 +78,14 @@ def test_a_message_goes_over_the_wire_whole_but_for_its_secrets_and_its_files_pa
     assert back.quoted == msg.quoted and back.event == msg.event and back.engine_started
     assert back.turn is not None and back.turn.turn_id == "t-1" and back.turn.attributes == {"engine_turn": "1"}
     assert back.turn.flags == {"x"} and back.turn.secrets.get("jira") is None
+    assert back.turn.nobody_waits is False
+    # Whether anybody waits in the turn goes with it: the owner raises no card nobody will answer.
+    away = replace(msg, turn=replace(msg.turn, nobody_waits=True))  # type: ignore[arg-type]
+    assert message_from_wire(message_to_wire(away)).turn.nobody_waits is True  # type: ignore[union-attr]
+    # And what already waits on a person, so the owner's list goes on from it.
+    waited = Awaiting(kind=AWAITING_QUESTION, tool="ask_user_select", question="Who reviews?")
+    away.turn.add_awaiting(waited)  # type: ignore[union-attr]
+    assert message_from_wire(message_to_wire(away)).turn.awaiting == [waited]  # type: ignore[union-attr]
     assert back.attachments[0].path == "/pod-b/notes.txt"  # as saved on the receiving side
     assert back.raw == {"platform": {"ts": "1700.9"}}
 
@@ -107,6 +130,55 @@ async def test_a_forwarded_turn_runs_on_the_owner_through_the_gateways_chat_and_
         await hub.stop()
 
 
+def test_what_waited_on_a_person_goes_over_the_wire_whole_card_and_all() -> None:
+    card = ApprovalCard(
+        agent="helper", headline="wants to run transition_issue.", title="IPA-7 → Done", tool="transition_issue",
+        display_name="Move an issue", fields=(PreviewRow("status", "Done", before="In progress"),),
+        block_label="Arguments", block='{"issue": "IPA-7"}', block_language="json", danger=True,
+    )
+    entries = [
+        Awaiting(kind=AWAITING_CONFIRMATION, tool="transition_issue", args={"issue": "IPA-7", "n": [1, 2]}, card=card),
+        Awaiting(kind=AWAITING_QUESTION, tool="ask_user_buttons", question="Ship it?", options=("Yes", "No")),
+    ]
+    assert [awaiting_from_wire(json.loads(json.dumps(awaiting_to_wire(e)))) for e in entries] == entries
+    # A card of a kind the engine does not make stays behind; the rest goes.
+    odd = Awaiting(kind=AWAITING_CONFIRMATION, tool="x", card=object())
+    assert awaiting_from_wire(awaiting_to_wire(odd)) == Awaiting(kind=AWAITING_CONFIRMATION, tool="x")
+
+
+async def test_a_forwarded_turn_brings_back_what_its_tools_left_on_the_turn(tmp_path: Path) -> None:
+    """The flags and what waited on a person, put back on the message's own
+    scope here: the result the replica the turn came from answers with is the
+    one it would have been had the turn run there."""
+    waited = Awaiting(kind=AWAITING_QUESTION, tool="ask_user_buttons", args={"q": "Ship it?"}, question="Ship it?", options=("Yes", "No"))
+
+    async def gated(msg, chat):
+        assert msg.turn.nobody_waits  # the owner knows nobody waits
+        msg.turn.flag("checked")
+        msg.turn.add_awaiting(waited)
+        return TurnOutcome.REPLIED
+
+    hub, _, _, _ = await _hub(8576, tmp_path, script=gated)
+    forwarder = HubForwarder("shared")
+    try:
+        msg = _message(tmp_path)
+        msg = replace(msg, turn=replace(msg.turn, nobody_waits=True))  # type: ignore[arg-type]
+        assert await forwarder.forward_turn("http://127.0.0.1:8576", "helper", [msg]) is TurnOutcome.REPLIED
+        assert msg.turn is not None and msg.turn.flags == {"x", "checked"} and msg.turn.awaiting == [waited]
+        result = requested_result(TurnOutcome.REPLIED, msg)
+        assert result.flags == frozenset({"x", "checked"}) and result.awaiting == (waited,)
+    finally:
+        await forwarder.aclose()
+        await hub.stop()
+
+
+def test_an_owner_that_says_nothing_of_the_turn_leaves_the_scope_as_it_was(tmp_path: Path) -> None:
+    msg = _message(tmp_path)
+    for said in (None, "nonsense", [None], [{}]):
+        take_back_turn_left([msg], said)
+    assert msg.turn is not None and msg.turn.flags == {"x"} and msg.turn.awaiting == []
+
+
 async def test_a_forwarded_click_is_answered_by_the_dispatcher_here(tmp_path: Path) -> None:
     hub, _, dispatcher, _ = await _hub(8572, tmp_path)
     forwarder = HubForwarder("shared")
@@ -149,6 +221,24 @@ async def test_the_internal_routes_refuse_a_stranger_and_an_unknown_agent(tmp_pa
         await right.aclose()
         await hub.stop()
         await asyncio.sleep(0)
+
+
+async def test_a_forwarded_clicks_kind_is_the_admissions_word_and_goes_by_its_name(tmp_path: Path) -> None:
+    """One vocabulary: a kind a replica forwards is the admission's word for
+    the click; on the wire it goes by its name, as it always has."""
+    assert {k.value for k in ClickKind} == {CLICK_APPROVAL, CLICK_PENDING}
+    hub, _, dispatcher, _ = await _hub(8577, tmp_path)
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.post(f"http://127.0.0.1:8577{CLICKS_PATH}", json={"kind": "APPROVAL", "token": "a1.t", "value": "once", "user_id": "U9"},
+                              headers={"Authorization": "Bearer shared"}) as r:
+                assert r.status == 200 and (await r.json())["outcome"] == "RESOLVED"
+            async with s.post(f"http://127.0.0.1:8577{CLICKS_PATH}", json={"kind": CLICK_APPROVAL, "token": "a1.t"},
+                              headers={"Authorization": "Bearer shared"}) as r:
+                assert r.status == 422
+        assert dispatcher.approvals == [("a1.t", "once", "U9", "")]
+    finally:
+        await hub.stop()
 
 
 def test_a_forwarded_clicks_outcomes_are_the_approval_outcomes() -> None:

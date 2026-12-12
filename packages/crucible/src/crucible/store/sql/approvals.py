@@ -111,6 +111,33 @@ class ApprovalStoreMixin(SqlBase):
             row = (await connection.execute(query)).first()
         return _grant(row) if row is not None else None
 
+    async def take_grant(self, kind: str, principal: str, scope: str, *, now: str) -> ApprovalGrant | None:
+        covering = (
+            select(*_GRANT_COLUMNS)
+            .where(
+                approval_grants.c.kind == kind,
+                approval_grants.c.principal == principal,
+                approval_grants.c.scope == scope,
+                *_live(now),
+            )
+            .order_by(approval_grants.c.expires_at, approval_grants.c.id)
+        )
+        async with self._connect() as connection:
+            rows = (await connection.execute(covering)).all()
+        for row in rows:
+            # Single use across replicas: of two takes that both read the
+            # grant, only the one whose UPDATE closed it gets it; the other
+            # tries the next, if there is one.
+            async with self._begin() as connection:
+                taken = await connection.execute(
+                    update(approval_grants)
+                    .where(approval_grants.c.id == row.id, *_live(now))
+                    .values(revoked_at=now)
+                )
+            if taken.rowcount == 1:
+                return _grant(row)
+        return None
+
     async def list_grants(self, *, now: str, kind: str = "", include_dead: bool = False) -> list[ApprovalGrant]:
         query = select(*_GRANT_COLUMNS)
         if kind:

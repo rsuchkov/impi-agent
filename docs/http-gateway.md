@@ -63,6 +63,7 @@ caller, so two programs never reach each other's conversations.
 |---|---|---|
 | `unauthorized` | 401 | no accepted token |
 | `forbidden` | 403 | the agent does not exist on this hub, or this caller may not address it |
+| `not_admitted` (or the rule's own code) | 403 | a click the application's admission refused ([building-an-app.md](building-an-app.md#composition-notes-from-the-field)): nothing was answered, the card stays live; `link` and `label` beside `error`, when the rule gave somewhere to go (a sign-in) |
 | `not_found` | 404 | unknown turn, another person's turn, a retired control, a question nobody waits on any more, nothing running to cancel, interactivity off, an engine not wired to list engine-started turns |
 | `turn_in_progress` | 409 | this conversation already has a turn running; `turnId` names it (with `join_running_turns` only another caller's message, or one the turn could not take) |
 | `awaiting_person` | 409 | the running turn waits on your answer to its card; the message would be read only after — answer the card first (`turnId`) |
@@ -177,7 +178,9 @@ stays live for them). After a click the control is retired — an `actions`
 post with `actions.retired`, a `confirmation` with `confirmation.updated`
 carrying the verdict and no actions; clicking it again is `404`, as is a click on a question nobody waits on any
 more (answered elsewhere, timed out, withdrawn) and any click on a turn that has
-ended.
+ended. A click the application's admission refuses is `403` with the rule's
+code (`not_admitted` by default) and its `link`/`label` beside the error;
+the card stays live, for a click after the person signs in.
 
 ### `GET /v1/agents/{agent}/conversations/{conversation}`
 
@@ -214,7 +217,8 @@ conversation that may be live elsewhere too.
 ```
 
 The answer to a pending card of the conversation — the same body as a turn's
-actions. `200 {"outcome": "resolved" | "not_mine" | "not_allowed"}` with the
+actions, put to the application's admission the same way (`403` when it
+refuses, the card left live). `200 {"outcome": "resolved" | "not_mine" | "not_allowed"}` with the
 same meaning as there: who may answer is the person the card is addressed to,
 as the approvals judge the caller's `X-User-Id` on this gateway; `not_mine`
 means it was answered elsewhere first (the card is let go). `404` when the

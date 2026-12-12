@@ -19,7 +19,7 @@ from typing import Any, Protocol
 
 from crucible.answer_shape import OffSchema, shaped
 from crucible.containment import one_line, quoted, speaker
-from crucible.content_types import format_size, sniff_image
+from crucible.content_types import format_size, image_dimensions, sniff_image
 from crucible.ports.admission import NotAdmitted, TurnAdmission
 from crucible.ports.agent import (
     NOTICE_EMPTY_ANSWER,
@@ -150,6 +150,9 @@ _ATTACHMENT_MARKER = "[attached]"
 # deliberately modest — model backends reject large inline images, and an
 # oversized one is still reachable by path.
 DEFAULT_INLINE_IMAGE_MAX_BYTES = 4 * 1024 * 1024
+# What a picture shown to the runtime may unpack to: a few kilobytes of PNG can
+# be a 60000 × 60000 canvas, which the runtime decodes whole.
+DEFAULT_INLINE_IMAGE_MAX_PIXELS = 40_000_000
 DEFAULT_MAX_INLINE_IMAGES = 4
 # How a model backend's complaint about a picture reads, roughly: enough to tell
 # a poisoned conversation apart from an ordinary failed turn.
@@ -242,16 +245,17 @@ async def _adopt_all(keeper: FileKeeper, agent: str, key: str, msg: IncomingMess
     return replace(msg, attachments=adopted)
 
 
-def _attachment_line(attachment: Attachment) -> str:
+def _attachment_line(attachment: Attachment, held_back: str = "") -> str:
     """One attached file, as the agent sees it: name, type, size, and the path it
-    can read."""
+    can read — and why a picture was not shown, when it was held back."""
     # The name is the sender's and the type is the platform's claim: neither
     # may add a line to the prompt.
     kind = one_line(attachment.mime, limit=80) or "unknown type"
-    return (
+    line = (
         f"{_ATTACHMENT_MARKER} {one_line(attachment.name, limit=120)} — {kind}, "
         f"{format_size(attachment.size)} — {attachment.path}"
     )
+    return f"{line} — {held_back}" if held_back else line
 
 
 def _parse_iso(value: str) -> datetime | None:
@@ -342,6 +346,7 @@ class AgentFlow:
         *,
         agent_name: str,
         inline_image_max_bytes: int = DEFAULT_INLINE_IMAGE_MAX_BYTES,
+        inline_image_max_pixels: int = DEFAULT_INLINE_IMAGE_MAX_PIXELS,
         max_inline_images: int = DEFAULT_MAX_INLINE_IMAGES,
         tracer: TurnTracer | None = None,
         turns: TurnBinding | None = None,
@@ -438,6 +443,7 @@ class AgentFlow:
         self._envelope_tag = envelope_tag
         self._own_user_ids: set[str] = set()
         self._inline_image_max_bytes = inline_image_max_bytes
+        self._inline_image_max_pixels = inline_image_max_pixels
         self._max_inline_images = max_inline_images
 
     def add_identity(self, user_id: str) -> None:
@@ -871,14 +877,14 @@ class AgentFlow:
             memory_at = None
         else:
             since = memory_at
+        images, held_back = await self._inline_images(fresh)
         prompt = await self._render_prompt(
             fresh, chat, first_turn=first_turn, since=since, cut_short=record.cut_short,
-            memory_at=memory_at,
+            memory_at=memory_at, held_back=held_back,
         )
         if record.cut_short:
             # Said once: the next turn after this one starts clean.
             await self._sessions.set_cut_short(self._agent_name, anchor.conversation_id, "")
-        images = await self._inline_images(fresh)
         entitlement = await self._turn_entitlement(fresh)
         try:
             built = self._turn_profile(entitlement, record)
@@ -1113,8 +1119,10 @@ class AgentFlow:
     async def _render_prompt(
         self, msgs: list[IncomingMessage], chat: ChatClient, *, first_turn: bool,
         since: datetime | None = None, cut_short: str = "", memory_at: datetime | None = None,
+        held_back: Mapping[str, str] | None = None,
     ) -> str:
-        """Envelope: who is speaking (+ replayed history).
+        """Envelope: who is speaking (+ replayed history). ``held_back``: why
+        a picture of this batch was not shown, by its path.
 
         The conversation itself lives in the runtime session, so only sender
         identity travels with each message — vital once multiple people and agents
@@ -1168,7 +1176,7 @@ class AgentFlow:
                 label = m.event.label or _LABEL_EVENT.format(source=speaker(m.event.source))
                 lines.append(f"{_context_open(tag, label)}\n{quoted(m.event.text)}\n{_context_close(tag)}")
             lines.append(f"[{author}{when}]: {quoted(m.text, inline=True)}")
-            lines += [_attachment_line(a) for a in m.attachments]
+            lines += [_attachment_line(a, (held_back or {}).get(a.path, "")) for a in m.attachments]
             parts.append("\n".join(lines))
         return "\n\n".join(parts)
 
@@ -1192,17 +1200,22 @@ class AgentFlow:
             record.runtime_session_id, record.agent, record.conversation_id,
         )
 
-    async def _inline_images(self, msgs: list[IncomingMessage]) -> list[PromptImage]:
-        """Pictures from this batch, for runtimes that can look at them.
+    async def _inline_images(self, msgs: list[IncomingMessage]) -> tuple[list[PromptImage], dict[str, str]]:
+        """Pictures from this batch, for runtimes that can look at them, and
+        why any picture was held back, by its path.
 
         Newest first and capped in count and size: a model backend rejects large
         inline images, and everything attached is named by path in the prompt
-        anyway, so leaving one out costs the agent nothing but a read."""
+        anyway, so leaving one out costs the agent nothing but a read. One whose
+        pixels are past the limit — or whose header says none — is held back
+        with words in its line: the runtime decodes a picture whole, and reading
+        it by path would do the same."""
         images: list[PromptImage] = []
+        held_back: dict[str, str] = {}
         for msg in reversed(msgs):
             for attachment in msg.attachments:
                 if len(images) >= self._max_inline_images:
-                    return images
+                    return images, held_back
                 if not attachment.is_image:
                     continue
                 if attachment.size > self._inline_image_max_bytes:
@@ -1226,8 +1239,18 @@ class AgentFlow:
                         "the path is in the prompt", attachment.name, attachment.mime,
                     )
                     continue
+                size = image_dimensions(data)
+                if size is None or size[0] * size[1] > self._inline_image_max_pixels:
+                    held_back[attachment.path] = (
+                        "not shown: its size in pixels does not read, so do not open it as an image"
+                        if size is None else
+                        f"not shown: {size[0]} × {size[1]} pixels, more than a picture may unpack to "
+                        "here — do not open it as an image"
+                    )
+                    logger.warning("not showing %s inline: %s", attachment.name, held_back[attachment.path])
+                    continue
                 images.append(PromptImage(data=data, mime=actual))
-        return images
+        return images, held_back
 
     async def _backfill_snippets(
         self, msg: IncomingMessage, chat: ChatClient

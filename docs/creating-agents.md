@@ -253,6 +253,11 @@ counts, each per turn:
 - `calls` — the fortieth call of a turn and every one after is refused, and
   the model is told to stop and report.
 
+The guard sees the calls the model makes, not the ones a `run_python` program
+makes through the engine: those are bounded by `TOOL_RUN_PYTHON_MAX_CALLS`
+per program instead, and a tool the guard banned is still callable from a
+program while the agent may call it at all.
+
 `true` is those defaults; a map names its own (`{repeat: 3, calls: 20}`, the
 rest at their defaults; `0` turns a rule off; a limit the guard does not know
 is ignored with a line in the log). The engine hands the value on as written —
@@ -415,11 +420,17 @@ by_owner
 - **The language** is a subset of Python 3.14 run by Monty: `json`, `re`,
   `math`, `statistics`, `decimal`, `datetime`, `collections`, `itertools`,
   `functools`, `dataclasses`, `asyncio.gather`; no other imports, no files, no
-  network. The code is type-checked before it runs, so a wrong argument comes
-  back as an error with nothing done.
+  network. A wrong type stops the program where it happens, with what it
+  printed by then; `TOOL_RUN_PYTHON_TYPE_CHECK=true` checks the types before
+  it runs instead — stricter than the code a model usually writes (a dict
+  whose values differ in type needs an annotation, and the refusal says so).
 - **Limits** are the tool's settings in `.env` (`TOOL_RUN_PYTHON_*`, see
   [configuration.md](configuration.md)): 300 calls and 8 at once, 120 s,
-  256 MB, a result of 16 000 characters. A longer result is handed over cut;
+  256 MB, a result of 16 000 characters, 256 KB of arguments to one call and
+  1 MB to one value kept with `stash()` — a call or a value over its limit is
+  refused: in `call_many` that item comes back as `{"error": …}` and the rest
+  go on; a plain `call()` or `stash()` raises into the program, which stops
+  unless it catches the error. A longer result is handed over cut;
   where attachments are on (`ATTACHMENTS_ENABLED=true`) it is stashed in the
   conversation whole, with its id, and the next program takes it back with
   `await unstash("<id>")` — or the model computes what it needs inside the
@@ -733,6 +744,9 @@ the runtime's own dollar estimate (a price table, not a bill):
   is spent (N of M tokens); it answers again after 00:00 UTC" or "Your budget
   with this agent for today is spent…" (`budget_spent`); nothing is rendered,
   no process starts, and a scheduled run of the agent ends as `not_admitted`.
+  A click on one of its widgets or forms — which would start a turn — is
+  refused the same way, the widget left live; an approval or an answer inside
+  a turn already running is not.
   A turn one agent hands another counts for the person behind the task and the
   agent that ran it. Telemetry says `BudgetHit` each time
   ([telemetry.md](telemetry.md)). An application with an admission rule of its

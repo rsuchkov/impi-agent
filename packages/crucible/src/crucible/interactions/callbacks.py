@@ -22,6 +22,8 @@ class ActionCallback:
     form_token: str = ""  # set when the click is a "fill in" button that opens a form
     trigger: str = ""  # short-lived token to open a modal (form-open clicks only)
     user_id: str = ""  # who clicked
+    username: str = ""  # their login name, where the payload says it
+    channel_id: str = ""  # the channel the card is in, where the payload says it
     # "user" / "channel" when the widget was a picker — then ``value`` is a
     # platform id the engine resolves to a name before the agent sees it.
     pick: str = ""
@@ -89,7 +91,10 @@ class CallbackCodec(Protocol):
     ``reply_replace`` swaps the widget message text and drops its buttons,
     ``reply_notice`` shows an ephemeral note, ``reply_none`` makes no change,
     ``reply_ack`` answers a command immediately (a receipt — the agent's own
-    reply follows in the conversation when the turn finishes)."""
+    reply follows in the conversation when the turn finishes). A ``link`` on
+    a notice or an ack is a URL for the clicker alone (a sign-in), shown as
+    the platform shows one — ``label`` its word, the client's default when
+    ""."""
 
     @property
     def gateway(self) -> str:
@@ -101,6 +106,6 @@ class CallbackCodec(Protocol):
     def parse_dialog(self, body: dict) -> DialogCallback: ...
     def parse_command(self, body: dict) -> CommandCallback: ...
     def reply_replace(self, text: str) -> dict: ...
-    def reply_notice(self, text: str) -> dict: ...
+    def reply_notice(self, text: str, *, link: str = "", label: str = "") -> dict: ...
     def reply_none(self) -> dict: ...
-    def reply_ack(self, text: str) -> dict: ...
+    def reply_ack(self, text: str, *, link: str = "", label: str = "") -> dict: ...

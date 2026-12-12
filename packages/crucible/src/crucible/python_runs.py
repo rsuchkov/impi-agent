@@ -64,6 +64,13 @@ from crucible.tools.registry import tool
 logger = logging.getLogger(__name__)
 
 TOOL_NAME = "run_python"
+# What the description adds where the deployment checks a program's types
+# before it runs (``RunPythonSettings.type_check``).
+_TYPE_CHECK_NOTE = (
+    "Here the program's types are checked before it runs, and one that does not type-check "
+    "does not run: annotate a dict or list whose values differ in type "
+    "(`counts: dict[str, Any] = {}`, with `from typing import Any`)."
+)
 # What a program is shown of the host: the names it calls, for the type checker.
 _STUBS = '''
 from typing import Any
@@ -98,7 +105,17 @@ class RunPythonSettings(BaseSettings):
     memory_mb: PositiveInt = 256  # the interpreter's heap
     result_max_chars: PositiveInt = 16_000  # what the model is handed (and of what it printed); longer is stashed
     code_max_chars: PositiveInt = 64_000
+    # What one nested call's arguments may weigh, as JSON. Checked before the
+    # call waits for a slot: a program that gathers hundreds of calls must not
+    # park hundreds of large copies in the engine's process meanwhile.
+    call_args_max_kb: PositiveInt = 256
+    # What one value a program keeps in the stash may weigh, as JSON.
+    stash_max_kb: PositiveInt = 1024
     workers: PositiveInt = 4  # programs running at once across the engine
+    # Check a program's types before it runs. Off by default: the interpreter
+    # stops a wrong type as the program runs anyway, and the check refuses
+    # ordinary code a model writes (a dict whose values differ in type).
+    type_check: bool = False
 
 
 @dataclass
@@ -128,6 +145,12 @@ class _Run:
             args = {}
         if not isinstance(args, Mapping):
             raise TypeError(f"{name}: the arguments must be a dict")
+        size = len(_json(args).encode())
+        if size > self.settings.call_args_max_kb * 1024:
+            raise RuntimeError(
+                f"{name}: the arguments weigh {-(-size // 1024)} KB, more than a call may carry "
+                f"({self.settings.call_args_max_kb} KB) — pass an id or a smaller part"
+            )
         async with self.slots:
             answer = await self.nested.call(name, dict(args))
         if answer.untrusted:
@@ -164,8 +187,15 @@ class _Run:
     async def stash(self, value: Any) -> str:
         if self.ctx.stash is None:
             raise RuntimeError("this conversation has no stash")
+        text = _json(value)
+        size = len(text.encode())
+        if size > self.settings.stash_max_kb * 1024:
+            raise RuntimeError(
+                f"the value weighs {-(-size // 1024)} KB, more than the stash keeps ({self.settings.stash_max_kb} KB)"
+                " — keep what the answer needs"
+            )
         try:
-            return await self.ctx.stash.put(_json(value), untrusted=self.untrusted)
+            return await self.ctx.stash.put(text, untrusted=self.untrusted)
         except StashError as exc:
             raise RuntimeError(str(exc)) from exc
 
@@ -254,7 +284,7 @@ class RunPython(Tool):
         "id, `await unstash(id)` takes it back in a later program. Top-level await works. The "
         "language is a subset of Python 3.14: no imports beyond json, re, math, statistics, decimal, "
         "datetime, collections, itertools, functools, dataclasses, asyncio (gather), no files or "
-        "network, no user-defined exception classes; code is type-checked before it runs."
+        "network, no user-defined exception classes."
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -269,6 +299,12 @@ class RunPython(Tool):
 
     def caption(self, args: Mapping[str, Any]) -> str | None:
         return "Running a program"
+
+    def description_for(self, settings: BaseSettings) -> str:
+        """The description, and the type check where the deployment makes it."""
+        if isinstance(settings, RunPythonSettings) and settings.type_check:
+            return f"{self.description} {_TYPE_CHECK_NOTE}"
+        return self.description
 
     async def aclose(self) -> None:
         """Stop the workers; the engine calls this as it shuts down."""
@@ -295,7 +331,7 @@ class RunPython(Tool):
         pool = await self._workers.pool(settings)
         try:
             async with asyncio.timeout(settings.timeout_s), pool.checkout(
-                limits=limits, type_check=True, type_check_stubs=_STUBS,
+                limits=limits, type_check=settings.type_check, type_check_stubs=_STUBS,
             ) as session:
                 value = await session.feed_run(
                     code,
@@ -313,7 +349,12 @@ class RunPython(Tool):
                 _failed(f"the program did not finish in {settings.timeout_s:g} s", printed), untrusted=run.untrusted,
             ) from exc
         except MontyTypingError as exc:
-            raise ToolError(f"the program does not type-check, so it did not run:\n{_cut(exc.display(), 4000)}") from exc
+            raise ToolError(
+                "the program does not type-check, so it did not run — the check reads types as "
+                "declared: a dict or list whose values differ in type needs an annotation "
+                "(`counts: dict[str, Any] = {}`, with `from typing import Any`):\n"
+                f"{_cut(exc.display(), 4000)}"
+            ) from exc
         except MontyCrashedError as exc:
             raise ToolError(_failed(f"the program's interpreter stopped: {exc}", printed), untrusted=run.untrusted) from exc
         except MontyError as exc:

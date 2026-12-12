@@ -111,6 +111,14 @@ def test_the_tool_trace_is_on_by_default_and_kept_two_weeks() -> None:
         Settings(_env_file=None, tool_trace_after="vanish")  # pyright: ignore[reportCallIssue]
 
 
+def test_an_inline_image_needs_a_pixel_cap_above_zero() -> None:
+    assert Settings(_env_file=None).inline_image_max_megapixels == 40.0  # pyright: ignore[reportCallIssue]
+    assert Settings(_env_file=None, inline_image_max_megapixels=0.5).inline_image_max_megapixels == 0.5  # pyright: ignore[reportCallIssue]
+    for refused in (0, -1):
+        with pytest.raises(ValidationError, match="inline_image_max_megapixels"):
+            Settings(_env_file=None, inline_image_max_megapixels=refused)  # pyright: ignore[reportCallIssue]
+
+
 def test_the_human_answer_window_must_close_before_the_call_deadline() -> None:
     # Past the extension's own deadline the model is told the call failed; an
     # answer arriving later would run it anyway, beside the retry.

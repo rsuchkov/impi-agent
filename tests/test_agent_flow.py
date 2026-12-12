@@ -1,6 +1,8 @@
 import asyncio
 import dataclasses
 import re
+import struct
+import zlib
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -589,10 +591,24 @@ async def test_attachments_are_named_in_the_prompt_with_their_path(tmp_path: Pat
     await store.close()
 
 
+def _png(width: int = 2, height: int = 2, body: bytes = b"") -> bytes:
+    """A PNG's signature and header: enough for the engine to know its type
+    and its size in pixels."""
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + header
+        + struct.pack(">I", zlib.crc32(b"IHDR" + header)) + body
+    )
+
+
+# A JPEG's start, its frame header saying 321 × 123.
+_JPEG = bytes.fromhex("ffd8ffe000104a46494600010100000100010000ffc0001108007b014103")
+
+
 async def test_images_are_shown_to_the_runtime_but_documents_are_not(tmp_path: Path) -> None:
     runtime = FakeRuntime()
     flow, store = _flow(tmp_path, runtime)
-    jpeg = b"\xff\xd8\xff" + b"body"
+    jpeg = _JPEG + b"body"
     msg = _with_files(
         tmp_path,
         ("photo.jpg", "image/jpeg", jpeg),
@@ -626,18 +642,50 @@ async def test_no_more_than_the_cap_of_images_is_shown(tmp_path: Path) -> None:
     runtime = FakeRuntime()
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", max_inline_images=2)
-    png = b"\x89PNG\r\n\x1a\n"
     msg = _with_files(
         tmp_path,
-        ("a.png", "image/png", png + b"A"),
-        ("b.png", "image/png", png + b"B"),
-        ("c.png", "image/png", png + b"C"),
+        ("a.png", "image/png", _png(body=b"A")),
+        ("b.png", "image/png", _png(body=b"B")),
+        ("c.png", "image/png", _png(body=b"C")),
     )
 
     await flow.handle(msg, FakeChat())
 
     assert len(runtime.images) == 2
     assert "c.png" in runtime.calls[0][1]  # the one left out is still in the prompt
+    await store.close()
+
+
+async def test_a_picture_that_unpacks_to_too_many_pixels_is_held_back_with_words(tmp_path: Path) -> None:
+    """A few hundred bytes of PNG saying 60000 × 60000: the runtime would
+    decode it whole. Not shown, and its line says why, so the model does not
+    open it by path either."""
+    runtime = FakeRuntime()
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", inline_image_max_pixels=40_000_000)
+    msg = _with_files(
+        tmp_path, ("bomb.png", "image/png", _png(60000, 60000)), ("fine.png", "image/png", _png(4000, 3000)),
+    )
+
+    await flow.handle(msg, FakeChat())
+
+    assert runtime.images == [(_png(4000, 3000), "image/png")]
+    prompt = runtime.calls[0][1]
+    assert f"{tmp_path / 'bomb.png'} — not shown: 60000 × 60000 pixels" in prompt
+    assert "do not open it as an image" in prompt
+    assert "fine.png" in prompt and f"{tmp_path / 'fine.png'} — not shown" not in prompt
+    await store.close()
+
+
+async def test_a_picture_whose_size_does_not_read_is_held_back(tmp_path: Path) -> None:
+    runtime = FakeRuntime()
+    flow, store = _flow(tmp_path, runtime)
+    msg = _with_files(tmp_path, ("cut.png", "image/png", b"\x89PNG\r\n\x1a\n" + b"short"))
+
+    await flow.handle(msg, FakeChat())
+
+    assert runtime.images == []
+    assert "cut.png" in runtime.calls[0][1] and "its size in pixels does not read" in runtime.calls[0][1]
     await store.close()
 
 
@@ -674,7 +722,7 @@ async def test_a_file_that_only_claims_to_be_a_picture_is_not_shown(tmp_path: Pa
 async def test_the_sniffed_type_wins_over_the_declared_one(tmp_path: Path) -> None:
     runtime = FakeRuntime()
     flow, store = _flow(tmp_path, runtime)
-    png = b"\x89PNG\r\n\x1a\n" + b"body"
+    png = _png(body=b"body")
     msg = _with_files(tmp_path, ("photo.jpg", "image/jpeg", png))
 
     await flow.handle(msg, FakeChat())

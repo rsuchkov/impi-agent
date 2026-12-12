@@ -8,10 +8,77 @@ when a release is cut, and `impi update` shows the target version's section.
 
 **Breaks:**
 
+- **A confined agent whose profile the engine does not know is not started.**
+  Its process used to go under Landlock with nothing of its own to read and
+  fail later with no word of why; now the start is refused with the agent's
+  name (`AgentUnavailable`, logged `confinement: no profile known for agent`).
+  Its profile is missing — removed, renamed, or its `agent.yaml` no longer
+  loads (`impi agent list` shows the error): fix it and reload.
+- **Clicks pass the turn admission.** The rule handed to
+  `InteractionWiring(..., admission=…)` — the same one the flows get — is now
+  asked about approvals, answers to the agent's questions, widgets, forms and
+  screens as well as messages (`click_message`, the click's kind and
+  `action_id` in the turn's attributes); a refused click answers nothing and
+  its card stays live. A rule that should leave clicks alone lets the
+  `CLICK_*` kinds through. In `impi` the rule is the daily budget: a widget's
+  or form's click on an agent whose budget is spent is now refused at the
+  click, the widget left live; an approval or an answer inside a running
+  turn is not. While replicas are upgraded one by one, an old replica cannot
+  read a newer one's refusal of a forwarded click: that click fails with a
+  line in the log until every replica runs this version.
+- **What an application implements or calls itself changed.** A store of
+  its own needs `InteractionStore.get_interaction` (read a widget's record
+  without taking it) and `ApprovalStore.take_grant` (use a grant once,
+  atomically); a `CallbackCodec` of its own takes `link=` and `label=` on
+  `reply_notice` and `reply_ack`; a `ClickForwarder` takes `origin=` and may
+  return a `NotAdmitted`; the dispatcher's click methods take `origin=`
+  (required) and raise `ClickNotAdmitted`, which a page of its own that
+  answers cards must catch; `ConfirmOutcome` has `NOBODY_WAITS`.
+- **`run_python` no longer type-checks a program by default.** The check
+  refused ordinary code a model writes (a dict built in a loop); a wrong type
+  now stops the program as it runs. `TOOL_RUN_PYTHON_TYPE_CHECK=true` brings
+  it back.
 - **The secret broker no longer adds `auto_commands` to its policies table.**
   The column has been there since v0.13.0; a broker file older than that —
   one that never ran v0.13.0 or later — fails on its first policy read. Run
   any version from v0.13.0 to v0.66.0 once on it first.
+
+**Fixed:**
+
+- **A confined pi agent runs again.** The tool bridge imports its HTTP helper
+  from a file beside it, and a confined pi could read only the bridge's own
+  file, so every turn failed on loading it (`EACCES … request.ts`). The
+  directory of each extension is now readable to the process.
+- **A picture that unpacks to too many pixels is not shown.** A few kilobytes
+  of PNG can be a 60000 × 60000 canvas the runtime decodes into gigabytes.
+  The size is read from the header (PNG, JPEG, GIF, WebP); above
+  `INLINE_IMAGE_MAX_MEGAPIXELS` (40), or with a header that does not say, the
+  picture is held back and its `[attached]` line tells the model why.
+- **`run_python` bounds what a program hands the engine.** The arguments of
+  one call (`TOOL_RUN_PYTHON_CALL_ARGS_MAX_KB`, 256) are weighed before the
+  call waits for its turn — a program gathering hundreds of large calls no
+  longer holds them all in the engine's memory — and one value kept with
+  `stash()` (`TOOL_RUN_PYTHON_STASH_MAX_KB`, 1024) before it is kept. The
+  loop guard does not see a program's calls; the docs say so.
+- **A turn forwarded to the replica that holds its conversation keeps what
+  its tools left.** `TurnResult.flags` (a `connection_wanted:<provider>`
+  among them) and `awaiting` come back with the forwarded turn, so a program
+  reads the same result whichever replica ran it. A card kept in the http
+  journal keeps its tool's display name and its code language too.
+
+**Added:**
+
+- **A turn nobody waits in.** `TurnRequest(nobody_waits=True)` — for a step
+  a program runs — raises no card and posts no question: the gate and the
+  `ask_user_*` tools tell the model at once that nobody can be asked, and a
+  gated call does not run. `TurnResult.awaiting` lists what the turn waited
+  on as the engine saw it (`Awaiting`: the tool, its arguments and the card,
+  or the question and its choices). The program goes on with an ordinary
+  turn: an answer is the next message, an approval is
+  `ToolGate.grant_call(agent, conversation_id, tool, args, granted_by=)` —
+  one call with exactly those arguments, once, within
+  `TOOL_CALL_GRANT_TTL_S` (a day), audited with who granted it. Nothing is
+  parked in the engine.
 
 ## v0.66.0 — 2026-12-12
 

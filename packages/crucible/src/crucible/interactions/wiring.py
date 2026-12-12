@@ -28,6 +28,7 @@ from crucible.interactions.server import (
 from crucible.interactions.service import InteractionService
 from crucible.interactions.toolgate import ToolGate
 from crucible.interactions.ui_bridge import WidgetUiBridge
+from crucible.ports.admission import TurnAdmission
 from crucible.ports.chat.keying import PersonKey
 from crucible.ports.chat.types import IncomingMessage
 from crucible.ports.replica import ClickForwarder, Replica
@@ -58,12 +59,14 @@ class InteractionWiring:
         tool_max_grant_s: int = 900,
         tool_max_grant_s_by_gateway: Mapping[str, int] | None = None,
         tool_approvers: tuple[str, ...] = (),
+        tool_call_grant_ttl_s: int = 86400,
         replica: Replica | None = None,
         clicks: ClickForwarder | None = None,
         stop_command: str = "",
         people: PersonKey | None = None,
         telemetry: Telemetry | None = None,
         turns: BoundTurns | None = None,
+        admission: TurnAdmission | None = None,
     ) -> None:
         # The concrete store, not the SessionStore port: the dispatcher/interaction
         # service need its InteractionStore + FormStore facets too.
@@ -89,7 +92,7 @@ class InteractionWiring:
         self.ui_bridge = WidgetUiBridge(
             presence, sessions, self.pending_ui,
             callback_url=integrations.interact_url, timeout=integrations.ui_timeout,
-            replica_id=replica_id, places=turns,
+            replica_id=replica_id, places=turns, turns=turns,
         )
         # Transport-neutral dispatch: resolves a blocking mid-turn request or feeds a
         # click back as a synthetic message. Shared by the HTTP receiver and every
@@ -107,6 +110,9 @@ class InteractionWiring:
             # (None: each platform id is a person of its own).
             people=people,
             stop_command=stop_command,
+            # Whether the person who clicked may act now: the rule the flows
+            # ask about a message, asked about every click (None: all are).
+            admission=admission,
         )
         # One service for widgets (ask) and forms (open_form). The one concrete store
         # backs all three store facets.
@@ -134,6 +140,7 @@ class InteractionWiring:
                 people=people,
                 telemetry=telemetry,
                 places=turns, events=turns, turns=turns,
+                call_grant_ttl_s=tool_call_grant_ttl_s,
             )
         # The HTTP receiver is only for gateways that deliver callbacks over HTTP
         # (Mattermost); socket gateways (Slack) drive the same dispatcher over their

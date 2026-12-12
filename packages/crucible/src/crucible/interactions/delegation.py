@@ -502,7 +502,12 @@ class EngineDelegationService:
                     event = EventReport(source=agent, text=transcript, label=CONTEXT_LABEL.format(asker=agent))
             message = _message(
                 entry, attachments, gateway=GATEWAY_TRUSTED_DELEGATION,
-                scope=TurnScope(turn_id=task_id, attributes=handed, secrets=secrets, agents=scope.agents if scope is not None else None),
+                scope=TurnScope(
+                    turn_id=task_id, attributes=handed, secrets=secrets, agents=scope.agents if scope is not None else None,
+                    # Nobody waits in the asker's turn, so nobody waits in the
+                    # task's: its card would go to the asker's conversation.
+                    nobody_waits=scope.nobody_waits if scope is not None else False,
+                ),
                 event=event,
             )
             self._links.register(key, TrustedLink(

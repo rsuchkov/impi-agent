@@ -32,6 +32,7 @@ from crucible.interactions.tooltrace import (
     render_collapsed,
     render_counter,
 )
+from crucible.ports.admission import ClickOrigin
 from crucible.ports.agent.events import CallAwaiting, ToolFinished, ToolStarted
 from crucible.ports.traces import (
     ARGS_STORED_MAX,
@@ -229,7 +230,7 @@ async def test_a_click_redraws_the_same_message_with_no_turn(store) -> None:
     button = render_collapsed(_state(), _calls(CALL_OK), interrupted=False).cards[0].actions[0]
 
     assert await dispatcher.redraw_screen(
-        button.context["state"], button.value, post_id="p1", user_id="u1"
+        button.context["state"], button.value, post_id="p1", user_id="u1", origin=ClickOrigin(user_id="u1"),
     ) is not None
 
     assert spy.submitted == []

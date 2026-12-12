@@ -359,6 +359,20 @@ class Describing(Protocol):
 
 
 @runtime_checkable
+class SettingsDescribed(Protocol):
+    """A tool whose description follows its settings — a check it makes only
+    where the deployment turned it on, say — so the model is told what the
+    tool does here rather than what it might do.
+
+    Optional and structural like ``Describing``. The registry asks it for
+    every manifest once the tools' settings are read
+    (``ToolRegistry.load_configs``), with the tool's own settings; until
+    then, and for a tool without settings, ``description`` is what is shown."""
+
+    def description_for(self, settings: BaseSettings) -> str: ...
+
+
+@runtime_checkable
 class Captioning(Protocol):
     """A tool that can say in one line what a call is about, for a person
     watching the turn — "Reading PROJ-123", "Run the script on <host>".

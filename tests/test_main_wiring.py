@@ -403,6 +403,52 @@ async def test_an_engine_turn_whose_answer_is_asked_back_posts_nothing_and_retur
     assert chat.replies == []  # nothing reached the conversation
 
 
+async def test_an_engine_turn_nobody_waits_in_says_so_to_its_tools_and_returns_what_waited(tmp_path: Path) -> None:
+    """The step of a program: the scope the turn runs under says nobody waits,
+    and what the turn's tools left waiting on a person comes back with the
+    result, as the engine saw it."""
+    from crucible.interactions import AgentSink
+    from crucible.ports.chat.flow import TurnOutcome
+    from crucible.ports.engine_turn import (
+        AWAITING_CONFIRMATION,
+        REPLY_RETURN,
+        Awaiting,
+        TurnRequest,
+    )
+    from crucible.ports.turn import TurnScope
+    from impi.scheduling import SinkTurnDispatcher
+    from tests.fakes.fake_chat import FakeChat
+
+    waited = Awaiting(kind=AWAITING_CONFIRMATION, tool="transition_issue", args={"issue": "IPA-7"})
+    seen: list[bool] = []
+
+    class Gated:
+        async def handle_batch(self, msgs, chat) -> TurnOutcome:
+            (msg,) = msgs
+            seen.append(msg.turn.nobody_waits)
+            if msg.turn.nobody_waits:
+                msg.turn.add_awaiting(waited)
+            await chat.post_reply(msg.ref, "I need IPA-7 moved to Done confirmed")
+            return TurnOutcome.REPLIED
+
+    chat = FakeChat()
+    sinks = {"assistant": AgentSink(sink=MessageCoalescer(Gated()), gateways={"mattermost": chat}, default="mattermost")}
+    dispatcher = SinkTurnDispatcher(sinks)
+    request = TurnRequest(
+        agent="assistant", channel_id="ch1", conversation_id="root1", kind="thread",
+        text="close IPA-7", message_id="step-1", username="pipeline", reply=REPLY_RETURN, nobody_waits=True,
+    )
+
+    result = await dispatcher.run_turn(request)
+    assert result.awaiting == (waited,)
+    assert result.text == "I need IPA-7 moved to Done confirmed"
+    # A request with a scope of its own is told the same; one that is attended returns nothing waiting.
+    result = await dispatcher.run_turn(dataclasses.replace(request, message_id="step-2", turn=TurnScope(turn_id="x")))
+    assert result.awaiting == (waited,)
+    result = await dispatcher.run_turn(dataclasses.replace(request, message_id="step-3", nobody_waits=False))
+    assert result.awaiting == () and seen == [True, True, False]
+
+
 def test_an_engine_agent_is_told_where_the_engine_is_even_with_tools_off(
     tmp_path: Path,
 ) -> None:
@@ -863,6 +909,53 @@ def test_tool_approvers_reach_the_gate(tmp_path: Path) -> None:
         assert app.tool_runner is not None
         gate = app.tool_runner._tool_gate
         assert isinstance(gate, ToolGate) and gate._approvers == frozenset({"U1", "U2"})
+    finally:
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
+
+
+def test_the_grant_of_one_call_lapses_after_the_setting(tmp_path: Path, monkeypatch) -> None:
+    from crucible.interactions.toolgate import ToolGate
+
+    monkeypatch.setenv("TOOL_CALL_GRANT_TTL_S", "3600")
+    app = build_app(_settings(tmp_path).model_copy(update={"integrations_secret": "k2Xy8qLmN0pRsTuVwZ"}))
+    try:
+        assert app.tool_runner is not None
+        gate = app.tool_runner._tool_gate
+        assert isinstance(gate, ToolGate) and gate._call_grant_ttl_s == 3600
+    finally:
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
+
+
+def test_an_image_is_inlined_up_to_the_megapixels_the_setting_names(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("INLINE_IMAGE_MAX_MEGAPIXELS", "2.5")
+    app = build_app(_settings(tmp_path))
+    try:
+        assert app.units[0].flow._inline_image_max_pixels == 2_500_000
+    finally:
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
+
+
+def test_a_click_is_asked_of_the_very_rule_a_message_is(tmp_path: Path, monkeypatch) -> None:
+    """One admission for the flows and the dispatcher: the agent's budget as
+    the profile running now says it, so a click is never held to less than a
+    message."""
+    from crucible.budget import BudgetAdmission
+    from crucible.ports.agent.spec import Budget
+
+    app = build_app(_settings(tmp_path).model_copy(update={"integrations_secret": "k2Xy8qLmN0pRsTuVwZ"}))
+    try:
+        assert app.integrations is not None
+        unit = app.units[0]
+        admission = app.integrations._dispatcher._admission
+        assert isinstance(admission, BudgetAdmission)
+        assert admission is unit.flow._admission
+        # The running profile's budget, read when asked: a reload swaps the spec in place.
+        unit.spec = dataclasses.replace(unit.spec, budget=Budget(tokens_per_day=10))
+        assert admission._budget_for("assistant") == Budget(tokens_per_day=10)
+        assert admission._budget_for("nobody") == Budget()
     finally:
         assert isinstance(app.sessions, SqlStore)
         asyncio.run(app.sessions.close())

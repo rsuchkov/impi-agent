@@ -196,8 +196,9 @@ it marks `readOnlyHint` (not named in `confirm:`, taking no file — `safe:`
 does not make a tool callable from a program); anything that writes, posts or asks is refused from a
 program (`this tool can only be called directly`) and stays a call of the
 model's. The runtime's own `read`/`bash` are not callable from it. Limits are
-`TOOL_RUN_PYTHON_*` in `.env` (300 calls, 8 at once, 120 s, 256 MB, a
-16 000-character result; a longer one is cut, and with
+`TOOL_RUN_PYTHON_*` in `.env` (300 calls, 8 at once, 120 s, 256 MB, 256 KB
+of arguments to one call, 1 MB to one stashed value, a 16 000-character
+result; a longer one is cut, and with
 `ATTACHMENTS_ENABLED=true` stashed in the conversation for the next program
 to take back by id). Works on every runtime. **On `pi`,
 `codemode` is refused**: a profile naming it in `runtime.tools`,

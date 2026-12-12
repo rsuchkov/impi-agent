@@ -213,6 +213,11 @@ class InteractionStore(Protocol):
 
     async def create_interaction(self, record: InteractionRecord) -> None: ...
 
+    async def get_interaction(self, token: str) -> InteractionRecord | None:
+        """The interaction for this token, left in place; None if unknown or
+        already used — what a click is judged by before it is taken."""
+        ...
+
     async def take_interaction(self, token: str) -> InteractionRecord | None:
         """Return and CONSUME the interaction for this token (one-shot); None if
         unknown/already used — so a replayed click can't fire twice."""
@@ -584,6 +589,10 @@ class SchedulerStateStore(Protocol):
 # gate; an application may authorize other things and brings its own word for
 # them, which is why this is a plain string in the schema rather than an enum.
 KIND_TOOL = "tool"
+# One call of a tool with exactly these arguments, in one conversation, granted
+# ahead and used once (``ToolGate.grant_call``): a grant of this kind is taken,
+# never reused, and its scope names the conversation and the arguments too.
+KIND_TOOL_CALL = "tool_call"
 
 # How a request a human was asked about came out. A closed set, like the run
 # statuses: the ledger is the only place the real reason is written, so "why did
@@ -592,14 +601,16 @@ KIND_TOOL = "tool"
 # secret broker, whose refusals are its own business and not the engine's.
 DECISION_APPROVED_ONCE = "approved_once"  # a human allowed this one call
 DECISION_APPROVED_GRANT = "approved_grant"  # a human opened a window; this call used it
-DECISION_REUSED_GRANT = "reused_grant"  # served by a window opened earlier
+DECISION_REUSED_GRANT = "reused_grant"  # served by a grant made earlier: a window, or one call granted ahead
+DECISION_GRANTED_CALL = "granted_call"  # a person allowed one call ahead, through an application
 DECISION_DENIED = "denied"  # a human refused
 DECISION_TIMEOUT = "timeout"  # nobody answered in time
 DECISION_NO_APPROVER = "no_approver"  # approval needed, nobody configured to give it
+DECISION_NOBODY_WAITS = "nobody_waits"  # nobody waits in the turn, so nobody was asked
 DECISION_ABANDONED = "abandoned"  # the caller gave up (turn aborted) before anyone answered
 DECISIONS = (
-    DECISION_APPROVED_ONCE, DECISION_APPROVED_GRANT, DECISION_REUSED_GRANT,
-    DECISION_DENIED, DECISION_TIMEOUT, DECISION_NO_APPROVER, DECISION_ABANDONED,
+    DECISION_APPROVED_ONCE, DECISION_APPROVED_GRANT, DECISION_REUSED_GRANT, DECISION_GRANTED_CALL,
+    DECISION_DENIED, DECISION_TIMEOUT, DECISION_NO_APPROVER, DECISION_NOBODY_WAITS, DECISION_ABANDONED,
 )
 
 
@@ -665,6 +676,15 @@ class ApprovalStore(Protocol):
         self, kind: str, principal: str, scope: str, *, now: str
     ) -> ApprovalGrant | None:
         """The unexpired, unrevoked window covering this triple, if one is open."""
+        ...
+
+    async def take_grant(
+        self, kind: str, principal: str, scope: str, *, now: str
+    ) -> ApprovalGrant | None:
+        """Use up one unexpired, unrevoked grant covering this triple, if there
+        is one: it is closed (``revoked_at`` = ``now``) as it is handed out, so
+        of two replicas taking at once only one gets it. For a grant meant for
+        one use (``KIND_TOOL_CALL``); the soonest to expire goes first."""
         ...
 
     async def list_grants(

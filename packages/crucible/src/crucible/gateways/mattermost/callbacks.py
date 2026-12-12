@@ -14,6 +14,7 @@ from crucible.interactions.callbacks import (
     CommandCallback,
     DialogCallback,
 )
+from crucible.ports.chat.client import WHISPER_LINK_LABEL
 from crucible.ports.chat.gateway import GATEWAY_MATTERMOST
 
 
@@ -33,6 +34,8 @@ class MattermostCallbackCodec:
             form_token=str(context.get("form") or ""),
             trigger=str(body.get("trigger_id") or ""),
             user_id=str(body.get("user_id") or ""),
+            username=str(body.get("user_name") or ""),
+            channel_id=str(body.get("channel_id") or ""),
             # Set by the engine at post time: MM echoes the whole context back, so
             # a picker's own context says what kind of id came back.
             pick=str(context.get("pick") or ""),
@@ -71,16 +74,22 @@ class MattermostCallbackCodec:
     def reply_replace(self, text: str) -> dict:
         return {"update": {"message": text, "props": {"attachments": []}}}
 
-    def reply_notice(self, text: str) -> dict:
-        return {"ephemeral_text": text}
+    def reply_notice(self, text: str, *, link: str = "", label: str = "") -> dict:
+        return {"ephemeral_text": _with_link(text, link, label)}
 
     def reply_none(self) -> dict:
         return {}
 
-    def reply_ack(self, text: str) -> dict:
+    def reply_ack(self, text: str, *, link: str = "", label: str = "") -> dict:
         # Answers the command POST itself: visible only to the invoker, and
         # replaced by nothing — the real answer is delivered by the agent later.
-        return {"response_type": "ephemeral", "text": text}
+        return {"response_type": "ephemeral", "text": _with_link(text, link, label)}
+
+
+def _with_link(text: str, link: str, label: str) -> str:
+    """The text with the link under it — Mattermost draws no button that opens
+    a URL, so it is a markdown link, as a whispered notice has it."""
+    return f"{text}\n\n[{label or WHISPER_LINK_LABEL}]({link})" if link else text
 
 
 def _normalize(submission: dict) -> dict[str, str]:

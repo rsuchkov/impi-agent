@@ -22,6 +22,7 @@ from crucible.ports.chat.types import (
     PreviewRow,
 )
 from crucible.ports.delegation import DelegationError, DelegationView, FilePreview
+from crucible.ports.turn import AWAITING_QUESTION, Awaiting
 from crucible.tools.base import (
     CAP_DELEGATION,
     CAP_EPHEMERAL,
@@ -45,6 +46,14 @@ _BUTTON_LABEL_MAX = 75
 # interaction service renders it.
 _STYLES = {"options": ASK_SELECT, "users": ASK_USERS, "channels": ASK_CHANNELS}
 _SELECT_SOURCES = tuple(_STYLES)
+# What a tool that asks a person tells the model in a turn nobody waits in
+# (``TurnScope.nobody_waits``): nothing was posted, and whoever runs the turn
+# takes the question — left on the turn as ``Awaiting`` — to the person; the
+# answer comes back as the next message.
+NOBODY_TO_ASK_ERROR = (
+    "nobody can answer a question in this turn, so it was not asked. Do not ask "
+    "again now: say in your answer what you need to know, and finish"
+)
 
 
 def _file_heading(preview: FilePreview) -> str:
@@ -52,6 +61,18 @@ def _file_heading(preview: FilePreview) -> str:
     it was cut when it was."""
     cut = f", cut at {len(preview.text or '')} chars" if preview.truncated else ""
     return f"── {preview.name} ({preview.size} bytes{cut})"
+
+
+def _check_someone_waits(
+    ctx: ToolContext, tool: str, args: dict[str, Any], question: str, options: tuple[str, ...] = (),
+) -> None:
+    """Raise ``ToolError`` when nobody waits in the turn, leaving the question
+    on it for whoever started the turn; return when somebody may be asked."""
+    turn = ctx.turn
+    if turn is None or not turn.nobody_waits:
+        return
+    turn.add_awaiting(Awaiting(kind=AWAITING_QUESTION, tool=tool, args=dict(args), question=question, options=options))
+    raise ToolError(NOBODY_TO_ASK_ERROR)
 
 
 def _require_str(args: dict[str, Any], key: str) -> str:
@@ -91,6 +112,7 @@ class AskUserButtons(Tool):
         if not isinstance(options, list) or not (2 <= len(options) <= 5):
             raise ToolError("options must be a list of 2 to 5 button labels")
         labels = [str(o).strip() for o in options if str(o).strip()]
+        _check_someone_waits(ctx, self.name, args, prompt, tuple(labels))
         posted = await ctx.require_interactions().ask(ctx.agent_name, ctx.runtime_session_id, prompt, labels)
         if not posted:
             raise ToolError("could not post the buttons (conversation not resolved)")
@@ -143,6 +165,7 @@ class AskUserSelect(Tool):
             labels = [str(o).strip() for o in options if str(o).strip()]
         elif options:
             raise ToolError(f"source={source!r} takes no options — the workspace supplies them")
+        _check_someone_waits(ctx, self.name, args, prompt, tuple(labels))
         posted = await ctx.require_interactions().ask(
             ctx.agent_name, ctx.runtime_session_id, prompt, labels, style=_STYLES[source],
         )
@@ -255,6 +278,7 @@ class OpenForm(Tool):
             title=title, intro=str(args.get("intro", "")), fields=tuple(fields),
             open_label=open_label,
         )
+        _check_someone_waits(ctx, self.name, args, form.intro.strip() or title)
         posted = await ctx.require_interactions().open_form(ctx.agent_name, ctx.runtime_session_id, form)
         if not posted:
             raise ToolError("could not post the form (conversation not resolved)")

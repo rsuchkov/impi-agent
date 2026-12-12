@@ -1,8 +1,11 @@
 """The replicas' own routes on the http hub, and the client that calls them.
 
 What one replica hands another (``ports.replica``): a batch of messages for a
-conversation the other owns, answered with the turn's outcome once it ran;
-a click on a card the other posted, answered with what it did with it; and
+conversation the other owns, answered with the turn's outcome once it ran and
+what its tools left on the turn's scope (the flags, what waited on a person),
+so the turn's result is the same wherever it ran;
+a click on a card the other posted, answered with what it did with it — or,
+when its admission did not admit the clicker, with what to tell them; and
 the question whether a person may answer a card the other asked, before it is shown.
 All three under one shared secret (``Authorization: Bearer``), on the hub's port —
 behind the same balancer as the public routes, which is why the secret is a
@@ -32,10 +35,21 @@ from crucible.attachments import AttachmentStore, IncomingFile
 from crucible.constant_time import matches_any
 from crucible.gateways.dispatch import GatewayDispatcher
 from crucible.gateways.http.auth import Refusal
+from crucible.ports.admission import (
+    NOTICE_NOT_ADMITTED,
+    ClickNotAdmitted,
+    ClickOrigin,
+    NotAdmitted,
+)
 from crucible.ports.chat.client import ChatClient
 from crucible.ports.chat.flow import MessageSink, TrackedSink, TurnOutcome
+from crucible.ports.chat.interactions import (
+    approval_card_from_json,
+    approval_card_to_json,
+)
 from crucible.ports.chat.keying import ConversationKey, PlatformKey
 from crucible.ports.chat.types import (
+    ApprovalCard,
     Attachment,
     ConversationRef,
     EventReport,
@@ -43,13 +57,16 @@ from crucible.ports.chat.types import (
     QuotedMessage,
 )
 from crucible.ports.replica import ClickKind, ForwardedClick
-from crucible.ports.turn import TurnScope
+from crucible.ports.turn import Awaiting, TurnScope
 
 logger = logging.getLogger(__name__)
 
 TURNS_PATH = "/v1/internal/turns"
 CLICKS_PATH = "/v1/internal/clicks"
 MAY_ANSWER_PATH = "/v1/internal/may-answer"
+# The outcome a forwarded click comes back with when the replica that holds
+# its question did not admit the clicker; the verdict rides beside it.
+_NOT_ADMITTED_OUTCOME = "NOT_ADMITTED"
 # A forwarded turn is awaited whole: a turn waiting on a confirmation can take
 # minutes, and the caller has nothing else to do with the connection.
 FORWARD_TIMEOUT_S = 900.0
@@ -94,6 +111,10 @@ def message_to_wire(msg: IncomingMessage) -> dict[str, Any]:
             "turn_id": msg.turn.turn_id,
             "attributes": dict(msg.turn.attributes),
             "flags": sorted(msg.turn.flags),
+            # Whether anybody waits in the turn travels with it: the owner
+            # must not raise a card the caller said nobody will answer.
+            "nobody_waits": msg.turn.nobody_waits,
+            "awaiting": [awaiting_to_wire(entry) for entry in msg.turn.awaiting],
         }
         if msg.turn is not None
         else None
@@ -160,6 +181,8 @@ def message_from_wire(data: dict[str, Any], attachments: tuple[Attachment, ...] 
                 turn_id=str(turn["turn_id"]),
                 attributes={str(k): str(v) for k, v in dict(turn.get("attributes", {})).items()},
                 flags=set(turn.get("flags", [])),
+                nobody_waits=bool(turn.get("nobody_waits", False)),
+                awaiting=_awaiting_from_wire(turn.get("awaiting")),
             )
             if turn
             else None
@@ -171,6 +194,60 @@ def message_from_wire(data: dict[str, Any], attachments: tuple[Attachment, ...] 
     )
 
 
+def awaiting_to_wire(entry: Awaiting) -> dict[str, Any]:
+    """What waited on a person, as JSON. The card goes as the store keeps one
+    (``approval_card_to_json``); a card of another kind than ``ApprovalCard``
+    — none the engine makes — is left behind."""
+    card = entry.card if isinstance(entry.card, ApprovalCard) else None
+    return {
+        "kind": entry.kind,
+        "tool": entry.tool,
+        "args": dict(entry.args),
+        "question": entry.question,
+        "options": list(entry.options),
+        "card": approval_card_to_json(card) if card is not None else None,
+    }
+
+
+def awaiting_from_wire(data: dict[str, Any]) -> Awaiting:
+    card = data.get("card")
+    return Awaiting(
+        kind=str(data.get("kind", "")),
+        tool=str(data.get("tool", "")),
+        args=dict(data.get("args") or {}),
+        question=str(data.get("question", "")),
+        options=tuple(str(o) for o in data.get("options") or ()),
+        card=approval_card_from_json(card) if isinstance(card, str) and card else None,
+    )
+
+
+def _awaiting_from_wire(data: object) -> list[Awaiting]:
+    """The entries a scope on the wire carries; none from a sender that sends none."""
+    return [awaiting_from_wire(entry) for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
+
+
+def turn_left_to_wire(scope: TurnScope | None) -> dict[str, Any] | None:
+    """What a turn's tools left on its scope once it ran — the flags, and what
+    waited on a person — for the replica the turn was forwarded from."""
+    if scope is None:
+        return None
+    return {"flags": sorted(scope.flags), "awaiting": [awaiting_to_wire(entry) for entry in scope.awaiting]}
+
+
+def take_back_turn_left(msgs: list[IncomingMessage], said: object) -> None:
+    """Put what the owner's turn left on each forwarded message's scope back on
+    the message's own scope here, as if the turn had run here: the flags it
+    left are added, and what waited on a person is the owner's list — which
+    began as this one, sent along. An owner that says nothing leaves them."""
+    if not isinstance(said, list):
+        return
+    for msg, left in zip(msgs, said, strict=False):
+        if msg.turn is None or not isinstance(left, dict):
+            continue
+        msg.turn.flags.update(str(code) for code in left.get("flags") or ())
+        msg.turn.awaiting[:] = _awaiting_from_wire(left.get("awaiting"))
+
+
 def wire_files(data: dict[str, Any]) -> list[IncomingFile]:
     files = []
     for f in data.get("attachments") or []:
@@ -180,6 +257,16 @@ def wire_files(data: dict[str, Any]) -> list[IncomingFile]:
             continue
         files.append(IncomingFile(name=str(f.get("name", "file")), data=payload, mime=str(f.get("mime", ""))))
     return files
+
+
+def _origin_from_wire(data: object, *, user_id: str, gateway: str) -> ClickOrigin:
+    """Who clicked and where, as the replica the click came through saw it."""
+    said = data if isinstance(data, dict) else {}
+    return ClickOrigin(
+        user_id=user_id, gateway=gateway,
+        username=str(said.get("username", "")), channel_id=str(said.get("channel_id", "")),
+        thread_root_id=str(said.get("thread_root_id", "")), action_id=str(said.get("action_id", "")),
+    )
 
 
 # -- the server side -------------------------------------------------------------
@@ -235,6 +322,7 @@ class InternalRoutes:
         if not isinstance(wire, list) or not wire:
             raise Refusal(422, "validation", "`messages` must be a non-empty list")
         waits = []
+        taken: list[IncomingMessage] = []
         for data in wire:
             if not isinstance(data, dict):
                 raise Refusal(422, "validation", "every message must be a JSON object")
@@ -244,10 +332,17 @@ class InternalRoutes:
             if files and self._attachments is not None:
                 saved = await self._attachments.save_many(agent, self._keying.key(agent, msg), files)
                 msg = replace(msg, attachments=saved)
+            taken.append(msg)
             waits.append(sink.sink.submit_tracked(msg, sink.chat_for(msg.gateway)))
         logger.info("replica: %d forwarded message(s) for %s taken", len(waits), agent)
         outcomes: list[TurnOutcome] = list(await asyncio.gather(*waits))
-        return web.json_response({"outcome": outcomes[-1].name})
+        # What the turn's tools left on each message's scope goes back with
+        # the outcome: the replica the turn came from answers its caller with
+        # it, as if the turn had run there.
+        return web.json_response({
+            "outcome": outcomes[-1].name,
+            "turns": [turn_left_to_wire(msg.turn) for msg in taken],
+        })
 
     async def _clicks(self, request: web.Request) -> web.Response:
         body = await self._body(request)
@@ -257,14 +352,24 @@ class InternalRoutes:
             str(body.get(k, "")) for k in ("token", "value", "user_id", "gateway")
         )
         kind = str(body.get("kind", ""))
-        if kind == ClickKind.APPROVAL.name:
-            outcome = await self._dispatcher.resolve_approval(token, value, user_id, gateway=gateway)
-            answer = ForwardedClick[outcome.name]
-        elif kind == ClickKind.PENDING.name:
-            resolved = await self._dispatcher.resolve_pending(token, value)
-            answer = ForwardedClick.RESOLVED if resolved else ForwardedClick.NOT_MINE
-        else:
-            raise Refusal(422, "validation", "`kind` must name a click kind")
+        origin = _origin_from_wire(body.get("origin"), user_id=user_id, gateway=gateway)
+        try:
+            if kind == ClickKind.APPROVAL.name:
+                outcome = await self._dispatcher.resolve_approval(token, value, user_id, gateway=gateway, origin=origin)
+                answer = ForwardedClick[outcome.name]
+            elif kind == ClickKind.PENDING.name:
+                resolved = await self._dispatcher.resolve_pending(token, value, origin=origin)
+                answer = ForwardedClick.RESOLVED if resolved else ForwardedClick.NOT_MINE
+            else:
+                raise Refusal(422, "validation", "`kind` must name a click kind")
+        except ClickNotAdmitted as refused:
+            # Judged here, where the question and its agent are; told by the
+            # replica the click came through, which answers its gateway.
+            verdict = refused.verdict
+            return web.json_response({
+                "outcome": _NOT_ADMITTED_OUTCOME,
+                "notAdmitted": {"text": verdict.text, "link": verdict.link, "label": verdict.label, "code": verdict.code},
+            })
         return web.json_response({"outcome": answer.name})
 
 
@@ -292,16 +397,29 @@ class HubForwarder:
     async def forward_turn(self, url: str, agent: str, msgs: list[IncomingMessage]) -> TurnOutcome:
         wire = [await asyncio.to_thread(message_to_wire, m) for m in msgs]
         answer = await self._post(url + TURNS_PATH, {"agent": agent, "messages": wire})
+        take_back_turn_left(msgs, answer.get("turns"))
         return TurnOutcome[str(answer.get("outcome", ""))]
 
     async def forward_click(
-        self, url: str, kind: ClickKind, token: str, value: str, user_id: str, gateway: str
-    ) -> ForwardedClick:
-        answer = await self._post(
-            url + CLICKS_PATH,
-            {"kind": kind.name, "token": token, "value": value, "user_id": user_id, "gateway": gateway},
-        )
-        return ForwardedClick[str(answer.get("outcome", ""))]
+        self, url: str, kind: ClickKind, token: str, value: str, user_id: str, gateway: str,
+        *, origin: ClickOrigin | None = None,
+    ) -> ForwardedClick | NotAdmitted:
+        body: dict[str, Any] = {"kind": kind.name, "token": token, "value": value, "user_id": user_id, "gateway": gateway}
+        if origin is not None:
+            body["origin"] = {
+                "username": origin.username, "channel_id": origin.channel_id,
+                "thread_root_id": origin.thread_root_id, "action_id": origin.action_id,
+            }
+        answer = await self._post(url + CLICKS_PATH, body)
+        outcome = str(answer.get("outcome", ""))
+        if outcome == _NOT_ADMITTED_OUTCOME:
+            said = answer.get("notAdmitted")
+            said = said if isinstance(said, dict) else {}
+            return NotAdmitted(
+                text=str(said.get("text", "")), link=str(said.get("link", "")), label=str(said.get("label", "")),
+                code=str(said.get("code") or NOTICE_NOT_ADMITTED),
+            )
+        return ForwardedClick[outcome]
 
     async def ask_may_answer(self, url: str, token: str, user_id: str, gateway: str) -> bool:
         answer = await self._post(url + MAY_ANSWER_PATH, {"token": token, "user_id": user_id, "gateway": gateway})

@@ -22,7 +22,13 @@ from typing import Any, TypeVar, cast
 
 from crucible.private_files import private_dir, write_private
 from crucible.tool_manifests import manifest_path, session_manifest_path
-from crucible.tools.base import SPEAKS_TO_USER_NOTE, UNTRUSTED_NOTE, Captioning, Tool
+from crucible.tools.base import (
+    SPEAKS_TO_USER_NOTE,
+    UNTRUSTED_NOTE,
+    Captioning,
+    SettingsDescribed,
+    Tool,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +62,9 @@ def marked_tools(module: ModuleType) -> list[type[Tool]]:
 class ToolRegistry:
     def __init__(self, tools: tuple[Tool, ...]) -> None:
         self._tools: dict[str, Tool] = {t.name: t for t in tools}
+        # Each configured tool's settings, once ``load_configs`` read them: what
+        # a ``SettingsDescribed`` tool's description is written from.
+        self._configs: dict[str, Any] = {}
 
     async def aclose(self) -> None:
         """Let go of what tools hold for the engine's lifetime — a pool of
@@ -106,6 +115,7 @@ class ToolRegistry:
             cls = t.settings_cls
             if cls is not None:
                 configs[name] = cls(_env_file=env_file)  # type: ignore[call-arg]
+        self._configs = configs
         return configs
 
     def manifest(self, allowed: tuple[str, ...]) -> list[dict[str, Any]]:
@@ -115,7 +125,7 @@ class ToolRegistry:
         for name in allowed:
             t = self._tools.get(name)
             if t is not None:
-                description = t.description
+                description = self._description(t)
                 if t.speaks_to_user:
                     # Generated, never hand-written: one wording for every such
                     # tool, and a new one cannot be forgotten. A description that
@@ -134,6 +144,14 @@ class ToolRegistry:
                     }
                 )
         return entries
+
+    def _description(self, t: Tool) -> str:
+        """What the model is told the tool does: by its settings, for a tool
+        whose description follows them and whose settings are read."""
+        settings = self._configs.get(t.name)
+        if settings is not None and isinstance(t, SettingsDescribed):
+            return t.description_for(settings)
+        return t.description
 
     def write_manifest(self, dir_path: Path, agent: str, allowed: tuple[str, ...]) -> Path:
         """Persist an agent's manifest to ``<dir>/<agent>.json`` (the tool

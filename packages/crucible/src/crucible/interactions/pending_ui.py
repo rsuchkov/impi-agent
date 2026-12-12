@@ -45,6 +45,11 @@ class PendingUiRequests:
         """Drop a token without resolving (poster failed / bridge timed out)."""
         self._by_token.pop(token, None)
 
+    def agent_of(self, token: str) -> str | None:
+        """The agent whose turn waits on ``token``, or None when nothing does."""
+        pending = self._by_token.get(token)
+        return pending.agent if pending is not None and not pending.future.done() else None
+
     def resolve(self, token: str, value: str) -> bool:
         """Resolve a blocking request from a click. Returns False when ``token``
         is not a live blocking request, so the receiver falls through to the

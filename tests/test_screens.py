@@ -14,6 +14,7 @@ from crucible.interactions.screens import (
     screen_action,
     state_from_context,
 )
+from crucible.ports.admission import ClickOrigin
 from crucible.skills import SkillLibrary
 from crucible.store.sql import SqlStore, sqlite_url
 from impi.skill_screen import PAGE_SIZE, SkillScreen
@@ -118,7 +119,7 @@ async def test_a_click_redraws_the_same_message(tmp_path: Path) -> None:
         )
         state = chat.posted_cards[0][1][0].actions[0].context["state"]
 
-        assert await dispatcher.redraw_screen(state, "", post_id="p1", user_id="u1") is not None
+        assert await dispatcher.redraw_screen(state, "", post_id="p1", user_id="u1", origin=ClickOrigin(user_id="u1")) is not None
 
         assert spy.submitted == []  # still no turn
         assert len(chat.posted_cards) == 1  # and no second message
@@ -136,7 +137,7 @@ async def test_a_click_with_unreadable_state_is_ignored(tmp_path: Path) -> None:
     screens.register(CountingScreen())
     dispatcher = _dispatcher(store, chat, SinkSpy(), screens)
     try:
-        assert await dispatcher.redraw_screen("not json", "", post_id="p1", user_id="u") is None
+        assert await dispatcher.redraw_screen("not json", "", post_id="p1", user_id="u", origin=ClickOrigin(user_id="u")) is None
         assert chat.updated == []
     finally:
         await store.close()
@@ -325,7 +326,7 @@ async def test_an_agent_can_open_a_screen_and_its_clicks_still_skip_the_model(
         # place, with no turn behind it. That is the whole point of the panel.
         state = chat.posted_cards[0][1][0].actions[0].context["state"]
         dispatcher = _dispatcher(store, chat, spy, screens)
-        assert await dispatcher.redraw_screen(state, "", post_id="p1", user_id="u2") is not None
+        assert await dispatcher.redraw_screen(state, "", post_id="p1", user_id="u2", origin=ClickOrigin(user_id="u2")) is not None
 
         assert spy.submitted == []
         assert len(chat.posted_cards) == 1
@@ -372,7 +373,7 @@ async def test_what_a_screen_tells_the_clicker_alone_is_kept_out_of_the_message(
             "assistant", "whisper", channel_id="ch1", conversation_id="ch1", kind="dm", user_id="u1",
         )
         state = ScreenState("whisper", agent="assistant").encode()
-        redrawn = await dispatcher.redraw_screen(state, "", post_id="p1", user_id="u7")
+        redrawn = await dispatcher.redraw_screen(state, "", post_id="p1", user_id="u7", origin=ClickOrigin(user_id="u7"))
         assert redrawn == Redrawn("only u7 sees this")
         assert all("only" not in card.text for _, cards in chat.updated for card in cards)
     finally:
@@ -425,7 +426,7 @@ async def test_a_click_tells_the_screen_which_message_it_is_drawn_in(tmp_path: P
         state = ScreenState("private", agent="assistant", data={"focus": "x"}, post_id="forged")
         assert "forged" not in state.encode()  # the platform says it, not the state
         await _dispatcher(store, chat, SinkSpy(), screens).redraw_screen(
-            state.encode(), "", post_id="p9", user_id="u1",
+            state.encode(), "", post_id="p9", user_id="u1", origin=ClickOrigin(user_id="u1"),
         )
         assert panel.renders[-1].post_id == "p9" and panel.renders[-1].data == {"focus": "x"}
     finally:
@@ -497,7 +498,10 @@ async def test_a_click_reaches_the_flow_with_its_facts_and_the_model_with_its_va
             kind="thread", created_at="2026-01-01T00:00:00+00:00", gateway="mattermost",
         ))
         dispatcher = InteractionDispatcher(store, presence_of(chat, sink=spy), PendingUiRequests(), store)
-        await dispatcher.consume_action("tok", "plan-approve:fd01", "u1", action_id="approve", data="fd01")
+        await dispatcher.consume_action(
+            "tok", "plan-approve:fd01", "u1", action_id="approve", data="fd01",
+            origin=ClickOrigin(user_id="u1", action_id="approve"),
+        )
         (msg,) = spy.submitted
         assert msg.text == "plan-approve:fd01" and msg.synthetic is True
         assert msg.click == Click(action_id="approve", data="fd01", interaction_id="i1")

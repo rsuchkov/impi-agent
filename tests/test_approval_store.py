@@ -5,12 +5,17 @@ by side: a window of one kind must not answer for a window of another, even when
 the agent, the scope and the timing are identical.
 """
 
+import asyncio
+
 from crucible.store.base import (
     KIND_TOOL,
+    KIND_TOOL_CALL,
     ApprovalAudit,
     ApprovalGrant,
     Store,
 )
+from crucible.store.sql import SqlStore
+from tests.conftest import StoreBackend
 
 # A kind the library does not define — an application brings its own (the secret
 # broker's, here), and the column is a plain string precisely so it can.
@@ -104,6 +109,59 @@ async def test_listing_hides_the_dead_ones_unless_asked(store: Store) -> None:
     assert {g.id for g in await store.list_grants(now=T1, include_dead=True)} == {
         "gr_live", "gr_gone",
     }
+
+
+async def test_a_grant_for_one_use_is_taken_once(store: Store) -> None:
+    """Taken is closed: the second take finds nothing, and the grant no longer
+    reads as live to anyone."""
+    await store.create_grant(_grant(kind=KIND_TOOL_CALL, scope="dangerous@s#d1"))
+    taken = await store.take_grant(KIND_TOOL_CALL, "assistant", "dangerous@s#d1", now=T1)
+    assert taken == _grant(kind=KIND_TOOL_CALL, scope="dangerous@s#d1")  # as it stood when taken
+    assert await store.take_grant(KIND_TOOL_CALL, "assistant", "dangerous@s#d1", now=T1) is None
+    assert await store.live_grant(KIND_TOOL_CALL, "assistant", "dangerous@s#d1", now=T1) is None
+    (closed,) = await store.list_grants(now=T1, include_dead=True)
+    assert closed.revoked_at == T1
+
+
+async def test_taking_a_grant_respects_its_triple_its_expiry_and_its_revocation(store: Store) -> None:
+    await store.create_grant(_grant(id="gr_a", kind=KIND_TOOL_CALL, scope="t@s#d1"))
+    await store.create_grant(_grant(id="gr_b", kind=KIND_TOOL_CALL, scope="t@s#d2"))
+    assert await store.take_grant(KIND_TOOL, "assistant", "t@s#d1", now=T1) is None
+    assert await store.take_grant(KIND_TOOL_CALL, "builder", "t@s#d1", now=T1) is None
+    assert await store.take_grant(KIND_TOOL_CALL, "assistant", "t@s#d3", now=T1) is None
+    assert await store.take_grant(KIND_TOOL_CALL, "assistant", "t@s#d1", now=T2) is None  # expired at T2
+    await store.revoke_grant("gr_b", now=T0)
+    assert await store.take_grant(KIND_TOOL_CALL, "assistant", "t@s#d2", now=T1) is None
+    taken = await store.take_grant(KIND_TOOL_CALL, "assistant", "t@s#d1", now=T1)
+    assert taken is not None and taken.id == "gr_a"
+
+
+async def test_two_grants_for_one_call_are_two_uses_the_soonest_to_expire_first(store: Store) -> None:
+    await store.create_grant(_grant(id="gr_late", kind=KIND_TOOL_CALL, scope="t@s#d", expires_at=T2))
+    await store.create_grant(_grant(id="gr_soon", kind=KIND_TOOL_CALL, scope="t@s#d", expires_at=T1))
+    first = await store.take_grant(KIND_TOOL_CALL, "assistant", "t@s#d", now=T0)
+    second = await store.take_grant(KIND_TOOL_CALL, "assistant", "t@s#d", now=T0)
+    assert (first and first.id, second and second.id) == ("gr_soon", "gr_late")
+    assert await store.take_grant(KIND_TOOL_CALL, "assistant", "t@s#d", now=T0) is None
+
+
+async def test_of_takes_racing_on_two_stores_only_one_gets_the_grant(stores: StoreBackend) -> None:
+    """Two replicas over one database, both taking the same grant at once:
+    exactly one is handed it."""
+    first, second = stores.open(), stores.open()
+    try:
+        for opened in (first, second):
+            if isinstance(opened, SqlStore):
+                await opened.migrate_schema()
+        await first.create_grant(_grant(kind=KIND_TOOL_CALL, scope="t@s#d"))
+        takes = await asyncio.gather(*(
+            opened.take_grant(KIND_TOOL_CALL, "assistant", "t@s#d", now=T1)
+            for _ in range(8) for opened in (first, second)
+        ))
+        assert [t.id for t in takes if t is not None] == ["gr_1"]
+    finally:
+        await first.close()
+        await second.close()
 
 
 # -- the ledger ----------------------------------------------------------------

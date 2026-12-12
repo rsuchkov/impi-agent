@@ -5,6 +5,11 @@ handler for Slack) normalizes a raw click/submission and calls these methods. Th
 dispatcher either resolves a blocking mid-turn request (the paused turn continues
 in place) or feeds the choice back into the conversation as a new synthetic
 message. It knows nothing about HTTP or any platform's payload shape.
+
+Every click is asked of the admission first (``ports.admission``), where the
+request it answers says whose agent it is: a click that is not admitted
+raises ``ClickNotAdmitted`` before anything is resolved, consumed or drawn,
+and the gateway tells the person.
 """
 
 import logging
@@ -25,6 +30,18 @@ from crucible.interactions.screens import (
     ScreenState,
     post_first_view,
     refusal,
+)
+from crucible.ports.admission import (
+    CLICK_APPROVAL,
+    CLICK_FORM,
+    CLICK_PENDING,
+    CLICK_SCREEN,
+    CLICK_WIDGET,
+    ClickNotAdmitted,
+    ClickOrigin,
+    NotAdmitted,
+    TurnAdmission,
+    click_message,
 )
 from crucible.ports.chat.client import ChatClient
 from crucible.ports.chat.flow import MessageSink, StoppableSink, TurnStop
@@ -47,7 +64,12 @@ from crucible.ports.replica import (
     Replicas,
     replica_of,
 )
-from crucible.store.base import FormRecord, FormStore, InteractionStore
+from crucible.store.base import (
+    FormRecord,
+    FormStore,
+    InteractionRecord,
+    InteractionStore,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +124,7 @@ class InteractionDispatcher:
         clicks: ClickForwarder | None = None,
         people: PersonKey | None = None,
         stop_command: str = "",
+        admission: TurnAdmission | None = None,
     ) -> None:
         self._interactions = interactions
         self._presence = presence
@@ -128,6 +151,9 @@ class InteractionDispatcher:
         # The command word that stops the turn in flight ("stop" for /stop);
         # "" = no such command, a turn is stopped some other way or not at all.
         self._stop_command = stop_command
+        # Whether the person who clicked may act now — the same rule the flows
+        # ask about a message (None: every click is admitted).
+        self._admission = admission
 
     @property
     def stop_command(self) -> str:
@@ -143,7 +169,7 @@ class InteractionDispatcher:
         return await target.sink.stop(conversation_id, gateway=gateway, user_id=user_id)
 
     async def resolve_approval(
-        self, token: str, value: str, user_id: str, *, gateway: str = ""
+        self, token: str, value: str, user_id: str, *, gateway: str = "", origin: ClickOrigin,
     ) -> ApprovalOutcome:
         """A click answering a request for authorization — a credential, a
         gated tool call.
@@ -153,13 +179,21 @@ class InteractionDispatcher:
         credential names its approvers, a tool call the person who asked (or
         TOOL_APPROVERS). A click from somebody outside a named set is reported
         back rather than falling through to a handler that does not check.
+        A click from somebody it IS addressed to is then asked of the
+        admission, for the agent the request is for, here or on the replica
+        that holds it; ``origin`` is the click as the gateway saw it.
+        Raises ``ClickNotAdmitted``, the request left waiting.
         """
         if not token or self._approvals is None:
             return ApprovalOutcome.NOT_MINE
         # The clicker as a person: the request named its approvers the same way.
-        outcome = self._approvals.resolve(token, value, self._people.key(gateway, user_id))
+        person = self._people.key(gateway, user_id)
+        principal = self._approvals.principal(token)
+        if principal is not None and self._approvals.may_answer(token, person):
+            await self._admit_click(principal, CLICK_APPROVAL, origin, text=value)
+        outcome = self._approvals.resolve(token, value, person)
         if outcome is ApprovalOutcome.NOT_MINE:
-            forwarded = await self._forward(ClickKind.APPROVAL, token, value, user_id, gateway)
+            forwarded = await self._forward(ClickKind.APPROVAL, token, value, origin)
             if forwarded is not None:
                 return ApprovalOutcome[forwarded.name]
         return outcome
@@ -188,22 +222,49 @@ class InteractionDispatcher:
             logger.warning("may-answer for replica %s at %s could not be asked", minted_by, url, exc_info=True)
             return False
 
-    async def resolve_pending(self, token: str, value: str) -> bool:
+    async def resolve_pending(self, token: str, value: str, *, origin: ClickOrigin) -> bool:
         """A blocking mid-turn confirm/select: resolve the Future the paused turn
         is waiting on so it continues in place. False when ``token`` is not a live
-        blocking request (the caller then tries the fire-and-forget path)."""
+        blocking request (the caller then tries the fire-and-forget path).
+        ``origin`` is who clicked, for the admission; raises
+        ``ClickNotAdmitted``, the question left waiting."""
         if not token:
             return False
+        agent = self._pending.agent_of(token)
+        if agent is not None:
+            await self._admit_click(agent, CLICK_PENDING, origin, text=value)
         if self._pending.resolve(token, value):
             return True
-        forwarded = await self._forward(ClickKind.PENDING, token, value, "", "")
+        forwarded = await self._forward(ClickKind.PENDING, token, value, origin)
         return forwarded is ForwardedClick.RESOLVED
 
+    async def _admit_click(
+        self, agent: str, kind: str, origin: ClickOrigin, *,
+        text: str = "", ref: ConversationRef | None = None, conversation_kind: str = "",
+        data: str = "", interaction_id: str = "",
+    ) -> None:
+        """Ask the admission about a click on ``agent``'s card; raises
+        ``ClickNotAdmitted`` when the clicker is not admitted. ``ref`` is the
+        conversation when the card's record says it, and is where the person
+        is told then."""
+        if self._admission is None:
+            return
+        msg = click_message(
+            kind, origin, text=text, ref=ref, conversation_kind=conversation_kind,
+            data=data, interaction_id=interaction_id,
+        )
+        verdict = await self._admission.admit(agent, msg)
+        if verdict is None:
+            return
+        logger.info("%s click for %s by %s not admitted (%s)", kind, agent, origin.user_id or "nobody", verdict.code)
+        raise ClickNotAdmitted(verdict, agent=agent, ref=ref)
+
     async def _forward(
-        self, kind: ClickKind, token: str, value: str, user_id: str, gateway: str
+        self, kind: ClickKind, token: str, value: str, origin: ClickOrigin
     ) -> ForwardedClick | None:
         """What the replica that asked did with the click — None when the token
-        is nobody else's (untagged, our own, or its replica is gone)."""
+        is nobody else's (untagged, our own, or its replica is gone). Raises
+        ``ClickNotAdmitted`` when that replica's admission did not admit it."""
         if self._replica is None or self._replicas is None or self._clicks is None:
             return None
         minted_by = replica_of(token)
@@ -213,29 +274,51 @@ class InteractionDispatcher:
         if not url:
             return None
         try:
-            return await self._clicks.forward_click(url, kind, token, value, user_id, gateway)
+            answer = await self._clicks.forward_click(
+                url, kind, token, value, origin.user_id, origin.gateway, origin=origin,
+            )
         except Exception:
             logger.warning("click for replica %s at %s could not be forwarded", minted_by, url, exc_info=True)
             return None
+        if isinstance(answer, NotAdmitted):
+            raise ClickNotAdmitted(answer)
+        return answer
 
-    async def load_form(self, form_token: str) -> FormOpen | None:
+    async def load_form(self, form_token: str, *, origin: ClickOrigin) -> FormOpen | None:
         """Look up a pending form by its token so the transport can open the modal
-        (opening is platform-specific). None if unknown / already consumed."""
+        (opening is platform-specific). None if unknown / already consumed.
+        ``origin`` is who clicked, for the admission; raises
+        ``ClickNotAdmitted``, the form left pending."""
         record = await self._forms.get_form(form_token) if form_token else None
         if record is None:
             return None
+        await self._admit_click(
+            record.agent, CLICK_FORM, origin, ref=_record_ref(record, f"form-{form_token[:12]}"),
+            conversation_kind=record.kind,
+        )
         return FormOpen(agent=record.agent, form=form_from_json(record.spec))
 
     async def consume_action(
         self, token: str, value: str, user_id: str, *, pick: str = "", action_id: str = "", data: str = "",
+        origin: ClickOrigin,
     ) -> ActionResult:
         """Fire-and-forget widget click: consume the one-shot interaction and feed
         the chosen ``value`` back as a synthetic message → a new turn. ``pick``
         ("user"/"channel") marks a picker, whose value is an id to resolve.
         ``action_id`` and ``data`` are the control's own and the application's
         on it: they ride the message as its ``click``, for the application, and
-        the model never sees them."""
-        record = await self._interactions.take_interaction(token) if token else None
+        the model never sees them. ``origin`` is the click as the gateway saw
+        it, for the admission — asked before the interaction is taken, so a
+        click that raises ``ClickNotAdmitted`` leaves the widget live."""
+        found = await self._interactions.get_interaction(token) if token else None
+        if found is None:
+            return ActionResult.UNKNOWN
+        await self._admit_click(
+            found.agent, CLICK_WIDGET, origin,
+            text=value, ref=_record_ref(found, f"interact-{found.interaction_id}"),
+            conversation_kind=found.kind, data=data, interaction_id=found.interaction_id,
+        )
+        record = await self._interactions.take_interaction(token)
         if record is None:
             return ActionResult.UNKNOWN
         target = self._presence.sink(record.agent)
@@ -251,14 +334,8 @@ class InteractionDispatcher:
         # The click resumes where the widget was: the thread it was posted in
         # when the conversation's address has none (a direct message answered
         # under the person's message), else the conversation itself.
-        thread_root = record.thread_root_id or (record.conversation_id if record.kind == KIND_THREAD else "")
         msg = IncomingMessage(
-            ref=ConversationRef(
-                channel_id=record.channel_id,
-                conversation_id=record.conversation_id,
-                message_id=f"interact-{record.interaction_id}",
-                thread_root_id=thread_root,
-            ),
+            ref=_record_ref(record, f"interact-{record.interaction_id}"),
             text=value,
             user_id=user_id,
             kind=record.kind,
@@ -364,6 +441,15 @@ class InteractionDispatcher:
             message_id=conversation_id,
             thread_root_id=thread_root,
         )
+        # A screen's command is a click on the engine's own panel: asked of
+        # the admission like the clicks on it. The stop word above is not —
+        # it starts nothing, and a person who may not have a turn may still
+        # end one.
+        await self._admit_click(
+            agent, CLICK_SCREEN, ClickOrigin(user_id=user_id, gateway=gateway, channel_id=channel_id,
+                                            thread_root_id=thread_root),
+            text=command, ref=ref, conversation_kind=kind,
+        )
         # A screen that shows the person's own things declares it, and is
         # refused wherever anybody else could read it.
         denial = await refusal(screen, user_id=user_id, ref=ref, kind=kind)
@@ -380,12 +466,14 @@ class InteractionDispatcher:
         return ScreenOpened(owned=True)
 
     async def redraw_screen(
-        self, state_raw: str, value: str, *, post_id: str, user_id: str
+        self, state_raw: str, value: str, *, post_id: str, user_id: str, origin: ClickOrigin,
     ) -> Redrawn | None:
         """A click on a screen: render the state it carried and rewrite the same
         message. No turn, no new message — this is a UI, not a conversation.
         None when the click was not a screen's to answer, or was refused; what
-        the clicker alone is told travels back in ``Redrawn``."""
+        the clicker alone is told travels back in ``Redrawn``. ``origin`` is
+        the click as the gateway saw it, for the admission; raises
+        ``ClickNotAdmitted``, the message left as it is."""
         state = ScreenState.decode(state_raw)
         screen = self._screens.get(state.screen) if (self._screens and state) else None
         if state is None or screen is None:
@@ -393,6 +481,7 @@ class InteractionDispatcher:
         poster = self._presence.poster(state.agent)
         if poster is None or not post_id:
             return None
+        await self._admit_click(state.agent, CLICK_SCREEN, origin, text=value)
         # Asked again, and with no ref: the message exists, so what is left to
         # decide is whether THIS person may drive it. A click carries whoever
         # pressed it, not whoever opened the card.
@@ -409,7 +498,7 @@ class InteractionDispatcher:
         return Redrawn(view.private_note)
 
     async def submit_form(
-        self, state: str, submission: dict, cancelled: bool, user_id: str
+        self, state: str, submission: dict, cancelled: bool, user_id: str, *, origin: ClickOrigin,
     ) -> bool:
         """Modal-form submission: consume the pending form and hand the values
         on — to the application when it claims them, otherwise back into the
@@ -417,13 +506,20 @@ class InteractionDispatcher:
 
         A CANCELLED modal leaves the form pending on purpose — the "fill in"
         button stays live, so closing the dialog by accident costs nothing. Only
-        an actual submission consumes the form and retires the button."""
+        an actual submission consumes the form and retires the button — once
+        the submitter is admitted (``origin``, as the gateway saw them): a
+        submission that raises ``ClickNotAdmitted`` leaves the form pending
+        too, and its ``ref`` is where the person is told."""
         record = await self._forms.get_form(state) if state else None
         if record is None:
             return False
         if cancelled:
             logger.info("form %s cancelled — its button stays live", state[:8])
             return False
+        await self._admit_click(
+            record.agent, CLICK_FORM, origin,
+            ref=_record_ref(record, f"form-{state[:12]}"), conversation_kind=record.kind,
+        )
         await self._forms.delete_form(state)  # one-shot: answered
         if record.handler:
             # Routed by what the form was written with, not by asking handlers
@@ -436,14 +532,8 @@ class InteractionDispatcher:
         if target is None:
             return False
         chat = target.chat_for(record.gateway)  # the form came back through the gateway it was posted on
-        thread_root = record.thread_root_id or (record.conversation_id if record.kind == KIND_THREAD else "")
         msg = IncomingMessage(
-            ref=ConversationRef(
-                channel_id=record.channel_id,
-                conversation_id=record.conversation_id,
-                message_id=f"form-{state[:12]}",
-                thread_root_id=thread_root,
-            ),
+            ref=_record_ref(record, f"form-{state[:12]}"),
             text=await _render_submission(record, submission, chat),
             user_id=user_id,
             kind=record.kind,
@@ -488,6 +578,18 @@ class InteractionDispatcher:
             await chat.retract(record.post_id, _FORM_SUBMITTED_MESSAGE)
         except Exception:
             logger.warning("could not retire the form button %s", record.post_id, exc_info=True)
+
+
+def _record_ref(record: InteractionRecord | FormRecord, message_id: str) -> ConversationRef:
+    """Where a widget's or a form's click resumes: the thread it was posted
+    in when the conversation's address has none, else the conversation."""
+    thread_root = record.thread_root_id or (record.conversation_id if record.kind == KIND_THREAD else "")
+    return ConversationRef(
+        channel_id=record.channel_id,
+        conversation_id=record.conversation_id,
+        message_id=message_id,
+        thread_root_id=thread_root,
+    )
 
 
 async def _render_submission(record: FormRecord, submission: dict, chat: ChatClient) -> str:

@@ -4,12 +4,20 @@ submissions to.
 A gateway depends on this protocol, not the store-backed InteractionDispatcher
 concrete — that keeps the gateway layer free of the store (per the layer contract)
 while still routing interactive callbacks to the neutral dispatch brain.
+
+Every click and submission is asked of the application's admission before it
+does anything (``ports.admission``); one that is not admitted raises
+``ClickNotAdmitted`` — nothing resolved, consumed or drawn — and the gateway
+tells the clicker privately, or answers in its own refusal shape. ``origin``
+is the click as the gateway saw it: who, where, which control — required, so
+no click reaches the dispatcher without somebody for the admission to judge.
 """
 
 from typing import Protocol
 
 from crucible.approvals import ApprovalOutcome
 from crucible.interactions.screens import Redrawn, ScreenOpened
+from crucible.ports.admission import ClickOrigin
 from crucible.ports.chat.flow import TurnStop
 from crucible.ports.chat.types import Form, QuotedMessage
 
@@ -23,7 +31,7 @@ class FormOpen(Protocol):
 
 class GatewayDispatcher(Protocol):
     async def resolve_approval(
-        self, token: str, value: str, user_id: str, *, gateway: str = ""
+        self, token: str, value: str, user_id: str, *, gateway: str = "", origin: ClickOrigin,
     ) -> ApprovalOutcome:
         """Answer a request for authorization. Unlike every other click, this
         one may be addressed to particular people, so the result says whether
@@ -39,15 +47,16 @@ class GatewayDispatcher(Protocol):
         would be. A coroutine: the question may be waiting in another replica."""
         ...
 
-    async def resolve_pending(self, token: str, value: str) -> bool: ...
+    async def resolve_pending(self, token: str, value: str, *, origin: ClickOrigin) -> bool: ...
     async def consume_action(
         self, token: str, value: str, user_id: str, *, pick: str = "", action_id: str = "", data: str = "",
+        origin: ClickOrigin,
     ) -> object:
         """A fire-and-forget click fed back as a turn; ``action_id`` and
         ``data`` are the control's own and the application's, for the
         message's ``click``."""
         ...
-    async def load_form(self, form_token: str) -> FormOpen | None: ...
+    async def load_form(self, form_token: str, *, origin: ClickOrigin) -> FormOpen | None: ...
     async def open_screen(
         self, agent: str, command: str, *, channel_id: str, conversation_id: str,
         kind: str, user_id: str, gateway: str = "",
@@ -68,10 +77,10 @@ class GatewayDispatcher(Protocol):
         ``user_id`` is who asks — the turn is its person's to stop."""
         ...
     async def redraw_screen(
-        self, state_raw: str, value: str, *, post_id: str, user_id: str
+        self, state_raw: str, value: str, *, post_id: str, user_id: str, origin: ClickOrigin,
     ) -> Redrawn | None: ...
     async def submit_form(
-        self, state: str, submission: dict, cancelled: bool, user_id: str
+        self, state: str, submission: dict, cancelled: bool, user_id: str, *, origin: ClickOrigin,
     ) -> object: ...
     def invoke_command(
         self,

@@ -6,6 +6,10 @@ feeds, here over the WebSocket the app already holds.
 On its own, deliberately. A gateway composes this beside its message handling;
 an application that runs no agents (the secret broker) uses this alone, and
 must not be handed a sink, a directory or a loop guard it has no use for.
+
+A click, a submission or a screen's command the application's admission does
+not admit (``ClickNotAdmitted``) did nothing: the person is whispered the
+verdict, its link a button, and the card keeps its buttons.
 """
 
 import logging
@@ -32,7 +36,8 @@ from crucible.gateways.slack.rendering import (
     picked_kind,
 )
 from crucible.interactions.results import ActionResult
-from crucible.ports.chat.client import ChatClient
+from crucible.ports.admission import ClickNotAdmitted, ClickOrigin
+from crucible.ports.chat.client import ChatClient, WhisperedNotices
 from crucible.ports.chat.gateway import GATEWAY_SLACK
 from crucible.ports.chat.types import (
     AGENT_UNAVAILABLE_TEXT,
@@ -42,6 +47,7 @@ from crucible.ports.chat.types import (
     KIND_CHANNEL,
     KIND_DM,
     NOT_AN_APPROVER_TEXT,
+    ConversationRef,
 )
 
 logger = logging.getLogger(__name__)
@@ -166,9 +172,26 @@ class SlackInteractions:
         actions = body.get("actions") or []
         if not actions:
             return
-        token, form_token, value = decode_action(actions[0])
-        user_id = (body.get("user") or {}).get("id", "")
-        approval = decode_approval(actions[0])
+        user = body.get("user") or {}
+        action_id, data = decode_click(actions[0])
+        channel = (body.get("channel") or {}).get("id", "")
+        thread = str((body.get("message") or {}).get("thread_ts") or "")
+        origin = ClickOrigin(
+            user_id=user.get("id", ""), gateway=GATEWAY_SLACK,
+            username=user.get("username", "") or user.get("name", ""),
+            channel_id=channel, thread_root_id=thread, action_id=action_id,
+        )
+        try:
+            await self._route_click(body, actions[0], origin, data)
+        except ClickNotAdmitted as refused:
+            # Nothing was done: the card keeps its buttons for after the
+            # person is admitted, and the verdict is theirs alone.
+            await self._tell_not_admitted(refused, origin.user_id, _click_place(channel, thread))
+
+    async def _route_click(self, body: dict, action: dict, origin: ClickOrigin, data: str) -> None:
+        token, form_token, value = decode_action(action)
+        user_id = origin.user_id
+        approval = decode_approval(action)
         if approval:
             # A request for AUTHORIZATION — a credential, a gated tool call —
             # addressed to named people (the broker's approvers; the person who
@@ -187,7 +210,9 @@ class SlackInteractions:
             # the verdict in place of the card, or that the question is over.
             whispered = _whispered(body)
             response_url = str(body.get("response_url") or "")
-            outcome = await self._dispatcher.resolve_approval(approval, value, user_id, gateway=GATEWAY_SLACK)
+            outcome = await self._dispatcher.resolve_approval(
+                approval, value, user_id, gateway=GATEWAY_SLACK, origin=origin,
+            )
             if outcome is ApprovalOutcome.NOT_MINE:
                 if whispered and response_url:
                     await _replace_from_click(self._webhooks(response_url), CARD_OVER_TEXT)
@@ -201,11 +226,11 @@ class SlackInteractions:
                 # addressed to — the same answer the HTTP receiver gives.
                 await self._whisper(body, NOT_AN_APPROVER_TEXT)
             return
-        screen, state = decode_screen(actions[0])
+        screen, state = decode_screen(action)
         if screen:
             # An engine screen: redraw the message it came from, no turn.
             redrawn = await self._dispatcher.redraw_screen(
-                state, value, post_id=self._message_id(body), user_id=user_id
+                state, value, post_id=self._message_id(body), user_id=user_id, origin=origin,
             )
             if redrawn is not None and redrawn.private_note:
                 await self._whisper(body, redrawn.private_note)  # the clicker alone
@@ -215,22 +240,22 @@ class SlackInteractions:
             # submitting can then be reopened. It is retired when the form is
             # answered (InteractionDispatcher.submit_form) or when its click finds
             # nothing left to open.
-            if not await self._open_modal(body, form_token):
+            if not await self._open_modal(body, form_token, origin):
                 await self._strip_buttons(body, BUTTONS_RETIRED_TEXT)
             return
         # A blocking mid-turn request: ask_user_confirm, or the confirmation
         # gate in front of a tool call. Addressed to the conversation, so any
         # click that carries the token answers it.
-        if not await self._dispatcher.resolve_pending(token, value):
+        if not await self._dispatcher.resolve_pending(token, value, origin=origin):
             # Slack names the element that fired, so a picker's id is resolvable.
-            action_id, data = decode_click(actions[0])
             await self._dispatcher.consume_action(
-                token, value, user_id, pick=picked_kind(actions[0]), action_id=action_id, data=data,
+                token, value, user_id, pick=picked_kind(action), action_id=origin.action_id, data=data,
+                origin=origin,
             )
         # Slack won't retire the buttons on its own — strip them off the message so a
         # fire-and-forget widget can't be clicked twice. What it says was chosen
         # is the control's label — what the person saw — not the agent's value.
-        await self._strip_buttons(body, f"{_CHOSE_PREFIX}{chosen_label(actions[0]) or value}")
+        await self._strip_buttons(body, f"{_CHOSE_PREFIX}{chosen_label(action) or value}")
 
     # -- commands -------------------------------------------------------------------
 
@@ -282,11 +307,15 @@ class SlackInteractions:
         user_id = str(body.get("user_id", ""))
         direct = body.get("channel_name") == "directmessage" and await self._direct_with_agent(channel_id, user_id)
         kind = KIND_DM if direct else KIND_CHANNEL
-        opened = await self._dispatcher.open_screen(
-            self._agent, command,
-            channel_id=channel_id, conversation_id=channel_id,
-            kind=kind, user_id=user_id, gateway=GATEWAY_SLACK,
-        )
+        try:
+            opened = await self._dispatcher.open_screen(
+                self._agent, command,
+                channel_id=channel_id, conversation_id=channel_id,
+                kind=kind, user_id=user_id, gateway=GATEWAY_SLACK,
+            )
+        except ClickNotAdmitted as refused:
+            await self._tell_not_admitted(refused, user_id, _click_place(channel_id, ""))
+            return
         if opened.owned:
             if opened.answer:
                 await respond(opened.answer)
@@ -335,8 +364,8 @@ class SlackInteractions:
 
     # -- modals and message surgery -------------------------------------------------
 
-    async def _open_modal(self, body: dict, form_token: str) -> bool:
-        form = await self._dispatcher.load_form(form_token)
+    async def _open_modal(self, body: dict, form_token: str, origin: ClickOrigin) -> bool:
+        form = await self._dispatcher.load_form(form_token, origin=origin)
         if form is None:
             return False
         trigger = body.get("trigger_id", "")
@@ -353,8 +382,17 @@ class SlackInteractions:
         view = body.get("view") or {}
         state = view.get("private_metadata", "")
         submission = extract_submission(view.get("state") or {})
-        user_id = (body.get("user") or {}).get("id", "")
-        await self._dispatcher.submit_form(state, submission, cancelled=False, user_id=user_id)
+        user = body.get("user") or {}
+        user_id = user.get("id", "")
+        origin = ClickOrigin(
+            user_id=user_id, gateway=GATEWAY_SLACK, username=user.get("username", "") or user.get("name", ""),
+        )
+        try:
+            await self._dispatcher.submit_form(state, submission, cancelled=False, user_id=user_id, origin=origin)
+        except ClickNotAdmitted as refused:
+            # A view names no channel: the form's own conversation is where
+            # the person is told. The form stays pending, its button live.
+            await self._tell_not_admitted(refused, user_id, None)
 
     @staticmethod
     def _message_id(body: dict) -> str:
@@ -376,6 +414,33 @@ class SlackInteractions:
         except Exception:
             logger.debug("could not strip buttons off %s/%s", channel, ts, exc_info=True)
 
+    async def _tell_not_admitted(
+        self, refused: ClickNotAdmitted, user_id: str, where: ConversationRef | None
+    ) -> None:
+        """The verdict to the clicker alone, where the card is — the place the
+        click came from, else the one the engine knows for the card (a view
+        names no channel) — with its link as a button, as a message that was
+        not admitted is answered."""
+        ref = where or refused.ref
+        verdict = refused.verdict
+        if ref is None or not ref.channel_id or not user_id:
+            logger.warning("a click by %s was not admitted and could not be told so", user_id or "nobody")
+            return
+        if isinstance(self._poster, WhisperedNotices):
+            try:
+                await self._poster.whisper_notice(
+                    ref, user_id, verdict.text, code=verdict.code, link=verdict.link, label=verdict.label,
+                )
+                return
+            except Exception:
+                logger.warning("could not whisper to %s that a click was not admitted", user_id, exc_info=True)
+        try:
+            # The link is the person's alone; without a whisper of the
+            # client's it is not delivered.
+            await self._app.client.chat_postEphemeral(channel=ref.channel_id, user=user_id, text=verdict.text)
+        except Exception:
+            logger.debug("could not whisper to %s in %s", user_id, ref.channel_id, exc_info=True)
+
     async def _whisper(self, body: dict, text: str) -> None:
         """A word only the clicker sees, in the channel they clicked in."""
         channel = (body.get("channel") or {}).get("id", "")
@@ -386,3 +451,13 @@ class SlackInteractions:
             await self._app.client.chat_postEphemeral(channel=channel, user=user, text=text)
         except Exception:
             logger.debug("could not whisper to %s in %s", user, channel, exc_info=True)
+
+
+def _click_place(channel_id: str, thread_ts: str) -> ConversationRef | None:
+    """Where a click came from, as a conversation's address — the channel,
+    and the thread when the card is in one — or None without a channel."""
+    if not channel_id:
+        return None
+    return ConversationRef(
+        channel_id=channel_id, conversation_id=thread_ts or channel_id, message_id="", thread_root_id=thread_ts,
+    )

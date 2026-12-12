@@ -263,7 +263,7 @@ and MySQL, a collection on MongoDB:
 | `tasks` | scheduled work; a finished task stays as history for `SCHEDULER_TASK_RETENTION_DAYS` |
 | `task_runs` | run history, and which replica ran each |
 | `scheduler_heartbeat` | one document; the scheduler's own liveness |
-| `approval_grants` | windows a human left open |
+| `approval_grants` | windows a human left open, and one-call grants an application made (`ToolGate.grant_call`), closed as they are used |
 | `approval_audit` | the ledger of what was asked and how it came out |
 | `tool_traces` | one turn's tool calls — arguments and outcomes, never results — for the trace button (`TOOL_TRACE_AFTER=button`) and the http gateway's `GET /v1/traces/{token}`; `owner` is the http caller (realm/user) the record is read by, empty for a chat widget's |
 | `connections` | people's accounts connected at an OAuth provider, or a credential they entered: the tokens sealed (unreadable without the sealing key), whose and which account, when it was connected and last renewed (`renewed_at`) and what else the provider said of it (`account_extra`, JSON) readable; one per person and provider |

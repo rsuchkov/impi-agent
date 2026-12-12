@@ -268,6 +268,7 @@ See [files.md](files.md) for what an agent gets and what each platform needs.
 | `ATTACHMENT_MAX_MB` | `20` | per-file cap; a bigger file is skipped, the message still arrives |
 | `ATTACHMENT_CONVERSATION_MAX_MB` | `200` | what one conversation may hold in all, the agent's own files counted; past it the oldest files make room; `0` = no cap; must be at least `ATTACHMENT_MAX_MB` |
 | `ATTACHMENT_RETENTION_DAYS` | `14` | days since a conversation's last activity after which its files go — people's, the agent's and the record of what arrived ([files.md](files.md)); `0` = keep forever |
+| `INLINE_IMAGE_MAX_MEGAPIXELS` | `40` | what a picture shown to the model may unpack to, read from its header; above it, or with a header that does not say, the picture is held back and its `[attached]` line says why |
 | `INLINE_IMAGE_MAX_MB` | `4` | above this a picture is not shown to the model, only named by path |
 
 ## Scheduled work
@@ -365,8 +366,11 @@ The limits of a program an agent writes ([creating-agents.md](creating-agents.md
 | `TOOL_RUN_PYTHON_RESULT_MAX_CHARS` | `16000` | what the model is handed, and of what the program printed; a longer result is handed over cut — stashed in the conversation with its id where attachments are on (`ATTACHMENTS_ENABLED`) |
 | `TOOL_RUN_PYTHON_CODE_MAX_CHARS` | `64000` | the program's source |
 | `TOOL_RUN_PYTHON_WORKERS` | `4` | programs running at once across the engine (a worker process each) |
+| `TOOL_RUN_PYTHON_CALL_ARGS_MAX_KB` | `256` | the arguments of one call a program makes, as JSON; checked before the call waits for its turn, so a program gathering many large calls holds no copies of them meanwhile |
+| `TOOL_RUN_PYTHON_STASH_MAX_KB` | `1024` | one value a program keeps with `stash()`, as JSON |
+| `TOOL_RUN_PYTHON_TYPE_CHECK` | `false` | check a program's types before it runs; off, a wrong type stops it as it runs |
 
-Each must be a positive number: one that is not stops the engine as its settings load.
+Each number must be positive: one that is not stops the engine as its settings load.
 
 ### Agent provisioning (`create_agent` tool + `impi agent add`)
 
@@ -536,13 +540,18 @@ no (`declined by the user`); nobody answered before the card expired
 (`INTEGRATIONS_UI_TIMEOUT`) — not a refusal, so the agent is told to ask the
 person for their approval when they are back, or to go on with what needs
 none, rather than retry; or there was nobody to ask. A scheduled turn with
-nobody at the screen is the usual case of the second.
+nobody at the screen is the usual case of the second. In a turn an
+application runs as a step nobody waits in (`TurnRequest.nobody_waits`) no
+card is raised at all: the model is told `needs a person's confirmation, and
+nobody can be asked in this turn`, and an `ask_user_*` tool `nobody can
+answer a question in this turn` — say what it needs and finish.
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `TOOL_APPROVERS` | `""` | who may answer a tool's confirmation card (CSV of platform user ids). Empty = the person whose message the turn answers: in a burst merged into one turn the newest one's author, for a scheduled task the person who scheduled it; a conversation that names no person is answered by anyone in it. One set for every agent and gateway — name ids from each platform in use (an application with a `PersonKey` names persons). A click from anyone else is told so privately and the card stays live |
 | `TOOL_MAX_GRANT_S` | `900` | longest window a human may open for a gated tool (`0` = ask every time). A window covers that tool in the conversation where it was opened — another thread or direct message with the same agent is asked afresh |
 | `TOOL_MAX_GRANT_S_BY_GATEWAY` | `""` | a ceiling of a gateway's own, CSV of `<gateway>=<seconds>` (`slack=900,mcp=0`); a gateway not named keeps `TOOL_MAX_GRANT_S`. `0` on a gateway where a cloud model asks: no "allow for…" on its cards, and a window opened elsewhere does not let a call from there through |
+| `TOOL_CALL_GRANT_TTL_S` | `86400` | how long a one-call grant an application gives (`ToolGate.grant_call`, to go on with a turn nobody waited in) stays usable, in seconds, more than 0: one call of the tool with exactly those arguments, in that conversation, once. A person read that very call, so neither `TOOL_MAX_GRANT_S`, a gateway's `0` nor a tool that opens no windows stops it |
 
 ## Logging
 

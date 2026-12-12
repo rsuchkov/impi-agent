@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from crucible.ports.agent.errors import AgentUnavailable
 from crucible.ports.agent.spec import AgentSpec
 from crucible.process_scopes import AgentProcessScopes
 
@@ -176,9 +177,20 @@ async def test_the_agent_levels_shared_scratch_is_never_taken_back(tmp_path: Pat
     assert Path(shared.env["TMPDIR"]).is_dir() and Path(shared.env["HOME"]).is_dir()
 
 
-async def test_an_unknown_agent_gets_nothing_beyond_its_scratch_space(tmp_path: Path) -> None:
-    scope = await _scopes(tmp_path, {}).scope_for("ghost", None)
-    assert scope is not None and scope.readable == (tmp_path / "skills",)
+async def test_a_confined_agent_whose_profile_is_unknown_is_refused_by_name(tmp_path: Path, caplog) -> None:
+    """Confined without its own scope it would start with none of what its
+    profile grants and fail somewhere in its turn: refused, saying which agent,
+    holding nothing. An unknown agent whose level is off runs as before."""
+    scopes = _scopes(tmp_path, {})
+    with caplog.at_level("ERROR"), pytest.raises(AgentUnavailable, match="agent 'ghost' has no profile") as refused:
+        await scopes.scope_for("ghost", None)
+    # What the operator does about it: the profile is gone or broken, fixed and reloaded.
+    assert "removed or renamed, or its agent.yaml no longer loads" in str(refused.value)
+    assert "fix the profile and reload the profiles" in str(refused.value)
+    assert "confinement: no profile known for agent 'ghost'" in caplog.text
+    assert scopes._in_use == {} and not (tmp_path / "scratch").exists()
+    unconfined = _scopes(tmp_path, {}, unconfined_by_default=("ghost",))
+    assert await unconfined.scope_for("ghost", None) is None
 
 
 async def test_a_scope_that_fails_before_it_is_handed_out_holds_nothing(tmp_path: Path) -> None:

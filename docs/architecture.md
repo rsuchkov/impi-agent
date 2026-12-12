@@ -381,7 +381,8 @@ names no person is answered by anyone in it), so a human can answer "once" or "f
 it was opened in — the people who were asked are the people it covers — so the
 same tool in another conversation of that agent is asked again. The gate
 answers with a `ConfirmOutcome`, and the server tells the model which refusal
-it was — a person's no, nobody answering in time, nobody to ask — because a
+it was — a person's no, nobody answering in time, nobody to ask, or a turn
+nobody waits in (`nobody_waits`, where no card is raised) — because a
 silence is not a no: the model may raise the call again when the person is
 back, where a refused call is closed. A gate of an application's own may also
 answer `NotAsked(reason)` — it never put the question, for a reason of its
@@ -691,7 +692,9 @@ be produced deterministically) is better handled beside the agent, with
 
 **Widget click.** a user clicks a button/select → Mattermost `POST`s to the
 receiver (`/<secret>/interact`) or Slack delivers it over the socket → the platform's
-`CallbackCodec` normalizes it → `InteractionDispatcher` resolves the blocking
+`CallbackCodec` normalizes it → `InteractionDispatcher` puts it to the
+application's admission first (refused → the clicker is told privately, the
+card left live) → resolves the blocking
 Future if a turn is paused on it, otherwise submits a synthetic message that
 starts a new turn. A form's modal submit hits `/<secret>/dialog` and feeds the field values
 back the same way.

@@ -81,6 +81,7 @@ from crucible.interactions.tooltrace import sweep_traces
 from crucible.loopguard import LoopGuard
 from crucible.mcp import CheckReport, McpLibrary, McpServers
 from crucible.model_proxy import ModelProxy
+from crucible.ports.admission import TurnAdmission
 from crucible.ports.agent import (
     AgentProfile,
     AgentRuntime,
@@ -89,7 +90,7 @@ from crucible.ports.agent import (
     ChainedCaptions,
     RuntimeControl,
 )
-from crucible.ports.agent.spec import TrustedAgent
+from crucible.ports.agent.spec import Budget, TrustedAgent
 from crucible.ports.attachments import FileKeeper, ReceivedFiles
 from crucible.ports.chat.flow import Flow
 from crucible.ports.chat.gateway import (
@@ -304,6 +305,7 @@ def _build_unit(
     interactions: InteractionWiring,
     sinks_by_agent: dict[str, AgentSink],
     inline_image_max_bytes: int,
+    inline_image_max_pixels: int,
     tracer: TurnTracer | None,
     turns: TurnRegistry,
     captions: CallCaptions,
@@ -320,6 +322,7 @@ def _build_unit(
     forwarder: HubForwarder | None = None,
     trusted: TrustedLinkRegistry,
     delegation_progress: DelegationProgress,
+    admission: TurnAdmission,
 ) -> AgentUnit:
     # An agent whose profile gives a gateway fewer tools runs each conversation
     # with what its gateway allows; every other agent runs with its own profile
@@ -331,6 +334,7 @@ def _build_unit(
         telemetry_content=telemetry_content, keying=keying,
         received_files_of=received_files_of,
         inline_image_max_bytes=inline_image_max_bytes,
+        inline_image_max_pixels=inline_image_max_pixels,
         tracer=tracer,
         turns=turns,
         captions=captions,
@@ -344,10 +348,9 @@ def _build_unit(
         ),
         # What every turn cost goes to the ledger; an agent with a daily budget
         # is held to it before a turn (its per-turn budget is the runtime's).
-        # The budget is read from the unit's profile as it is now — a reload
-        # swaps the spec in place, and a budget added then counts from then.
+        # The rule is the one the clicks are asked of (``build_app``).
         ledger=sessions,
-        admission=BudgetAdmission(sessions, lambda _agent: unit.spec.budget, telemetry=telemetry),
+        admission=admission,
     )
     served: Flow = flow
     if replica is not None and replicas is not None and forwarder is not None:
@@ -413,6 +416,7 @@ def _build_units(
     forwarder: HubForwarder | None = None,
     trusted: TrustedLinkRegistry,
     delegation_progress: DelegationProgress,
+    admission: TurnAdmission,
 ) -> list[AgentUnit]:
     units: list[AgentUnit] = []
     for spec in specs:
@@ -463,6 +467,7 @@ def _build_units(
             runtime=runtime, control=control, narrow=narrow, sessions=sessions,
             interactions=interactions, sinks_by_agent=sinks_by_agent,
             inline_image_max_bytes=int(settings.inline_image_max_mb * 1024 * 1024),
+            inline_image_max_pixels=int(settings.inline_image_max_megapixels * 1_000_000),
             # An http caller's tool activity goes to the caller's journal, a
             # chat turn's to a widget under the reply — chosen per turn by the
             # gateway the message came through.
@@ -483,6 +488,7 @@ def _build_units(
             file_keeper=file_keeper, received_files_of=received_files_of, telemetry=telemetry,
             telemetry_content=telemetry_content, join_running_turns=settings.join_running_turns, keying=_keying(settings),
             replica=replica, replicas=replicas, forwarder=forwarder, trusted=trusted, delegation_progress=delegation_progress,
+            admission=admission,
         )
         for kind in handles:
             if kind in CONNECTION_GATEWAYS:
@@ -619,6 +625,20 @@ def build_app(settings: ImpiSettings) -> App:
     # turn answers), bound by the flow for the turn and read by the tool
     # server and by whatever posts for the turn. One registry for the app.
     turns = TurnRegistry()
+    # The agents as they run, filled once they are built and kept by reload.
+    units_by_name: dict[str, AgentUnit] = {}
+
+    def _running_budget(agent: str) -> Budget:
+        unit = units_by_name.get(agent)
+        return unit.spec.budget if unit is not None else Budget()
+
+    # Whether a person may have a turn now: one rule, asked by every flow about
+    # a message and by the dispatcher about a click — the agent's budget, read
+    # from the profile as it runs (a reload swaps the spec in place, and a
+    # budget added then counts from then). One object for both, so a click is
+    # never held to less than a message is.
+    admission = BudgetAdmission(sessions, _running_budget, telemetry=telemetry)
+
     interactions = InteractionWiring(
         settings.integrations, sessions, presence, telemetry=telemetry, turns=turns,
         codec=MattermostCallbackCodec(), needs_receiver=receiver_needed,
@@ -631,8 +651,11 @@ def build_app(settings: ImpiSettings) -> App:
         tool_max_grant_s=settings.tools.max_grant_s,
         tool_max_grant_s_by_gateway=settings.tools.max_grant_s_by_gateway,
         tool_approvers=settings.tools.approvers,
+        tool_call_grant_ttl_s=settings.tools.call_grant_ttl_s,
         replica=replica, clicks=forwarder,
         stop_command=settings.stop_command,
+        # A click is held to the rule a message is.
+        admission=admission,
     )
     redraw_on_connect.dispatcher = interactions.dispatcher
 
@@ -726,8 +749,6 @@ def build_app(settings: ImpiSettings) -> App:
         default_runtime=settings.default_runtime,
         in_container=lambda name: bool(settings.agent_host_for(name)[0]),
     )
-    units_by_name: dict[str, AgentUnit] = {}
-
     def _spec_of(agent: str) -> AgentSpec | None:
         try:
             return profiles.get(agent)
@@ -843,7 +864,7 @@ def build_app(settings: ImpiSettings) -> App:
         captions=ChainedCaptions(*([tools.registry] if tools.registry else []), runtime_captions()),
         profiles=profile_builder, interactions=interactions, sinks_by_agent=sinks_by_agent,
         tracer=tracer, http_turns=http_hub.turns if http_hub else None, turns=turns,
-        replica=replica, replicas=sessions, forwarder=forwarder,
+        replica=replica, replicas=sessions, forwarder=forwarder, admission=admission,
     )
     if not units:
         raise RuntimeError("No agents with a gateway token — nothing to run")

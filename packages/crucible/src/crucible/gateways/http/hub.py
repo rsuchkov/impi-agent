@@ -47,6 +47,7 @@ from crucible.gateways.http.turns import (
 )
 from crucible.gateways.ws.events import files_error, frame_files
 from crucible.interactions.screens import SCREEN_KEY, STATE_KEY
+from crucible.ports.admission import ClickNotAdmitted, ClickOrigin
 from crucible.ports.agent.runtime import RuntimeControl
 from crucible.ports.chat.directory import AgentDirectory
 from crucible.ports.chat.flow import (
@@ -74,6 +75,7 @@ from crucible.ports.engine_turn import (
     TurnRequest,
     TurnResult,
     requested_message,
+    requested_result,
 )
 from crucible.ports.traces import decode_calls
 from crucible.ports.turn import TurnScope
@@ -118,6 +120,23 @@ def _expired(expires_at: str) -> bool:
 def _conversation_key(caller: Caller, conversation_id: str) -> str:
     """The engine-side conversation: realm-namespaced, like a ws service's."""
     return f"{caller.realm}{_SEP}{conversation_id}"
+
+
+def _click_origin(caller: Caller, conversation: str, action_id: str) -> ClickOrigin:
+    """The caller's click as the admission is asked about it: the caller, the
+    conversation (its engine-side key) and the control."""
+    return ClickOrigin(
+        user_id=caller.user_id, gateway=GATEWAY_HTTP, username=caller.username,
+        channel_id=conversation, action_id=action_id,
+    )
+
+
+def _not_admitted_refusal(refused: ClickNotAdmitted) -> Refusal:
+    """A click the admission did not admit, in the hub's refusal shape: 403,
+    the verdict's code and sentence, and its link for the caller alone."""
+    verdict = refused.verdict
+    extra = {"link": verdict.link, "label": verdict.label} if verdict.link else {}
+    return Refusal(403, verdict.code, verdict.text, **extra)
 
 
 async def _probe_reason(probe: ReadinessProbe) -> str | None:
@@ -258,8 +277,7 @@ class HttpHub:
         ended = await self._settle(turn, outcome)
         text = answer_of(turn.journal)
         data = shaped_or_none(text, request.output_schema)
-        flags = frozenset(message.turn.flags) if message.turn is not None else frozenset()
-        return TurnResult(ended, text=text, flags=flags, data=data)
+        return requested_result(ended, message, text=text, data=data)
 
     # -- for an application's own routes ----------------------------------------
 
@@ -788,7 +806,12 @@ class HttpHub:
         if not token:
             raise Refusal(409, "not_available", "this control is not a confirmation's")
         value = action.value if action.kind == ACTION_BUTTON else str(body.get("value") or "")
-        outcome = await self._dispatcher.resolve_approval(token, value, caller.user_id, gateway=GATEWAY_HTTP)
+        try:
+            outcome = await self._dispatcher.resolve_approval(
+                token, value, caller.user_id, gateway=GATEWAY_HTTP, origin=_click_origin(caller, key, action.id),
+            )
+        except ClickNotAdmitted as refused:
+            raise _not_admitted_refusal(refused) from None
         if outcome is ApprovalOutcome.NOT_MINE:
             await self.turns.release(post_id)
         return web.json_response({"outcome": outcome.name.lower()})
@@ -830,17 +853,27 @@ class HttpHub:
             value = str(body.get("value") or "")
             if action.options and value not in {c.value for c in action.options}:
                 raise Refusal(422, "validation", "`value` is not one of the control's options")
+        try:
+            return await self._answer_control(turn, post_id, action, value, caller)
+        except ClickNotAdmitted as refused:
+            # Nothing was answered: the card stays up in the journal, to be
+            # answered once the caller is admitted.
+            raise _not_admitted_refusal(refused) from None
+
+    async def _answer_control(self, turn: Turn, post_id: str, action: Action, value: str, caller: Caller) -> web.Response:
+        assert self._dispatcher is not None
+        origin = _click_origin(caller, turn.conversation, action.id)
         context: Mapping[str, Any] = action.context
         if context.get(APPROVAL_KEY):
             outcome = await self._dispatcher.resolve_approval(
-                str(context[APPROVAL_KEY]), value, caller.user_id, gateway=GATEWAY_HTTP
+                str(context[APPROVAL_KEY]), value, caller.user_id, gateway=GATEWAY_HTTP, origin=origin,
             )
             if outcome is ApprovalOutcome.NOT_MINE:
                 self._retire(turn, post_id, "These controls are no longer active.")
             return web.json_response({"outcome": outcome.name.lower()})
         if context.get(SCREEN_KEY):
             redrawn = await self._dispatcher.redraw_screen(
-                str(context.get(STATE_KEY, "")), value, post_id=post_id, user_id=caller.user_id
+                str(context.get(STATE_KEY, "")), value, post_id=post_id, user_id=caller.user_id, origin=origin,
             )
             # The caller is the clicker: what they alone are told is theirs to show.
             note = redrawn.private_note if redrawn is not None else ""
@@ -852,7 +885,7 @@ class HttpHub:
         # not advertised on this gateway, so a token nobody waits on is a card
         # that has already been answered or withdrawn.
         token = str(context.get("token", ""))
-        if not await self._dispatcher.resolve_pending(token, value):
+        if not await self._dispatcher.resolve_pending(token, value, origin=origin):
             self._retire(turn, post_id, "These controls are no longer active.")
             raise Refusal(404, "not_found", "nothing is waiting for this answer any more")
         self._retire(turn, post_id, f"You chose: {action.label or value}" if value else "Answered.")

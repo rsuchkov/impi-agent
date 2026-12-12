@@ -426,6 +426,11 @@ class ToolWiring:
                 "a tool that hands a task to another agent is advertised exactly when "
                 "the runner can post it"
             )
+        tool_configs = self.registry.load_configs(env_file=dotenv_path)
+        # A tool's description may follow its settings (``SettingsDescribed``):
+        # the manifests written before they were read are written again, so
+        # no process starts with the description of a tool it does not have.
+        self.refresh_manifests()
         return ToolRunner(
             self.registry,
             directory=directory,
@@ -434,7 +439,7 @@ class ToolWiring:
             gateway_caps=self.gateway_caps,
             allowlists=self.allowlists,
             session_allowlists=self.session_allowlists,
-            tool_configs=self.registry.load_configs(env_file=dotenv_path),
+            tool_configs=tool_configs,
             interaction_svc=interaction_svc,
             file_svc=file_svc,
             task_svc=task_svc,

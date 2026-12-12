@@ -50,6 +50,7 @@ from crucible.ports.tool_service import (
     OUTCOME_DENIED,
     OUTCOME_ERROR,
     OUTCOME_NO_APPROVER,
+    OUTCOME_NOBODY_WAITS,
     OUTCOME_NOT_ALLOWED,
     OUTCOME_NOT_ASKED,
     OUTCOME_NOT_IN_CONVERSATION,
@@ -77,11 +78,12 @@ from crucible.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
-# What the model is told when a confirmation does not end in a yes. Three
+# What the model is told when a confirmation does not end in a yes. Several
 # sentences rather than one, because they call for different next steps: a
 # person's no is final for this call; a person's silence is not a no — the
 # model may raise it when they are back, or carry on with what needs no
-# approval; nobody to ask is a fact about where the agent runs. A gate that
+# approval; nobody to ask is a fact about where the agent runs; a turn nobody
+# waits in ends with what it needed said. A gate that
 # cannot tell these apart teaches the model to read every absence as a refusal.
 DECLINED_ERROR = "declined by the user"
 UNANSWERED_ERROR = (
@@ -93,10 +95,19 @@ UNANSWERED_ERROR = (
 NO_APPROVER_ERROR = (
     "cannot be confirmed here: there is nobody to ask. Tell the user, and do not retry"
 )
+# A turn nobody waits in (``TurnRequest.nobody_waits``): the call needs a
+# person's yes and none can be had before the turn ends — the one who runs
+# the turn takes the question to a person and continues afterwards.
+NOBODY_WAITS_ERROR = (
+    "needs a person's confirmation, and nobody can be asked in this turn, so the "
+    "call did not run. Do not retry it now: say in your answer what you wanted to "
+    "do and why, and finish"
+)
 _REFUSALS = {
     ConfirmOutcome.DENIED: (OUTCOME_DENIED, DECLINED_ERROR),
     ConfirmOutcome.UNANSWERED: (OUTCOME_UNANSWERED, UNANSWERED_ERROR),
     ConfirmOutcome.NO_APPROVER: (OUTCOME_NO_APPROVER, NO_APPROVER_ERROR),
+    ConfirmOutcome.NOBODY_WAITS: (OUTCOME_NOBODY_WAITS, NOBODY_WAITS_ERROR),
 }
 # The gate's own refusal, with its reason: nobody was asked, so there is no
 # person to come back to — the model tells the user and stops.

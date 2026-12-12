@@ -29,6 +29,23 @@ class MongoApprovalMixin(MongoBase):
         )
         return from_doc(ApprovalGrant, doc) if doc else None
 
+    async def take_grant(
+        self, kind: str, principal: str, scope: str, *, now: str
+    ) -> ApprovalGrant | None:
+        db = await self._ready()
+        # One atomic find-and-update: of two replicas taking at once, the
+        # server hands the grant to one and the other finds none open.
+        doc = await db[GRANTS].find_one_and_update(
+            {
+                "kind": kind, "principal": principal, "scope": scope,
+                "revoked_at": "", "expires_at": {"$gt": now},
+            },
+            {"$set": {"revoked_at": now}},
+            sort=[("expires_at", 1), ("_id", 1)],
+        )
+        # The document as it was found: the grant as it stood when taken.
+        return from_doc(ApprovalGrant, doc) if doc else None
+
     async def list_grants(
         self, *, now: str, kind: str = "", include_dead: bool = False
     ) -> list[ApprovalGrant]:

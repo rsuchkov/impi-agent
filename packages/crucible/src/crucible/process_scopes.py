@@ -25,6 +25,7 @@ itself needs (its program, its memory, its tool server's port) the runtime
 adds; what is in neither list the process cannot reach.
 """
 
+import logging
 import os
 import shutil
 import tempfile
@@ -34,8 +35,11 @@ from pathlib import Path
 
 from crucible.confinement import ProcessScope
 from crucible.ports.agent.confinement import ConfinementLevel, check_confinement_level
+from crucible.ports.agent.errors import AgentUnavailable
 from crucible.ports.agent.spec import AgentSpec
 from crucible.private_files import private_dir
+
+logger = logging.getLogger(__name__)
 
 # A conversation's scratch outlives its process — the next one finds its HOME
 # (caches, a tool's config) — for a day after the last one ended. One left by a
@@ -118,6 +122,15 @@ class AgentProcessScopes:
         if level == "off":
             return None
         spec = self._spec_for(agent)
+        if spec is None:
+            # Confined without its own scope it would start with none of what
+            # its profile grants (paths, ports): refused, by name, rather than
+            # run half-confined and fail somewhere in its turn.
+            logger.error("confinement: no profile known for agent %r, so its process is not started", agent)
+            raise AgentUnavailable(
+                f"agent {agent!r} has no profile: it was removed or renamed, or its agent.yaml no "
+                "longer loads; fix the profile and reload the profiles"
+            )
         scratch = self._scratch_for(agent, session_id, level)
         tmp, home = private_dir(scratch / "tmp"), private_dir(scratch / "home")
         readable: list[Path] = []

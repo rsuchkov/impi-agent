@@ -105,6 +105,9 @@ class ToolSettings(BaseModel):
     # Who may answer a tool's confirmation card, by platform user id. Empty =
     # the person whose message started the turn.
     approvers: tuple[str, ...] = ()
+    # How long a call an application granted ahead (``ToolGate.grant_call``)
+    # waits to be made before the grant lapses unused.
+    call_grant_ttl_s: int = 86400
     # What an agent should CALL, when that is not the same as what this binds.
     # They differ as soon as the agent is not in this container: the bind may be
     # 0.0.0.0 and the caller needs a name that resolves on its own network.
@@ -461,6 +464,10 @@ class Settings(BaseSettings):
     # Per-image cap for showing a picture to the runtime directly: model backends
     # reject large inline images, and an oversized one is still readable by path.
     inline_image_max_mb: float = 4.0
+    # And what one may unpack to, in millions of pixels: a few kilobytes of PNG
+    # can be a canvas the runtime decodes into gigabytes. Above it a picture is
+    # held back, its line saying why.
+    inline_image_max_megapixels: float = Field(default=40.0, gt=0)
 
     # The runtimes agents run on, by the words a profile's ``runtime.kind``
     # uses, and the one an agent gets when its profile names none. Settings is
@@ -533,6 +540,9 @@ class Settings(BaseSettings):
     # Who may answer a tool's confirmation card (CSV of platform user ids).
     # Empty = the person whose message started the turn.
     tool_approvers: str = ""
+    # How long one call an application granted ahead stays usable, in
+    # seconds: a step that waited on a person continues within it.
+    tool_call_grant_ttl_s: int = Field(default=86400, gt=0)
     # Where agents reach the tool server, when that is not where it binds. Set
     # when the agents run in containers of their own; empty otherwise.
     tool_public_url: str = ""
@@ -1000,6 +1010,7 @@ class Settings(BaseSettings):
             max_grant_s=self.tool_max_grant_s,
             max_grant_s_by_gateway=_seconds_by_gateway(self.tool_max_grant_s_by_gateway),
             approvers=tuple(a.strip() for a in self.tool_approvers.split(",") if a.strip()),
+            call_grant_ttl_s=self.tool_call_grant_ttl_s,
             public_url=self.tool_public_url,
             model_proxy_enabled=self.model_proxy_enabled,
         )

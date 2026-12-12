@@ -288,6 +288,15 @@ class SessionStoreMixin(SqlBase):
         async with self._begin() as connection:
             await connection.execute(pending_interactions.insert().values(**values))
 
+    async def get_interaction(self, token: str) -> InteractionRecord | None:
+        async with self._connect() as connection:
+            row = (
+                await connection.execute(
+                    select(*_INTERACTION_COLUMNS).where(pending_interactions.c.token == token)
+                )
+            ).first()
+        return InteractionRecord(*row) if row is not None else None
+
     async def take_interaction(self, token: str) -> InteractionRecord | None:
         # One-shot: only the writer whose DELETE removed the row gets it, so a
         # replayed click can't fire the interaction twice.

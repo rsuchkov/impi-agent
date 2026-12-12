@@ -149,6 +149,7 @@ See [ws-gateway.md](ws-gateway.md) for the rest of the protocol.
 | `ATTACHMENT_CONVERSATION_MAX_MB` | `200` | what one conversation holds in all, the agent's files counted; the oldest go first; `0` = no cap; not below `ATTACHMENT_MAX_MB` |
 | `ATTACHMENT_RETENTION_DAYS` | `14` | days since the conversation's last activity after which its files go, record and all; `0` = keep forever |
 | `INLINE_IMAGE_MAX_MB` | `4` | above this a picture is not shown to the model, only named by path |
+| `INLINE_IMAGE_MAX_MEGAPIXELS` | `40` | what a shown picture may unpack to, read from its header (PNG, JPEG, GIF, WebP) without decoding it; above it, or when the header does not say, the picture is held back and its `[attached]` line says why, telling the model not to open it as an image. Only the pictures that would be shown are measured: one past the turn's count or over `INLINE_IMAGE_MAX_MB` is named by path and not measured |
 | `ATTACHMENTS_DIR` | `{DATA_DIR}/attachments` | where they land |
 
 At most 4 pictures per turn are shown inline; the rest are named by path.

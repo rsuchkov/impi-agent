@@ -1974,6 +1974,34 @@ def test_delegation_is_promised_exactly_when_the_server_can_post_it(tmp_path) ->
     assert promised.build_runner(**build, delegation_svc=_Delegation()) is not None  # type: ignore[arg-type]
 
 
+def test_the_manifests_are_written_again_once_the_tools_settings_are_read(tmp_path) -> None:
+    """A tool's description may follow its settings: what an agent's process
+    reads is written from them, though its manifest was first written before."""
+    from crucible.config import ToolSettings
+    from crucible.ports.agent import AgentSpec
+    from crucible.tools.wiring import ToolWiring
+
+    wiring = ToolWiring(
+        ToolSettings(enabled=True, server_host="127.0.0.1", server_port=8422, max_grant_s=900),
+        registry=engine_tool_registry(), data_dir=str(tmp_path), interactivity_on=False,
+    )
+    spec = AgentSpec(name="assistant", display_name="a", role="r", description="", profile_dir=tmp_path, tools=("run_python",))
+    wiring.enroll(spec, None, gateway="slack")
+    env = wiring.profile_env(spec)
+    assert env is not None
+    manifest = Path(env["TOOL_MANIFEST"])
+
+    def described() -> str:
+        (entry,) = json.loads(manifest.read_text(encoding="utf-8"))
+        return entry["description"]
+
+    assert "types are checked before it runs" not in described()
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("TOOL_RUN_PYTHON_TYPE_CHECK=true\n", encoding="utf-8")
+    assert wiring.build_runner(directory=FakeDirectory(AGENTS), interaction_svc=None, dotenv_path=str(dotenv)) is not None  # type: ignore[arg-type]
+    assert "types are checked before it runs" in described()
+
+
 def test_every_enrolled_agent_has_the_engines_own_door_with_a_tasks_turns_capabilities(tmp_path) -> None:
     from crucible.config import ToolSettings
     from crucible.ports.agent import AgentSpec
@@ -2111,3 +2139,40 @@ async def test_closing_the_registry_closes_the_tools_that_hold_something() -> No
 
     await ToolRegistry((_Fails(), _Plain(), _Holds())).aclose()  # type: ignore[arg-type]
     assert closed == ["holds"]  # the one that failed kept nobody else open
+
+
+# --- a turn nobody waits in ---------------------------------------------------
+
+
+async def test_the_asking_tools_post_nothing_in_a_turn_nobody_waits_in() -> None:
+    """Each tells the model at once there is nobody to ask, and leaves the
+    question on the turn — the text and choices it was given."""
+    from crucible.builtin_tools import (
+        NOBODY_TO_ASK_ERROR,
+        AskUserButtons,
+        AskUserSelect,
+        OpenForm,
+    )
+    from crucible.ports.engine_turn import AWAITING_QUESTION, Awaiting
+    from crucible.ports.turn import TurnScope
+
+    widgets = FakeWidgets()
+    scope = TurnScope(turn_id="step-1", nobody_waits=True)
+    ctx = _ctx_widgets(widgets)
+    ctx.turn = scope
+    buttons = {"prompt": "Ship it?", "options": ["Yes", "No"]}
+    select = {"prompt": "Who reviews?", "source": "users"}
+    form = {"title": "Bug", "intro": "Tell me about the bug", "fields": [{"name": "what", "label": "What broke"}]}
+    for tool, args in ((AskUserButtons(), buttons), (AskUserSelect(), select), (OpenForm(), form)):
+        with pytest.raises(ToolError) as refused:
+            await tool.execute(ctx, args)
+        assert str(refused.value) == NOBODY_TO_ASK_ERROR
+    assert widgets.calls == []
+    assert scope.awaiting == [
+        Awaiting(kind=AWAITING_QUESTION, tool="ask_user_buttons", args=buttons, question="Ship it?", options=("Yes", "No")),
+        Awaiting(kind=AWAITING_QUESTION, tool="ask_user_select", args=select, question="Who reviews?"),
+        Awaiting(kind=AWAITING_QUESTION, tool="open_form", args=form, question="Tell me about the bug"),
+    ]
+    # Somebody waits: asked as ever.
+    ctx.turn = TurnScope(turn_id="t-2")
+    assert (await AskUserButtons().execute(ctx, buttons))["status"] == "posted"

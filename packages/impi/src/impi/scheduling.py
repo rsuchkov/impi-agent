@@ -23,6 +23,7 @@ from crucible.ports.engine_turn import (
     TurnRequest,
     TurnResult,
     requested_message,
+    requested_result,
 )
 from crucible.ports.turn import TurnScope
 from crucible.store.base import (
@@ -102,8 +103,7 @@ class SinkTurnDispatcher:
         outcome = await sink.submit_tracked(message, kept if kept is not None else target.chat_for(gateway))
         text = kept.answer if kept is not None else ""
         data = shaped_or_none(text, request.output_schema) if kept is not None else None
-        flags = frozenset(message.turn.flags) if message.turn is not None else frozenset()
-        return TurnResult(outcome, text=text, flags=flags, data=data)
+        return requested_result(outcome, message, text=text, data=data)
 
     async def _where(self, request: TurnRequest, target: AgentSink) -> tuple[str, GatewayAddress]:
         """Which gateway a turn the engine starts goes to, and the conversation's

@@ -214,7 +214,8 @@ agent without `bash` and `read` reads nothing. But a shell is what most skills
 are built on.
 
 Enforced by, by default: **confinement**. The process reads the system, its
-program, its own profile, the skill library and the files it is handed; it
+program, its own profile, the skill library, the directory of each extension
+it loads and the files it is handed; it
 writes only its own memory, its own files, the directories it shares
 (`runtime.shared_dirs`) and its own scratch `TMPDIR` and
 `HOME`; it reads the model credential and cannot write it, nor create anything
@@ -394,7 +395,11 @@ for a person whose sign-in at the identity provider — a connection, with the
 moment it was made — is older than the rule allows, and the person is sent to
 sign in by a link that reaches them alone, wherever they wrote. The rule may
 hold one gateway and not another (`AdmissionByGateway`): a chat beside a
-system that signs its people in itself.
+system that signs its people in itself. A click is asked the same as a
+message — an approval, an answer to the agent's question, a widget, a form, a
+screen — so a person whose sign-in lapsed cannot answer the cards of a turn
+that runs without them (a scheduled one); the card stays for after they
+sign in.
 
 Does not hold against: a person who holds both the chat and the identity
 provider's session, and — on its own — a tool the agent calls with the

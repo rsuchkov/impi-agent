@@ -104,12 +104,45 @@ def check_credential(value: str) -> str:
     raise ValueError(f"{value!r} is not a credential: {CREDENTIAL_PLATFORM} or {CREDENTIAL_CONNECTION}:<provider>")
 
 
+# What waits on a person (``Awaiting.kind``): a call the gate would have asked
+# a person to confirm, or a question a tool would have put to them.
+AWAITING_CONFIRMATION = "confirmation"
+AWAITING_QUESTION = "question"
+
+
+@dataclass(frozen=True)
+class Awaiting:
+    """One thing in a turn that waited on a person, as the engine saw it —
+    not the model's account of it. ``tool`` is the tool's id ("" for a
+    question the runtime itself would have put mid-turn, which names no
+    engine tool); ``args`` the arguments the call was made with, as the
+    model gave them.
+
+    A confirmation (``AWAITING_CONFIRMATION``): ``args`` are what a one-call
+    grant must match (``ToolGate.grant_call``), and ``card`` is the card the
+    gate would have posted — a ``ports.chat.types.ApprovalCard``, the tool's
+    preview when it has one, else the arguments — for an application to show
+    the person in its own way; typed loosely here, since this leaf knows no
+    chat vocabulary. A question (``AWAITING_QUESTION``): ``question`` is the
+    text the asking tool was given and ``options`` its choices (empty when the
+    person picks from the workspace or answers in words); the answer is the
+    next message."""
+
+    kind: str
+    tool: str
+    args: Mapping[str, Any] = field(default_factory=dict)
+    question: str = ""
+    options: tuple[str, ...] = ()
+    card: object | None = None
+
+
 @dataclass(frozen=True)
 class TurnScope:
     """One turn's own data. ``attributes`` are plain facts a tool may read (a
     request id, a locale); ``secrets`` are values it may use and must not
     repeat; ``flags`` are notes a tool leaves for the flow that started the
     turn — codes, not prose, for the flow to act on once the turn is over;
+    ``awaiting`` is what waited on a person, the same way, as data;
     ``agents`` are the agents this turn may hand a task to, when its
     conversation's entitlement names them (None: the profile decides)."""
 
@@ -122,10 +155,23 @@ class TurnScope:
     # the platform's key, or a person's connected account — the tool server
     # lets a model call through its proxy for that account alone.
     credential: str = CREDENTIAL_PLATFORM
+    # Nobody waits in this turn (``TurnRequest.nobody_waits``): a program runs
+    # it and reads the result, so the gate raises no card and a tool that
+    # asks a person posts no question — each tells the model at once and
+    # leaves an entry in ``awaiting``.
+    nobody_waits: bool = False
+    # What in the turn waited on a person, as the engine saw it: entries the
+    # gate and the asking tools leave, read by whoever started the turn once
+    # it is over.
+    awaiting: list[Awaiting] = field(default_factory=list, compare=False)
 
     def flag(self, code: str) -> None:
         """Leave a note for whoever started the turn."""
         self.flags.add(code)
+
+    def add_awaiting(self, entry: Awaiting) -> None:
+        """Leave what waits on a person for whoever started the turn."""
+        self.awaiting.append(entry)
 
 
 @dataclass(frozen=True)

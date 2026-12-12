@@ -14,6 +14,12 @@ believe it. So the proof that a request came from the platform is the URL
 itself: a secret segment on every path, handed to the platform when a card is
 posted or a command registered, and checked here before anything is routed.
 Off that path the receiver answers 403 and nothing else.
+
+A click, a submission or a screen's command the application's admission does
+not admit (``ClickNotAdmitted``) did nothing: the person is told privately
+with the verdict and its link — in the click's own ephemeral answer, or in a
+whisper where the conversation is when a submission has no such answer — and
+the card stays as it was.
 """
 
 import logging
@@ -24,10 +30,16 @@ from aiohttp.abc import AbstractAccessLogger
 
 from crucible.approvals import ApprovalOutcome, decide, verdict_of
 from crucible.constant_time import matches_any
-from crucible.interactions.callbacks import CallbackCodec, CommandCallback
+from crucible.interactions.callbacks import (
+    ActionCallback,
+    CallbackCodec,
+    CommandCallback,
+)
 from crucible.interactions.dispatcher import InteractionDispatcher
 from crucible.interactions.presence import AgentPresence
 from crucible.interactions.results import ActionResult
+from crucible.ports.admission import ClickNotAdmitted, ClickOrigin
+from crucible.ports.chat.client import WhisperedNotices
 from crucible.ports.chat.types import (
     AGENT_UNAVAILABLE_TEXT,
     BUTTONS_RETIRED_TEXT,
@@ -205,6 +217,19 @@ class InteractionsServer:
         # The token is the credential the click carries; eight characters say
         # which card without letting the log replay the click.
         logger.info("interact callback: card %s… form=%s", cb.token[:8], bool(cb.form_token))
+        try:
+            return await self._route_click(cb)
+        except ClickNotAdmitted as refused:
+            # Nothing was done, so the card is left as it is — the click's
+            # answer is the clicker's alone, link and all.
+            verdict = refused.verdict
+            return web.json_response(self._codec.reply_notice(verdict.text, link=verdict.link, label=verdict.label))
+
+    async def _route_click(self, cb: ActionCallback) -> web.Response:
+        origin = ClickOrigin(
+            user_id=cb.user_id, gateway=self._codec.gateway, username=cb.username,
+            channel_id=cb.channel_id, action_id=cb.action_id,
+        )
 
         # A request for AUTHORIZATION — a credential, a gated tool call. First,
         # because it is the only click whose answer may depend on WHO sent it;
@@ -215,7 +240,7 @@ class InteractionsServer:
         # the reply says what the click decided, or that the question is over.
         if cb.approval:
             outcome = await self._dispatcher.resolve_approval(
-                cb.approval, cb.value, cb.user_id, gateway=self._codec.gateway
+                cb.approval, cb.value, cb.user_id, gateway=self._codec.gateway, origin=origin,
             )
             if outcome is ApprovalOutcome.NOT_ALLOWED:
                 return web.json_response(self._codec.reply_notice(NOT_AN_APPROVER_TEXT))
@@ -232,7 +257,7 @@ class InteractionsServer:
         # is rewritten rather than replaced by a response body.
         if cb.screen:
             redrawn = await self._dispatcher.redraw_screen(
-                cb.state, cb.value, post_id=cb.post_id, user_id=cb.user_id
+                cb.state, cb.value, post_id=cb.post_id, user_id=cb.user_id, origin=origin,
             )
             # What the clicker alone is told rides on the response: an
             # ephemeral line beside the message, seen by nobody else.
@@ -243,7 +268,7 @@ class InteractionsServer:
         # Form-open click: open the modal synchronously — the trigger expires within
         # seconds.
         if cb.form_token:
-            return await self._open_form_dialog(cb)
+            return await self._open_form_dialog(cb, origin)
 
         # Blocking UI request (a mid-turn confirm/select — ask_user_confirm, or
         # the confirmation a tool declares): resolve the Future the paused turn
@@ -252,11 +277,11 @@ class InteractionsServer:
         # What the message says was chosen is the control's label — what the
         # person saw — not its value, which is the agent's.
         chosen = f"{_CHOSE_PREFIX}{cb.label or cb.value}"
-        if await self._dispatcher.resolve_pending(cb.token, cb.value):
+        if await self._dispatcher.resolve_pending(cb.token, cb.value, origin=origin):
             return web.json_response(self._codec.reply_replace(chosen))
 
         result = await self._dispatcher.consume_action(
-            cb.token, cb.value, cb.user_id, pick=cb.pick, action_id=cb.action_id, data=cb.data,
+            cb.token, cb.value, cb.user_id, pick=cb.pick, action_id=cb.action_id, data=cb.data, origin=origin,
         )
         if result is ActionResult.UNKNOWN:
             return web.json_response(self._codec.reply_replace(BUTTONS_RETIRED_TEXT))
@@ -264,8 +289,8 @@ class InteractionsServer:
             return web.json_response(self._codec.reply_notice(AGENT_UNAVAILABLE_TEXT))
         return web.json_response(self._codec.reply_replace(chosen))
 
-    async def _open_form_dialog(self, cb) -> web.Response:
-        form = await self._dispatcher.load_form(cb.form_token)
+    async def _open_form_dialog(self, cb: ActionCallback, origin: ClickOrigin) -> web.Response:
+        form = await self._dispatcher.load_form(cb.form_token, origin=origin)
         if form is None:
             return web.json_response(self._codec.reply_replace(BUTTONS_RETIRED_TEXT))
         poster = self._presence.poster(form.agent)
@@ -289,8 +314,30 @@ class InteractionsServer:
         except Exception:
             return web.json_response({"error": "bad request"}, status=400)
         cb = self._codec.parse_dialog(body)
-        await self._dispatcher.submit_form(cb.state, cb.submission, cb.cancelled, cb.user_id)
+        try:
+            await self._dispatcher.submit_form(
+                cb.state, cb.submission, cb.cancelled, cb.user_id,
+                origin=ClickOrigin(user_id=cb.user_id, gateway=self._codec.gateway),
+            )
+        except ClickNotAdmitted as refused:
+            # A submission's answer only closes the dialog: the person is told
+            # where the form's button is, alone. The form stays pending, its
+            # button live for after they are admitted.
+            await self._tell_not_admitted(refused, cb.user_id)
         return web.json_response(self._codec.reply_none())  # empty 200 → close the dialog
+
+    async def _tell_not_admitted(self, refused: ClickNotAdmitted, user_id: str) -> None:
+        poster = self._presence.poster(refused.agent, self._codec.gateway) if refused.agent else None
+        verdict = refused.verdict
+        if refused.ref is None or not user_id or not isinstance(poster, WhisperedNotices):
+            logger.warning("a submission by %s was not admitted and could not be told so", user_id or "nobody")
+            return
+        try:
+            await poster.whisper_notice(
+                refused.ref, user_id, verdict.text, code=verdict.code, link=verdict.link, label=verdict.label,
+            )
+        except Exception:
+            logger.warning("could not tell %s their submission was not admitted", user_id, exc_info=True)
 
     async def _command(self, request: web.Request) -> web.Response:
         """A slash command for one agent: verify it, start the turn, answer at
@@ -331,11 +378,15 @@ class InteractionsServer:
 
         # Engine-answered commands (the skill library, …) never reach an agent:
         # the answer is a fact, and a model would only slow it down.
-        opened = await self._dispatcher.open_screen(
-            agent, cb.command,
-            channel_id=cb.channel_id, conversation_id=conversation_id,
-            kind=kind, user_id=cb.user_id, gateway=self._codec.gateway,
-        )
+        try:
+            opened = await self._dispatcher.open_screen(
+                agent, cb.command,
+                channel_id=cb.channel_id, conversation_id=conversation_id,
+                kind=kind, user_id=cb.user_id, gateway=self._codec.gateway,
+            )
+        except ClickNotAdmitted as refused:
+            verdict = refused.verdict
+            return web.json_response(self._codec.reply_ack(verdict.text, link=verdict.link, label=verdict.label))
         if opened.owned:
             # A screen that refused was not drawn, so the reason has nowhere to
             # be except here — an ephemeral answer to whoever typed the command,

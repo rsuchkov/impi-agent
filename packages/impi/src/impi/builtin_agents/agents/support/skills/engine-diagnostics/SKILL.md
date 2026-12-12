@@ -158,8 +158,10 @@ A pi agent naming `codemode` is not started either: the log says `agent <name>
 is not started: agent <name>: codemode is not offered — a program that calls
 the agent's tools is the engine's run_python …`, and `impi escape` refuses it
 with the same words — replace `codemode` with `run_python` in its tool lists.
-A `run_python` program that fails says why in the tool's answer (`does not
-type-check`, `did not finish in N s`, `at most N tool calls`, `MemoryError`,
+A `run_python` program that fails says why in the tool's answer (`did not
+finish in N s`, `at most N tool calls`, `MemoryError`, `the arguments weigh N
+KB, more than a call may carry`, `the value weighs N KB, more than the stash
+keeps`, `does not type-check` only with `TOOL_RUN_PYTHON_TYPE_CHECK=true`,
 `<tool>: this tool can only be called directly` for a tool that is not
 `read_only` or that asks a person to confirm it); a failure after the program
 read other people's text comes wrapped as untrusted, like such a result.
@@ -233,6 +235,13 @@ that lost crucible's command: reinstall the engine.
   it IS the allowlist: the adapter asks the engine about every call, and the
   log says `agent <name>: tool <tool>: reject_once` for one `runtime.tools`
   does not name (Claude Code's name for a built-in — `Bash`, `Read`, …).
+- A picture the agent says it cannot see, the log saying `not showing <name>
+  inline: not shown: W × H pixels, more than a picture may unpack to here` or
+  `… its size in pixels does not read`: a picture that would decode past
+  `INLINE_IMAGE_MAX_MEGAPIXELS` (40), or whose header does not say its size,
+  is held back on purpose — a few kilobytes of PNG can unpack to gigabytes.
+  Its `[attached]` line tells the model; raise the setting only for pictures
+  you trust (`docs/files.md`).
 - A conversation that fails on **every** turn after someone sent a picture: the
   session replays its history. Reset just that conversation:
   `impi sessions delete <agent> <conversation>`.
@@ -337,6 +346,12 @@ that lost crucible's command: reinstall the engine.
   it is handed; it writes only its conversation's memory and files
   (`$AGENT_FILES_DIR`) and its own `$TMPDIR` and `$HOME`. The startup log and
   `impi health` say each agent's level (`confinement: … assistant=conversation`).
+  `confinement: no profile known for agent '<name>', so its process is not
+  started` means the engine was asked to start an agent it holds no profile
+  for — a profile removed or renamed while a conversation still names it, or
+  an `agent.yaml` that no longer loads (the agent keeps running on its old
+  profile until a new process is needed); `impi agent list` shows the error —
+  fix it and reload.
   Fixes, narrowest first: write to `$AGENT_FILES_DIR` or `$TMPDIR` instead;
   declare the path in `agent.yaml` (`runtime.confinement_read: [...]` /
   `runtime.confinement_write: [...]`, absolute or relative to the profile) and
@@ -422,7 +437,11 @@ In order:
 A tool added to a profile applies on **reload**; a `403 forbidden` right after
 an edit means the change was not applied yet.
 
-Ten other 403s say what happened in the body. From the confirmation gate:
+Ten other 403s say what happened in the body (and, only in a turn an
+application runs as a step nobody waits in, `needs a person's confirmation,
+and nobody can be asked in this turn` from the gate and `nobody can answer a
+question in this turn` from an `ask_user_*` tool — no card was raised, the
+model says what it needs). From the confirmation gate:
 
 - `declined by the user` — the tool declares `requires_confirmation`, the card
   went out, and a person answered Deny. A human can answer **Allow for…**

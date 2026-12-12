@@ -20,6 +20,7 @@ public callback address are required, and their absence stops the engine with
 the key to set rather than leaving connects that cannot finish.
 """
 
+import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 
@@ -35,6 +36,7 @@ from crucible.connections.oauth2 import OAuth2Provider
 from crucible.connections.service import connection_access
 from crucible.gateways import GatewayConfig
 from crucible.gateways.dispatch import GatewayDispatcher
+from crucible.ports.admission import ClickNotAdmitted, ClickOrigin
 from crucible.ports.agent.spec import AgentSpec
 from crucible.ports.chat.client import ChatClient
 from crucible.ports.chat.gateway import GATEWAY_DELEGATION, GATEWAY_TRUSTED_DELEGATION
@@ -66,6 +68,8 @@ try:
 except ImportError:  # pragma: no cover - depends on how it was installed
     FernetSealer = None  # type: ignore[assignment,misc]
 
+logger = logging.getLogger(__name__)
+
 
 def owner_of(gateway: str, user_id: str) -> str | None:
     """Whose connections: the chat user on the gateway they were seen on."""
@@ -77,11 +81,22 @@ def user_of(owner: str) -> str:
     return owner.partition(":")[2]
 
 
+def gateway_of(owner: str) -> str:
+    """The gateway an owner was seen on — ``owner_of`` backwards."""
+    return owner.partition(":")[0]
+
+
 class RedrawOnConnect:
     """Once a connect is stored, draw the message it was started from again —
     the offer a tool posted, or the panel — so the person sees it worked where
     they clicked. ``dispatcher`` is set once interactivity is built; until
-    then, and for a connect started from nowhere, nothing is drawn."""
+    then, and for a connect started from nowhere, nothing is drawn.
+
+    The redraw is the engine's, but it is judged as a click of the person
+    whose connection it is — the admission asks about them as it would about
+    their own click on the message — and one they are not admitted to is
+    skipped: the connection is stored either way, and the message is drawn
+    again at their next click."""
 
     def __init__(self) -> None:
         self.dispatcher: GatewayDispatcher | None = None
@@ -90,10 +105,18 @@ class RedrawOnConnect:
         back = ConnectReturn.decode(connected.return_to)
         if back is None or self.dispatcher is None:
             return
-        await self.dispatcher.redraw_screen(
-            back.state, f"{CONNECTED}:{connected.provider}",
-            post_id=back.post_id, user_id=user_of(connected.owner),
-        )
+        user_id = user_of(connected.owner)
+        try:
+            await self.dispatcher.redraw_screen(
+                back.state, f"{CONNECTED}:{connected.provider}",
+                post_id=back.post_id, user_id=user_id,
+                origin=ClickOrigin(user_id=user_id, gateway=gateway_of(connected.owner)),
+            )
+        except ClickNotAdmitted as refused:
+            logger.info(
+                "connections: %s connected %s, but the message it started from is not drawn again (%s)",
+                connected.owner, connected.provider, refused.verdict.code,
+            )
 
 
 class ChatEmailPolicy:
@@ -112,7 +135,7 @@ class ChatEmailPolicy:
         settings = self._providers.get(provider)
         if settings is None or not settings.match_email:
             return None
-        client = self._chat_on_gateway(owner.partition(":")[0])
+        client = self._chat_on_gateway(gateway_of(owner))
         profile = await client.get_user_profile(user_of(owner)) if client is not None else None
         mine = (profile.email if profile is not None else "").strip().lower()
         if not mine:

@@ -855,6 +855,7 @@ async def test_a_trusted_agent_is_asked_with_no_card_as_the_person_with_what_the
         assert message.turn.attributes[ON_BEHALF_OF_DIRECT_ATTRIBUTE] == "0"  # asked from a thread others read
         assert message.turn.attributes["realm"] == "acme" and message.turn.attributes[DELEGATED_BY_ATTRIBUTE] == "assistant"
         assert message.event is None  # the task alone: context is the default
+        assert message.turn.nobody_waits is False  # somebody waits in the asker's turn, so in the task's
         waiting = asyncio.ensure_future(svc.await_answers("assistant", rsid, [task_id]))
         await asyncio.sleep(0.01)
         assert clock.paused == [f"+{rsid}"]  # the asker's turn waits on another agent, not on its model
@@ -1683,3 +1684,22 @@ def test_an_answer_off_its_schema_is_still_an_answer_to_the_asker() -> None:
     from crucible.ports.delegation import DELEGATION_ANSWERED
 
     assert _STATUS_BY_OUTCOME[TurnOutcome.OFF_SCHEMA] == DELEGATION_ANSWERED  # a task asks no shape; the text is the answer
+
+
+async def test_a_trusted_agent_asked_from_a_turn_nobody_waits_in_raises_no_card_either(store) -> None:
+    """Its cards would go to the asker's conversation, where nobody waits."""
+    async def script(msg, chat) -> TurnOutcome:
+        await chat.post_reply(msg.ref, "done")
+        return TurnOutcome.REPLIED
+
+    sink = ScriptedSink(script)
+    turns = TurnRegistry()
+    svc, _, _ = _trusting(sink, store, turns, trust=TrustedAgent("coder"), asker_chat=FakeChat(), clock=_Clock())
+    record, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD, user_id="u-alice", gateway=GATEWAY_SLACK)
+    rsid = record.runtime_session_id
+    async with turns.bind(rsid, TurnScope(turn_id="t1", nobody_waits=True), place=TurnPlace(GATEWAY_SLACK, "root1")):
+        task_id = await svc.ask("assistant", rsid, "coder", "Close PROJ-7")
+        await sink.started.wait()
+        (message, _), = sink.submitted
+        assert message.turn is not None and message.turn.nobody_waits is True
+        await svc.await_answers("assistant", rsid, [task_id])

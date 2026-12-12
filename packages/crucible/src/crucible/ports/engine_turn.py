@@ -15,7 +15,13 @@ from typing import Any, Protocol
 
 from crucible.ports.chat.flow import TurnOutcome
 from crucible.ports.chat.types import ConversationRef, EventReport, IncomingMessage
+
+# What waited on a person in a turn lives in the leaf (``ports.turn``), where
+# the scope the tools leave it on is; it is part of this port's result too.
+from crucible.ports.turn import AWAITING_CONFIRMATION as AWAITING_CONFIRMATION
+from crucible.ports.turn import AWAITING_QUESTION as AWAITING_QUESTION
 from crucible.ports.turn import ENGINE_TURN_ATTRIBUTE, TurnScope
+from crucible.ports.turn import Awaiting as Awaiting
 
 
 class DispatchError(Exception):
@@ -67,9 +73,10 @@ class TurnRequest:
     # request a task was finds it by this.
     task_id: str = ""
     # Where the answer goes (``REPLY_*``): posted into the conversation, or
-    # returned to the caller alone — nothing is posted on a chat gateway, and
-    # a card the turn raises finds nobody to answer it; the http gateway
-    # journals the turn either way, its journal being the conversation.
+    # returned to the caller alone — nothing is posted on a chat gateway; the
+    # http gateway journals the turn either way, its journal being the
+    # conversation. Whether a card the turn raises is posted for a person is
+    # not this but ``nobody_waits``.
     reply: str = REPLY_POST
     # The directory the agent's process works in for this turn, "" for its
     # own: a step of a process gets an empty directory of its own, the one
@@ -80,6 +87,15 @@ class TurnRequest:
     # flow asks the model once more with what did not match, and a turn that
     # still does not ends ``OFF_SCHEMA``; the result carries the object.
     output_schema: Mapping[str, Any] | None = None
+    # Nobody waits in this turn: a program runs it as a step and may wait on
+    # a person for hours, which a card inside the turn cannot. The gate then
+    # raises no card and a tool that asks a person posts no question; each
+    # tells the model at once there is nobody to ask, so it says what it
+    # needs and finishes, and the result's ``awaiting`` says what that was. A
+    # gated call does not run, unless a person granted exactly that call
+    # ahead (``ToolGate.grant_call``) — what the continuation, an ordinary
+    # turn, relies on.
+    nobody_waits: bool = False
 
 
 @dataclass(frozen=True)
@@ -89,12 +105,15 @@ class TurnResult:
     gateway keeps a record of it anyway (the http journal), "" otherwise;
     ``flags`` are the notes the turn's tools left (``TurnScope.flag``);
     ``data`` is the answer as the object ``output_schema`` describes, None
-    when no schema was asked or the answer did not match."""
+    when no schema was asked or the answer did not match; ``awaiting`` is
+    what in the turn waited on a person — a call nobody confirmed, a
+    question nobody answered — in the order it came up."""
 
     outcome: TurnOutcome
     text: str = ""
     flags: frozenset[str] = frozenset()
     data: Any = None
+    awaiting: tuple[Awaiting, ...] = ()
 
 
 class TurnDispatcher(Protocol):
@@ -116,11 +135,17 @@ def requested_message(
     a tool leaves must not outlive the turn it was left in. A request with no
     scope of its own gets the dispatcher's, marked ``ENGINE_TURN_ATTRIBUTE``:
     the promise ``TurnRequest.turn`` makes, kept here for every dispatcher.
+    Either scope says whether anybody waits in the turn (``nobody_waits``).
     ``gateway`` is the one the dispatcher sends it through, when it knows."""
     if request.turn is not None:
-        scope = replace(request.turn, turn_id=turn.turn_id, flags=set())
+        scope = replace(
+            request.turn, turn_id=turn.turn_id, flags=set(), awaiting=[], nobody_waits=request.nobody_waits,
+        )
     else:
-        scope = replace(turn, attributes={**turn.attributes, ENGINE_TURN_ATTRIBUTE: "1"})
+        scope = replace(
+            turn, attributes={**turn.attributes, ENGINE_TURN_ATTRIBUTE: "1"}, awaiting=[],
+            nobody_waits=request.nobody_waits,
+        )
     return IncomingMessage(
         ref=ref,
         text=request.text,
@@ -136,4 +161,18 @@ def requested_message(
         gateway=gateway,
         cwd=request.cwd,
         output_schema=request.output_schema,
+    )
+
+
+def requested_result(
+    outcome: TurnOutcome, message: IncomingMessage, *, text: str = "", data: Any = None,
+) -> TurnResult:
+    """The result a dispatcher answers a request with, once the turn on
+    ``message`` (``requested_message``'s) ended: what the turn's tools left on
+    its scope — the flags, and what waited on a person — beside the outcome."""
+    scope = message.turn
+    return TurnResult(
+        outcome, text=text, data=data,
+        flags=frozenset(scope.flags) if scope is not None else frozenset(),
+        awaiting=tuple(scope.awaiting) if scope is not None else (),
     )

@@ -2,6 +2,7 @@
 turn uses and which account may be bound to whom, the /connections screen, and
 what health and startup say about it all."""
 
+import logging
 from pathlib import Path
 
 import aiohttp
@@ -16,6 +17,7 @@ from crucible.connections import (
 from crucible.connections.sealing import FernetSealer, new_sealing_key
 from crucible.gateways import GatewayConfig
 from crucible.interactions.screens import ScreenState
+from crucible.ports.admission import ClickNotAdmitted, ClickOrigin, NotAdmitted
 from crucible.ports.chat.types import UserProfile
 from crucible.ports.delegation import (
     ACCOUNTS_HANDED_ATTRIBUTE,
@@ -565,9 +567,11 @@ async def test_a_connect_is_redrawn_where_it_started_and_nowhere_else() -> None:
     class Dispatcher:
         def __init__(self) -> None:
             self.redraws: list[tuple] = []
+            self.origins: list[ClickOrigin] = []
 
-        async def redraw_screen(self, state, value, *, post_id, user_id):
+        async def redraw_screen(self, state, value, *, post_id, user_id, origin):
             self.redraws.append((state, value, post_id, user_id))
+            self.origins.append(origin)
 
     redraw = RedrawOnConnect()
     back = ConnectReturn(post_id="p1", state='{"n":"connections"}').encode()
@@ -580,7 +584,22 @@ async def test_a_connect_is_redrawn_where_it_started_and_nowhere_else() -> None:
     await redraw(Connected(owner="mattermost:u1", provider="gitlab", account=ALICE, return_to="{not json"))
 
     assert dispatcher.redraws == [('{"n":"connections"}', "connected:gitlab", "p1", "u1")]
+    # Judged as the click of the person whose connection it is, on their gateway.
+    assert dispatcher.origins == [ClickOrigin(user_id="u1", gateway="mattermost")]
     assert ConnectReturn.decode('{"p":"","s":"x"}') is None and ConnectReturn.decode("[]") is None
+
+
+async def test_a_redraw_the_owner_is_not_admitted_to_is_skipped_not_raised(caplog: pytest.LogCaptureFixture) -> None:
+    class Refusing:
+        async def redraw_screen(self, state, value, *, post_id, user_id, origin):
+            raise ClickNotAdmitted(NotAdmitted("sign in again", link="https://sso/x"))
+
+    redraw = RedrawOnConnect()
+    redraw.dispatcher = Refusing()  # type: ignore[assignment]
+    back = ConnectReturn(post_id="p1", state='{"n":"connections"}').encode()
+    with caplog.at_level(logging.INFO, logger="impi.connections"):
+        await redraw(Connected(owner="slack:U1", provider="gitlab", account=ALICE, return_to=back))
+    assert "slack:U1 connected gitlab, but the message it started from is not drawn again (not_admitted)" in caplog.text
 
 
 # --- nobody's connections where nobody can be told apart, or nobody is there -----

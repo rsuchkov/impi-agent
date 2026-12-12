@@ -360,11 +360,54 @@ async def test_a_program_is_held_to_its_limits(tmp_path: Path, closing) -> None:
     assert (await _run(runner, "1 + 1")).result == {"calls": 0, "result": 2}
 
 
-async def test_a_program_that_does_not_type_check_does_not_run(tmp_path: Path, closing) -> None:
+_MIXED_DICT = (
+    'counts = {}\nfor k in ["a"]:\n    counts[k] = {"name": k, "count": 0}\n'
+    'counts["a"]["count"] += 1\ncounts["a"]["count"]'
+)
+
+
+async def test_ordinary_code_a_model_writes_runs_without_a_type_check(tmp_path: Path, closing) -> None:
+    """A dict whose values differ in type: refused by the check, fine at run
+    time — so by default nothing checks it before it runs."""
     runner, tool = _runner(tmp_path)
+    closing.append(tool)
+    assert (await _run(runner, _MIXED_DICT)).result == {"calls": 0, "result": 1}
+
+
+async def test_with_the_check_on_a_program_that_does_not_type_check_does_not_run(tmp_path: Path, closing) -> None:
+    runner, tool = _runner(tmp_path, settings=RunPythonSettings(type_check=True))
     closing.append(tool)
     answer = await _run(runner, "print('ran')\nawait call(5, {})")
     assert answer.outcome == OUTCOME_ERROR and "does not type-check" in answer.error and "Printed before" not in answer.error
+    mixed = await _run(runner, _MIXED_DICT)
+    assert mixed.outcome == OUTCOME_ERROR and "needs an annotation" in mixed.error
+    # What the refusal says to do passes the check.
+    annotated = "from typing import Any\n" + _MIXED_DICT.replace("counts = {}", "counts: dict[str, Any] = {}", 1)
+    assert (await _run(runner, annotated)).result == {"calls": 0, "result": 1}
+
+
+def test_the_model_is_told_of_the_type_check_exactly_where_it_is_made(tmp_path: Path) -> None:
+    """With the check on, the description says a program's types are checked
+    before it runs — in the manifest the runtime registers and in what the
+    tool server declares — once the tools' settings are read; off, it says
+    nothing of it."""
+    tool = RunPython()
+    checked = tool.description_for(RunPythonSettings(_env_file=None, type_check=True))  # type: ignore[call-arg]
+    assert checked.startswith(RunPython.description) and "types are checked before it runs" in checked
+    assert tool.description_for(RunPythonSettings(_env_file=None)) == RunPython.description  # type: ignore[call-arg]
+
+    registry = ToolRegistry((tool,))
+    (entry,) = registry.manifest(("run_python",))
+    assert entry["description"] == RunPython.description  # settings not read yet
+    env = tmp_path / "tools.env"
+    env.write_text("TOOL_RUN_PYTHON_TYPE_CHECK=true\n", encoding="utf-8")
+    registry.load_configs(env_file=str(env))
+    (entry,) = registry.manifest(("run_python",))
+    assert "types are checked before it runs" in entry["description"]
+    env.write_text("", encoding="utf-8")
+    registry.load_configs(env_file=str(env))
+    (entry,) = registry.manifest(("run_python",))
+    assert entry["description"] == RunPython.description
 
 
 async def test_a_program_reaches_nothing_of_the_hosts(tmp_path: Path, closing) -> None:
@@ -429,3 +472,33 @@ def test_the_settings_are_the_tools_own() -> None:
     settings = RunPythonSettings(_env_file=None)  # type: ignore[call-arg]
     assert (settings.max_calls, settings.parallel_calls, settings.timeout_s, settings.result_max_chars) == (300, 8, 120.0, 16_000)
     assert json.loads(json.dumps(RunPython.parameters))["required"] == ["code"]
+
+
+async def test_a_call_whose_arguments_weigh_too_much_is_refused_before_it_waits(tmp_path: Path, closing) -> None:
+    """Hundreds of gathered calls with a large argument each would park as many
+    copies in the engine's process while they wait for a slot: the weight is
+    checked first, that call refused, the rest go on."""
+    settings = RunPythonSettings(_env_file=None, call_args_max_kb=1, parallel_calls=1)  # type: ignore[call-arg]
+    runner, tool = _runner(tmp_path, settings=settings)
+    closing.append(tool)
+    _Issue.most = 0
+    answer = await _run(runner, (
+        "big = 'x' * 2000\n"
+        "rs = await call_many('get_issue', [{'key': 'A-1'}, {'key': big}])\n"
+        "[sorted(r) for r in rs] + [rs[1]['error']]"
+    ))
+    assert answer.outcome == OUTCOME_OK
+    ok, refused, why = answer.result["result"]
+    assert ok == ["ok"] and refused == ["error"]
+    assert "get_issue: the arguments weigh 2 KB, more than a call may carry (1 KB)" in why
+    alone = await _run(runner, "await call('get_issue', {'key': 'y' * 2000})")
+    assert alone.outcome == OUTCOME_ERROR and "more than a call may carry" in alone.error
+
+
+async def test_a_value_too_heavy_for_the_stash_is_refused(tmp_path: Path, closing) -> None:
+    settings = RunPythonSettings(_env_file=None, stash_max_kb=1)  # type: ignore[call-arg]
+    runner, tool = _runner(tmp_path, settings=settings)
+    closing.append(tool)
+    heavy = await _run(runner, "await stash('y' * 2000)")
+    assert heavy.outcome == OUTCOME_ERROR and "more than the stash keeps (1 KB)" in heavy.error
+    assert (await _run(runner, "sid = await stash({'n': 1})\n(await unstash(sid))['n']")).result["result"] == 1

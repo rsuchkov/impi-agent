@@ -111,6 +111,15 @@ def command_args(request: SpawnRequest, *, session_dir: Path | None) -> list[str
     return args + _profile_args(request)
 
 
+def extension_dir(extension: str) -> Path:
+    """What a confined pi needs to read to load an extension: its directory,
+    not the one file. An extension is a module, and a module imports its
+    neighbours (the engine's bridge imports ``./request.ts``); a path that is
+    a directory already is pi's to look inside."""
+    path = Path(extension)
+    return path if path.is_dir() else path.parent
+
+
 def interactive_args(request: SpawnRequest, *, session_dir: Path | None) -> list[str]:
     """The same agent on a terminal, for a person: the profile's flags without
     the engine's. No RPC mode, no tool-bridge extension (there is no engine to
@@ -190,7 +199,7 @@ def runtime_process_scope(
     assert request.process_scope is not None
     agent_dir = runtime_agent_dir()
     readable = [request.profile_dir, *(Path(s) for s in request.skills)]
-    readable += [Path(e) for e in request.extensions]
+    readable += [extension_dir(e) for e in request.extensions]
     readable += list(request.env_files.values())
     readable.append(agent_dir)
     return runtime_scope(

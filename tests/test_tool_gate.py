@@ -212,6 +212,7 @@ async def _rig(tmp_path: Path, port: int, *, gated: bool = True, **over) -> Rig:
         places=over.pop("places", None),
         events=over.pop("events", None),
         turns=over.pop("turns", None),
+        call_grant_ttl_s=over.pop("call_grant_ttl_s", 86400),
     )
     dangerous, plain = Dangerous(), Harmless()
     clock = FakeClock()
@@ -1250,3 +1251,194 @@ async def test_a_gateway_may_have_a_grant_ceiling_of_its_own(tmp_path: Path) -> 
         assert len(grants) == 1 and rig.tool.ran == 3
     finally:
         await _close(rig)
+
+
+# -- a turn nobody waits in, and a call allowed ahead ------------------------------
+
+
+def _gate_of(rig: Rig) -> ToolGate:
+    gate = rig.server._runner._tool_gate
+    assert isinstance(gate, ToolGate)
+    return gate
+
+
+async def _call_with(rig: Rig, name: str, args: dict[str, Any]) -> tuple[int, str]:
+    """The status and what the model is told, for a call with these arguments."""
+    async with aiohttp.ClientSession() as session:
+        async with session.post(
+            f"http://127.0.0.1:{rig.port}/tool/{name}", json=args,
+            headers={**TOKEN, "X-Runtime-Session": rig.session},
+        ) as response:
+            body = await response.json()
+            return response.status, str(body.get("error", ""))
+
+
+async def test_in_a_turn_nobody_waits_in_no_card_is_raised_and_the_call_is_left_waiting(tmp_path: Path) -> None:
+    """The step of a program: the call does not run, nobody is shown a card,
+    the model hears at once that there is nobody to ask, and the turn carries
+    the call as the card would have shown it."""
+    from crucible.ports.engine_turn import AWAITING_CONFIRMATION, Awaiting
+    from crucible.ports.turn import TurnScope
+    from crucible.turns import TurnRegistry
+
+    turns = TurnRegistry()
+    rig = await _rig(tmp_path, 8590, turns=turns)
+    rig.tool.preview = CallPreview(title="move IPA-7 to Done", rows=(PreviewRow("Status", "Done", before="Open"),))
+    scope = TurnScope(turn_id="step-1", nobody_waits=True)
+    try:
+        async with turns.bind(rig.session, scope):
+            status, told = await _call_with(rig, "dangerous", {"issue": "IPA-7"})
+        assert status == 403
+        assert "nobody can be asked in this turn" in told and "say in your answer what you wanted to do" in told
+        assert rig.tool.ran == 0 and rig.poster.posts == []
+        (entry,) = scope.awaiting
+        assert isinstance(entry, Awaiting)
+        assert (entry.kind, entry.tool, dict(entry.args)) == (AWAITING_CONFIRMATION, "dangerous", {"issue": "IPA-7"})
+        assert isinstance(entry.card, ApprovalCard) and entry.card.title == "move IPA-7 to Done"
+        assert entry.card.fields == (PreviewRow("Status", "Done", before="Open"),)
+        assert entry.card.expires_at == ""  # nothing to count down to: no card stands
+        assert [r.decision for r in await rig.store.list_audit()] == ["nobody_waits"]
+    finally:
+        await _close(rig)
+
+
+async def test_a_card_nobody_answered_in_an_attended_turn_is_left_waiting_too(tmp_path: Path) -> None:
+    """Silence is not a no: the call still waits on a person, and whoever
+    started the turn learns which. A person's no leaves nothing waiting."""
+    from crucible.ports.turn import TurnScope
+    from crucible.turns import TurnRegistry
+
+    turns = TurnRegistry()
+    rig = await _rig(tmp_path, 8591, turns=turns, timeout_s=0.05)
+    scope = TurnScope(turn_id="t-1")
+    try:
+        async with turns.bind(rig.session, scope):
+            assert (await _call_with(rig, "dangerous", {"n": 1}))[0] == 403
+        assert len(rig.poster.posts) == 1  # asked, as ever
+        assert [(e.tool, dict(e.args)) for e in scope.awaiting] == [("dangerous", {"n": 1})]
+    finally:
+        await _close(rig)
+    denied_scope = TurnScope(turn_id="t-2")
+    rig = await _rig(tmp_path / "b", 8592, turns=turns)
+    try:
+        async with turns.bind(rig.session, denied_scope):
+            pending = asyncio.create_task(_call_with(rig, "dangerous", {"n": 1}))
+            await _answer(rig, ANSWER_DENY)
+            assert (await pending)[0] == 403
+        assert denied_scope.awaiting == []
+    finally:
+        await _close(rig)
+
+
+async def test_a_granted_call_runs_once_without_a_card_and_is_used_up(tmp_path: Path) -> None:
+    """The continuation: a person said yes in the program's own place; the
+    model makes the same call in the next turn and it runs — once. The same
+    call again is asked about (refused, in a turn nobody waits in)."""
+    from crucible.ports.turn import TurnScope
+    from crucible.turns import TurnRegistry
+
+    turns = TurnRegistry()
+    telemetry = _Telemetry()
+    rig = await _rig(tmp_path, 8593, turns=turns, telemetry=telemetry)
+    gate = _gate_of(rig)
+    try:
+        grant = await gate.grant_call("assistant", "dm1", "dangerous", {"issue": "IPA-7", "to": "Done"}, granted_by="u-anna")
+        scope = TurnScope(turn_id="step-2", nobody_waits=True)
+        async with turns.bind(rig.session, scope):
+            # The same arguments, spelled in another order: the same call.
+            assert await _call_with(rig, "dangerous", {"to": "Done", "issue": "IPA-7"}) == (200, "")
+            assert rig.tool.ran == 1 and rig.poster.posts == []
+            assert scope.awaiting == []
+            again = await _call_with(rig, "dangerous", {"to": "Done", "issue": "IPA-7"})
+        assert again[0] == 403 and "nobody can be asked" in again[1]
+        assert rig.tool.ran == 1
+        rows = await rig.store.list_audit()
+        # Newest first: the second call found nobody to ask, the first ran on the grant, the grant itself.
+        assert [(r.decision, r.approver, r.grant_id) for r in rows] == [
+            ("nobody_waits", "", ""), ("reused_grant", "u-anna", grant.id), ("granted_call", "u-anna", grant.id),
+        ]
+        assert rows[-1].detail == '{"issue": "IPA-7", "to": "Done"}'  # what was allowed, as the ledger keeps arguments
+        assert rows[-1].scope == tool_scope("dangerous", rig.session)
+        # The grant used is told as a grant reused, like the ledger row says.
+        assert [e.outcome for e in telemetry.events] == ["reused_grant", "nobody_waits"]
+    finally:
+        await _close(rig)
+
+
+async def test_a_granted_call_matches_only_its_own_arguments_tool_and_conversation(tmp_path: Path) -> None:
+    from crucible.ports.turn import TurnScope
+    from crucible.turns import TurnRegistry
+
+    turns = TurnRegistry()
+    rig = await _rig(tmp_path, 8594, turns=turns)
+    gate = _gate_of(rig)
+    try:
+        await gate.grant_call("assistant", "dm1", "dangerous", {"issue": "IPA-7"}, granted_by="u-anna")
+        await gate.grant_call("assistant", "dm2", "dangerous", {"issue": "IPA-8"}, granted_by="u-anna")
+        await gate.grant_call("assistant", "dm1", "harmless", {"issue": "IPA-9"}, granted_by="u-anna")
+        async with turns.bind(rig.session, TurnScope(turn_id="s", nobody_waits=True)):
+            assert (await _call_with(rig, "dangerous", {"issue": "IPA-8"}))[0] == 403  # another conversation's
+            assert (await _call_with(rig, "dangerous", {"issue": "IPA-9"}))[0] == 403  # another tool's
+            assert (await _call_with(rig, "dangerous", {"issue": "IPA-7", "x": 1}))[0] == 403  # other arguments
+            assert (await _call_with(rig, "dangerous", {"issue": "IPA-7"}))[0] == 200  # its own
+        assert rig.tool.ran == 1
+    finally:
+        await _close(rig)
+
+
+async def test_a_granted_call_lapses_unused(tmp_path: Path) -> None:
+    from crucible.ports.turn import TurnScope
+    from crucible.turns import TurnRegistry
+
+    turns = TurnRegistry()
+    rig = await _rig(tmp_path, 8595, turns=turns, call_grant_ttl_s=1)
+    gate = _gate_of(rig)
+    try:
+        await gate.grant_call("assistant", "dm1", "dangerous", {}, granted_by="u-anna")
+        (grant,) = await rig.store.list_grants(now="2000-01-01T00:00:00+00:00")
+        assert grant.kind == "tool_call"
+        await asyncio.sleep(1.1)
+        async with turns.bind(rig.session, TurnScope(turn_id="s", nobody_waits=True)):
+            assert (await _call_with(rig, "dangerous", {}))[0] == 403
+        assert rig.tool.ran == 0
+    finally:
+        await _close(rig)
+
+
+async def test_a_granted_call_runs_in_an_attended_turn_too_and_even_where_no_window_is_honoured(
+    tmp_path: Path,
+) -> None:
+    """A person read exactly this call: no card, whoever is in the turn, and
+    a tool that honours no window is no exception — the grant is not one."""
+    rig = await _rig(tmp_path, 8596)
+    gate = _gate_of(rig)
+    try:
+        rig.tool.grantable = False  # pyright: ignore[reportAttributeAccessIssue]
+        await gate.grant_call("assistant", "dm1", "dangerous", {"a": [1, 2]}, granted_by="u-anna")
+        assert await _call_with(rig, "dangerous", {"a": [1, 2]}) == (200, "")
+        assert rig.poster.posts == []
+        pending = asyncio.create_task(_call_with(rig, "dangerous", {"a": [1, 2]}))
+        await _answer(rig, ANSWER_ONCE)  # used up: asked again
+        assert (await pending)[0] == 200
+        assert rig.tool.ran == 2
+    finally:
+        await _close(rig)
+
+
+async def test_a_granted_call_needs_who_granted_it_and_arguments_that_are_json(tmp_path: Path) -> None:
+    rig = await _rig(tmp_path, 8597)
+    gate = _gate_of(rig)
+    try:
+        with pytest.raises(ValueError, match="granted_by"):
+            await gate.grant_call("assistant", "dm1", "dangerous", {}, granted_by=" ")
+        with pytest.raises(ValueError, match="not JSON"):
+            await gate.grant_call("assistant", "dm1", "dangerous", {"x": object()}, granted_by="u-anna")
+        assert await rig.store.list_grants(now="2000-01-01T00:00:00+00:00") == []
+    finally:
+        await _close(rig)
+
+
+def test_the_arguments_digest_is_the_canonical_json() -> None:
+    assert toolgate.arguments_digest({"b": 1, "a": "é"}) == toolgate.arguments_digest({"a": "é", "b": 1})
+    assert toolgate.arguments_digest({"a": 1}) != toolgate.arguments_digest({"a": "1"})
+    assert toolgate.call_scope("t", "s", {}).startswith("t@s#")

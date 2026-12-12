@@ -11,6 +11,7 @@ from aiohttp import web
 
 from crucible.connections import Connections
 from crucible.connections.sealing import FernetSealer, new_sealing_key
+from crucible.ports.admission import ClickOrigin
 from crucible.ports.chat.types import KIND_CHANNEL, KIND_DM, CallPreview, CannotRun
 from crucible.ports.turn import ONE_PERSONS_ATTRIBUTE, TurnScope
 from crucible.tools.base import CAP_CONNECTIONS, ToolContext, ToolError
@@ -364,6 +365,7 @@ async def test_not_connected_posts_the_connect_offer_and_the_connect_redraws_it(
 
         redrawn = await redraw.dispatcher.redraw_screen(
             connect.context["state"], connect.value, post_id="offer-1", user_id="u1",
+            origin=ClickOrigin(user_id="u1", gateway="mattermost"),
         )
         assert redrawn is not None and "yours alone" in redrawn.private_note
         assert all("http" not in card.text for _, cs in chat.updated for card in cs)

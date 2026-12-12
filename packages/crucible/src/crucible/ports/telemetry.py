@@ -142,7 +142,10 @@ class CardAnswered:
 
     agent: str
     tool: str
-    outcome: str  # reused_grant, allowed_once, allowed_for, denied, unanswered, no_approver, abandoned
+    # How it ended: reused_grant (a window, or one call granted ahead, let it
+    # run), allowed_once, allowed_for, denied, unanswered, no_approver,
+    # nobody_waits, abandoned.
+    outcome: str
     wait_s: float  # how long the call waited on people
     grant_s: int  # the window opened, when one was
     turn_id: str = ""  # the turn whose call was asked about

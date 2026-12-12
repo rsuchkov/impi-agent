@@ -34,6 +34,7 @@ OUTCOME_NOT_ASKED = "not_asked"  # the gate's refusal: nobody was asked
 OUTCOME_DENIED = "denied"  # a person said no
 OUTCOME_UNANSWERED = "unanswered"  # nobody answered the card in time
 OUTCOME_NO_APPROVER = "no_approver"  # nobody to ask
+OUTCOME_NOBODY_WAITS = "nobody_waits"  # nobody waits in the turn, so nobody was asked
 OUTCOME_ABANDONED = "abandoned"  # approved, but the caller had gone
 OUTCOME_ERROR = "error"  # the tool refused (``ToolError``)
 OUTCOME_CRASHED = "crashed"  # the tool raised

@@ -90,6 +90,12 @@ class PendingApprovals:
     def pending(self, token: str) -> bool:
         return token in self._by_token
 
+    def principal(self, token: str) -> str | None:
+        """On whose behalf the waiting request was raised (the agent, for a
+        tool call), or None when nothing waits for ``token``."""
+        entry = self._by_token.get(token)
+        return entry.principal if entry is not None else None
+
     def may_answer(self, token: str, user_id: str) -> bool:
         """Whether the request is waiting and this person is among those it was
         addressed to (anyone, when it named nobody) — what a gateway asks before

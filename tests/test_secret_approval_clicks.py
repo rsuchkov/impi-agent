@@ -31,6 +31,7 @@ from crucible.interactions import (
     MappingPresence,
 )
 from crucible.interactions.pending_ui import CONFIRM_YES, PendingUiRequests
+from crucible.ports.admission import ClickOrigin
 from crucible.ports.chat.types import ACTION_SELECT
 from crucible.ports.replica import ClickKind, ForwardedClick, Replica
 from crucible.store.sql import SqlStore, sqlite_url
@@ -151,7 +152,7 @@ class _Clicks:
         self.answer = answer
         self.sent: list[tuple] = []
 
-    async def forward_click(self, url, kind, token, value, user_id, gateway):
+    async def forward_click(self, url, kind, token, value, user_id, gateway, *, origin=None):
         self.sent.append((url, kind, token, value, user_id, gateway))
         return self.answer
 
@@ -173,15 +174,15 @@ async def test_a_click_on_another_replicas_question_is_handed_to_that_replica(tm
         replicas=_Replicas({"a1": "http://pod-a:8428", "b2": "http://pod-b:8428"}), clicks=clicks,
     )
     try:
-        assert await dispatcher.resolve_approval("b2.tok", ANSWER_ONCE, APPROVER) is ApprovalOutcome.RESOLVED
+        assert await dispatcher.resolve_approval("b2.tok", ANSWER_ONCE, APPROVER, origin=ClickOrigin(user_id=APPROVER)) is ApprovalOutcome.RESOLVED
         assert clicks.sent == [("http://pod-b:8428", ClickKind.APPROVAL, "b2.tok", ANSWER_ONCE, APPROVER, "")]
         clicks.answer = ForwardedClick.NOT_ALLOWED
-        assert await dispatcher.resolve_approval("b2.tok", ANSWER_ONCE, STRANGER) is ApprovalOutcome.NOT_ALLOWED
+        assert await dispatcher.resolve_approval("b2.tok", ANSWER_ONCE, STRANGER, origin=ClickOrigin(user_id=STRANGER)) is ApprovalOutcome.NOT_ALLOWED
         clicks.answer = ForwardedClick.RESOLVED
-        assert await dispatcher.resolve_pending("b2.tok2", "yes") is True
+        assert await dispatcher.resolve_pending("b2.tok2", "yes", origin=ClickOrigin()) is True
         assert clicks.sent[-1] == ("http://pod-b:8428", ClickKind.PENDING, "b2.tok2", "yes", "", "")
         clicks.answer = ForwardedClick.NOT_MINE
-        assert await dispatcher.resolve_pending("b2.tok3", "yes") is False
+        assert await dispatcher.resolve_pending("b2.tok3", "yes", origin=ClickOrigin()) is False
         # Whether a person may answer is asked the same way, before a card is shown.
         clicks.answer = ForwardedClick.RESOLVED
         assert await dispatcher.may_answer("b2.tok4", APPROVER, gateway="http") is True
@@ -192,9 +193,9 @@ async def test_a_click_on_another_replicas_question_is_handed_to_that_replica(tm
         assert await dispatcher.may_answer("a1.tok", APPROVER) is False and await dispatcher.may_answer("c3.tok", APPROVER) is False
         assert len(clicks.sent) == sent
         # Our own token nobody waits for, an untagged one, a gone replica's: not forwarded.
-        assert await dispatcher.resolve_approval("a1.tok", ANSWER_ONCE, APPROVER) is ApprovalOutcome.NOT_MINE
-        assert await dispatcher.resolve_approval("tok", ANSWER_ONCE, APPROVER) is ApprovalOutcome.NOT_MINE
-        assert await dispatcher.resolve_pending("c3.tok", "yes") is False
+        assert await dispatcher.resolve_approval("a1.tok", ANSWER_ONCE, APPROVER, origin=ClickOrigin(user_id=APPROVER)) is ApprovalOutcome.NOT_MINE
+        assert await dispatcher.resolve_approval("tok", ANSWER_ONCE, APPROVER, origin=ClickOrigin(user_id=APPROVER)) is ApprovalOutcome.NOT_MINE
+        assert await dispatcher.resolve_pending("c3.tok", "yes", origin=ClickOrigin()) is False
         assert len(clicks.sent) == sent
     finally:
         await store.close()
@@ -204,7 +205,7 @@ async def test_without_a_broker_an_approval_click_is_nobody_s(tmp_path: Path) ->
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         dispatcher = _dispatcher(store, None)
-        assert await dispatcher.resolve_approval("tok-1", ANSWER_ONCE, APPROVER) is ApprovalOutcome.NOT_MINE
+        assert await dispatcher.resolve_approval("tok-1", ANSWER_ONCE, APPROVER, origin=ClickOrigin(user_id=APPROVER)) is ApprovalOutcome.NOT_MINE
     finally:
         await store.close()
 
@@ -219,13 +220,13 @@ async def test_the_dispatcher_forwards_to_the_registry(tmp_path: Path) -> None:
             scopes=("github-token",), approvers=frozenset({APPROVER}),
         )
         assert (
-            await dispatcher.resolve_approval("tok-1", ANSWER_DENY, STRANGER) is ApprovalOutcome.NOT_ALLOWED
+            await dispatcher.resolve_approval("tok-1", ANSWER_DENY, STRANGER, origin=ClickOrigin(user_id=STRANGER)) is ApprovalOutcome.NOT_ALLOWED
         )
         assert not future.done()
         # A gateway asks the same question before it shows the card.
         assert await dispatcher.may_answer("tok-1", APPROVER) is True
         assert await dispatcher.may_answer("tok-1", STRANGER) is False
-        assert await dispatcher.resolve_approval("tok-1", ANSWER_DENY, APPROVER) is ApprovalOutcome.RESOLVED
+        assert await dispatcher.resolve_approval("tok-1", ANSWER_DENY, APPROVER, origin=ClickOrigin(user_id=APPROVER)) is ApprovalOutcome.RESOLVED
         assert (await future).allowed is False
     finally:
         await store.close()
@@ -350,8 +351,12 @@ async def test_a_click_is_judged_by_the_person_not_the_platform_id(tmp_path: Pat
         approvals.register("tok-1", kind="tool", principal="assistant", scopes=("t",), approvers=frozenset({"roman.s"}))
         # The same person from Slack, under their Slack id — allowed; a Slack id
         # the application does not know is still a stranger.
-        assert await dispatcher.resolve_approval("tok-1", ANSWER_DENY, "U0999", gateway="slack") is ApprovalOutcome.NOT_ALLOWED
-        assert await dispatcher.resolve_approval("tok-1", ANSWER_ONCE, "U0123", gateway="slack") is ApprovalOutcome.RESOLVED
+        assert await dispatcher.resolve_approval(
+            "tok-1", ANSWER_DENY, "U0999", gateway="slack", origin=ClickOrigin(user_id="U0999", gateway="slack"),
+        ) is ApprovalOutcome.NOT_ALLOWED
+        assert await dispatcher.resolve_approval(
+            "tok-1", ANSWER_ONCE, "U0123", gateway="slack", origin=ClickOrigin(user_id="U0123", gateway="slack"),
+        ) is ApprovalOutcome.RESOLVED
     finally:
         await store.close()
 
