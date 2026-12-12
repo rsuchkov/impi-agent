@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.66.0 — 2026-12-12
+
 - **The inventory on PostgreSQL or MySQL.** `STORE_BACKEND=sql` with
   `DB_URL=postgresql+asyncpg://…/<database>` or
   `mysql+asyncmy://…/<database>` keeps the engine's tables on a server — the
