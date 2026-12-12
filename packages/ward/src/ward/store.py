@@ -21,7 +21,6 @@ from sqlalchemy import (
     MetaData,
     Table,
     delete,
-    inspect,
     select,
     text,
 )
@@ -106,13 +105,6 @@ class SecretPolicyStoreMixin(SqlBase):
 
     def _create_policy_tables(self, connection: Connection) -> None:
         ward_metadata.create_all(connection, checkfirst=True)
-        # Empty is "ask every time", so a policy written before rules existed
-        # keeps behaving exactly as it did.
-        columns = {column["name"] for column in inspect(connection).get_columns("secret_policies")}
-        if "auto_commands" not in columns:
-            connection.exec_driver_sql(
-                "ALTER TABLE secret_policies ADD COLUMN auto_commands TEXT NOT NULL DEFAULT ''"
-            )
 
     async def get_policy(self, name: str) -> SecretPolicyRecord | None:
         async with self._connect() as connection:

@@ -6,7 +6,12 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+**Breaks:**
+
+- **The secret broker no longer adds `auto_commands` to its policies table.**
+  The column has been there since v0.13.0; a broker file older than that —
+  one that never ran v0.13.0 or later — fails on its first policy read. Run
+  any version from v0.13.0 to v0.66.0 once on it first.
 
 ## v0.66.0 — 2026-12-12
 

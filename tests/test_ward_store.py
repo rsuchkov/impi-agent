@@ -98,23 +98,23 @@ async def test_the_engine_store_has_no_table_for_these(tmp_path: Path) -> None:
 async def test_a_broker_file_from_before_the_relational_store_is_adopted_with_its_policies(tmp_path: Path) -> None:
     """The broker's own file is a SQLite file of an earlier version too: the
     library's tables in it are adopted, the policies table is ward's and kept
-    as it was — and one from before command rules gains the column, empty, so
-    such a policy still asks every time."""
+    as it was."""
     db = tmp_path / "ward.db"
     legacy_sqlite(db)
     with closing(sqlite3.connect(db)) as conn:
         conn.executescript(
             "CREATE TABLE secret_policies (name TEXT PRIMARY KEY, approval TEXT NOT NULL, "
             "max_grant_s INTEGER NOT NULL DEFAULT 0, subjects TEXT NOT NULL DEFAULT '', "
-            "description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);"
+            "description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
+            "auto_commands TEXT NOT NULL DEFAULT '');"
             f"INSERT INTO secret_policies VALUES ('github-token', '{APPROVAL_ALWAYS}', 3600, 'assistant', "
-            f"'the bot', '{T0}', '{T0}');"
+            f"'the bot', '{T0}', '{T0}', 'git push');"
         )
         conn.commit()
     store = WardStore(db)
     try:
         policy = await store.get_policy("github-token")
-        assert policy is not None and policy.subjects == "assistant" and policy.auto_commands == ""
+        assert policy is not None and policy.subjects == "assistant" and policy.auto_commands == "git push"
         assert await store.get_by_runtime_session("x") is None  # the library's half adopted
     finally:
         await store.close()
