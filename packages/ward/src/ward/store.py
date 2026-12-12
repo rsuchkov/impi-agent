@@ -10,13 +10,26 @@ library's store through the hook it leaves for exactly this.
 No value is stored here, only permission. Values live in the backend.
 """
 
-import asyncio
-import sqlite3
-import threading
 from dataclasses import dataclass, fields
+from pathlib import Path
 from typing import Protocol
 
-from crucible.store.sqlite import SqliteSessionStore
+from sqlalchemy import (
+    Column,
+    Connection,
+    Integer,
+    MetaData,
+    Table,
+    delete,
+    inspect,
+    select,
+    text,
+)
+
+from crucible.store.sql import SqlStore, sqlite_url
+from crucible.store.sql.base import SqlBase
+from crucible.store.sql.dialect import check_no_nul, upsert
+from crucible.store.sql.schema import ISO, KEY, LONG_TEXT, WORD
 from ward.autorules import decode
 
 
@@ -63,98 +76,72 @@ class SecretPolicyStore(Protocol):
     async def delete_policy(self, name: str) -> bool: ...
 
 
-_POLICIES_SCHEMA = """
--- Timestamps are UTC ISO8601 (seconds), so string order is time order.
-CREATE TABLE IF NOT EXISTS secret_policies (
-  name          TEXT PRIMARY KEY,
-  approval      TEXT NOT NULL,
-  max_grant_s   INTEGER NOT NULL DEFAULT 0,
-  subjects      TEXT NOT NULL DEFAULT '',
-  description   TEXT NOT NULL DEFAULT '',
-  created_at    TEXT NOT NULL,
-  updated_at    TEXT NOT NULL,
-  auto_commands TEXT NOT NULL DEFAULT ''
-);
-"""
+# ward's own tables, apart from the library's MetaData: the library's
+# revisions never touch them, and they are made after the library's are.
+ward_metadata = MetaData()
 
-# Column order comes from the dataclass, so SQL and record cannot drift.
+secret_policies = Table(
+    "secret_policies",
+    ward_metadata,
+    Column("name", KEY, primary_key=True),
+    Column("approval", WORD, nullable=False),
+    Column("max_grant_s", Integer, nullable=False, server_default="0"),
+    Column("subjects", LONG_TEXT, nullable=False, server_default=text("('')")),
+    Column("description", LONG_TEXT, nullable=False, server_default=text("('')")),
+    Column("created_at", ISO, nullable=False),  # UTC ISO8601 (seconds): string order is time order
+    Column("updated_at", ISO, nullable=False),
+    Column("auto_commands", LONG_TEXT, nullable=False, server_default=text("('')")),
+)
+
+# Column order comes from the dataclass, so the table and the record cannot drift.
 _POLICY_FIELDS = tuple(f.name for f in fields(SecretPolicyRecord))
-_POLICY_COLUMNS = ", ".join(_POLICY_FIELDS)
-_POLICY_PLACEHOLDERS = ", ".join("?" * len(_POLICY_FIELDS))
 
 
-def _policy(row: tuple) -> SecretPolicyRecord:
-    return SecretPolicyRecord(**dict(zip(_POLICY_FIELDS, row, strict=True)))
+def _policy(row: object) -> SecretPolicyRecord:
+    return SecretPolicyRecord(**{name: getattr(row, name) for name in _POLICY_FIELDS})
 
 
-class SecretPolicyStoreMixin:
-    """The SecretPolicyStore facet of the SQLite store."""
+class SecretPolicyStoreMixin(SqlBase):
+    """The SecretPolicyStore facet of the relational store."""
 
-    # Declared, not created: both belong to the store this is mixed into.
-    _conn: sqlite3.Connection
-    _lock: threading.Lock
-
-    def _create_policy_tables(self) -> None:
-        self._conn.executescript(_POLICIES_SCHEMA)
+    def _create_policy_tables(self, connection: Connection) -> None:
+        ward_metadata.create_all(connection, checkfirst=True)
         # Empty is "ask every time", so a policy written before rules existed
         # keeps behaving exactly as it did.
-        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(secret_policies)")}
+        columns = {column["name"] for column in inspect(connection).get_columns("secret_policies")}
         if "auto_commands" not in columns:
-            self._conn.execute(
+            connection.exec_driver_sql(
                 "ALTER TABLE secret_policies ADD COLUMN auto_commands TEXT NOT NULL DEFAULT ''"
             )
 
-    def get_policy_sync(self, name: str) -> SecretPolicyRecord | None:
-        with self._lock:
-            row = self._conn.execute(
-                f"SELECT {_POLICY_COLUMNS} FROM secret_policies WHERE name = ?", (name,)
-            ).fetchone()
+    async def get_policy(self, name: str) -> SecretPolicyRecord | None:
+        async with self._connect() as connection:
+            row = (await connection.execute(select(secret_policies).where(secret_policies.c.name == name))).first()
         return _policy(row) if row else None
 
-    def list_policies_sync(self) -> list[SecretPolicyRecord]:
-        with self._lock:
-            rows = self._conn.execute(
-                f"SELECT {_POLICY_COLUMNS} FROM secret_policies ORDER BY name"
-            ).fetchall()
+    async def list_policies(self) -> list[SecretPolicyRecord]:
+        async with self._connect() as connection:
+            rows = (await connection.execute(select(secret_policies).order_by(secret_policies.c.name))).all()
         return [_policy(row) for row in rows]
 
-    def put_policy_sync(self, policy: SecretPolicyRecord) -> None:
+    async def put_policy(self, policy: SecretPolicyRecord) -> None:
         # Upsert on the name: the operator CLI is the only writer and is
         # expected to be idempotent, and created_at must survive an edit.
-        assignments = ", ".join(
-            f"{name} = excluded.{name}" for name in _POLICY_FIELDS if name != "created_at"
+        values = {name: getattr(policy, name) for name in _POLICY_FIELDS}
+        check_no_nul(self._engine, "secret_policies", values)
+        statement = upsert(
+            self._engine, secret_policies, values, keys=("name",), keep=("created_at",)
         )
-        with self._lock:
-            self._conn.execute(
-                f"INSERT INTO secret_policies ({_POLICY_COLUMNS}) "
-                f"VALUES ({_POLICY_PLACEHOLDERS}) "
-                f"ON CONFLICT (name) DO UPDATE SET {assignments}",
-                tuple(getattr(policy, name) for name in _POLICY_FIELDS),
-            )
-            self._conn.commit()
-
-    def delete_policy_sync(self, name: str) -> bool:
-        with self._lock:
-            cursor = self._conn.execute("DELETE FROM secret_policies WHERE name = ?", (name,))
-            self._conn.commit()
-        return cursor.rowcount == 1
-
-    # -- async facade (SecretPolicyStore port) --------------------------------
-
-    async def get_policy(self, name: str) -> SecretPolicyRecord | None:
-        return await asyncio.to_thread(self.get_policy_sync, name)
-
-    async def list_policies(self) -> list[SecretPolicyRecord]:
-        return await asyncio.to_thread(self.list_policies_sync)
-
-    async def put_policy(self, policy: SecretPolicyRecord) -> None:
-        await asyncio.to_thread(self.put_policy_sync, policy)
+        async with self._begin() as connection:
+            await connection.execute(statement)
 
     async def delete_policy(self, name: str) -> bool:
-        return await asyncio.to_thread(self.delete_policy_sync, name)
+        async with self._begin() as connection:
+            result = await connection.execute(delete(secret_policies).where(secret_policies.c.name == name))
+        return result.rowcount == 1
 
 
-class WardStore(SqliteSessionStore, SecretPolicyStoreMixin):
+class WardStore(SqlStore, SecretPolicyStoreMixin):
     """ward's database: the library's store plus the policies.
 
     The library's half is not decoration — the windows and the ledger are where
@@ -163,5 +150,8 @@ class WardStore(SqliteSessionStore, SecretPolicyStoreMixin):
     must not have.
     """
 
-    def _create_app_tables(self) -> None:
-        self._create_policy_tables()
+    def __init__(self, path: Path) -> None:
+        super().__init__(sqlite_url(path))
+
+    def _create_app_tables(self, connection: Connection) -> None:
+        self._create_policy_tables(connection)

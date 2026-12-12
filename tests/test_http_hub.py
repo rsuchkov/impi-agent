@@ -31,7 +31,7 @@ from crucible.ports.chat.flow import TurnOutcome, TurnStop
 from crucible.ports.chat.types import Action, IncomingMessage
 from crucible.ports.traces import TraceRecord
 from crucible.store.base import SessionRecord
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 
 Script = Callable[[IncomingMessage, HttpChatClient], Awaitable[TurnOutcome]]
 
@@ -1387,9 +1387,9 @@ async def test_a_card_held_by_one_replica_is_shown_and_answered_on_another(tmp_p
     forward the click to the replica that asked), and gone from both when the
     verdict comes on the first."""
     from crucible.ports.chat.types import ApprovalCard, ConversationRef
-    from crucible.store.sqlite import SqliteSessionStore
+    from crucible.store.sql import SqlStore, sqlite_url
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     dispatcher = FakeDispatcher()
     hub_a, _ = _hub(8513, dispatcher=dispatcher, turns=HttpTurns(cards=store))
     hub_b, _ = _hub(8514, dispatcher=dispatcher, turns=HttpTurns(cards=store))
@@ -1508,7 +1508,7 @@ async def test_cancel_goes_through_the_flow_when_the_sink_can_stop_a_turn() -> N
 
 
 async def test_a_finished_turn_accounts_for_itself_and_its_calls_outlive_the_journal(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
 
     async def tools(msg, chat):
         record = SessionRecord("helper", msg.channel_id, msg.conversation_id, "dm", "helper--portal-c1-abc", "t", "t")
@@ -1568,7 +1568,7 @@ async def test_a_finished_turn_accounts_for_itself_and_its_calls_outlive_the_jou
 
 
 async def test_a_turn_without_tools_records_no_trace_and_neither_does_a_hub_without_a_store(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     written: list[str] = []
 
     class _Store:

@@ -39,7 +39,7 @@ from crucible.ports.turn import TurnScope, TurnSecrets
 from crucible.runtimes.pi.errors import PiProcessError, PiStalled, PiTimeout
 from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.session import PiResult
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.fake_chat import FakeChat
 
 
@@ -106,8 +106,8 @@ def _thread_msg(*, root: str = "root1", post: str = "p2") -> IncomingMessage:
     )
 
 
-def _flow(tmp_path: Path, runtime: FakeRuntime) -> tuple[AgentFlow, SqliteSessionStore]:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+def _flow(tmp_path: Path, runtime: FakeRuntime) -> tuple[AgentFlow, SqlStore]:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     return AgentFlow(runtime, PROFILE, store, agent_name="assistant", posting_tools=("ask_user_buttons", "send_file")), store
 
 
@@ -609,7 +609,7 @@ async def test_images_are_shown_to_the_runtime_but_documents_are_not(tmp_path: P
 
 async def test_an_oversized_image_travels_as_a_path_only(tmp_path: Path) -> None:
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(
         runtime, PROFILE, store, agent_name="assistant", inline_image_max_bytes=8
     )
@@ -624,7 +624,7 @@ async def test_an_oversized_image_travels_as_a_path_only(tmp_path: Path) -> None
 
 async def test_no_more_than_the_cap_of_images_is_shown(tmp_path: Path) -> None:
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", max_inline_images=2)
     png = b"\x89PNG\r\n\x1a\n"
     msg = _with_files(
@@ -931,8 +931,8 @@ class _OrderedChat(FakeChat):
         await super().post_reply(ref, text, hop_depth=hop_depth)
 
 
-def _traced_flow(tmp_path: Path, runtime, after: str = "button") -> tuple[AgentFlow, SqliteSessionStore]:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+def _traced_flow(tmp_path: Path, runtime, after: str = "button") -> tuple[AgentFlow, SqlStore]:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     tracer = ToolTrace(store, callback_url="http://x/interact", after=after)
     return AgentFlow(runtime, PROFILE, store, agent_name="assistant", tracer=tracer), store
 
@@ -1011,7 +1011,7 @@ async def test_the_flow_binds_the_messages_scope_for_exactly_the_turn(tmp_path: 
             return await super().run_stateful(profile, session_id, message, **kw)
 
     runtime = _LooksUp()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", turns=registry)
     scope = TurnScope("turn-1")
 
@@ -1048,7 +1048,7 @@ async def test_every_notice_names_its_kind(tmp_path: Path) -> None:
         return replace(msg, ref=replace(msg.ref, message_id=post))
 
     chat = FakeChat()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     for runtime, post in (
         (FakeRuntime(error=PiTimeout("slow")), "p1"),
         (FakeRuntime(error=PiProcessError("pi LLM error: 429 usage limit")), "p2"),
@@ -1084,7 +1084,7 @@ async def test_a_flag_left_by_a_tool_is_reported_after_the_answer(tmp_path: Path
             scope.flag("session_expired")  # what a tool does mid-turn
             return await super().run_stateful(profile, session_id, message, **kw)
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(
         _ToolFlags(), PROFILE, store, agent_name="assistant", turns=registry,
         flag_notices={"session_expired": "Your Jira session has expired — reload the page."},
@@ -1110,7 +1110,7 @@ async def test_a_flag_with_no_sentence_is_reported_as_itself_even_on_a_failed_tu
             registry.current(session_id).flag("quota_hit")  # type: ignore[union-attr]
             raise PiTimeout("slow")
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(_FlagsThenDies(), PROFILE, store, agent_name="assistant", turns=registry)
     chat = FakeChat()
     msg, _ = _scoped("do it", "p1")
@@ -1196,7 +1196,7 @@ async def test_a_dm_the_runtime_forgot_is_replayed_from_the_applications_history
     session (wiped with the pod's disk, reset by an operator), the application's
     transcript is the only copy — and the flow asks for it."""
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     control, history = FakeControl(remembers=True), FakeHistory(EARLIER)
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=control,
                      history=history, envelope_tag=lambda: "t1")
@@ -1231,7 +1231,7 @@ async def test_a_conversation_forgotten_while_its_process_lived_ends_the_process
     remembers decides rather than what the process does. A conversation the
     store already knows keeps its process."""
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     control = FakeControl(remembers=True, live=True)
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=control,
                      history=FakeHistory([]))
@@ -1252,7 +1252,7 @@ async def test_a_conversation_forgotten_while_its_process_lived_ends_the_process
 
 async def test_a_dm_the_runtime_remembers_is_not_replayed(tmp_path: Path) -> None:
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     history = FakeHistory(EARLIER)
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant",
                      control=FakeControl(remembers=True), history=history)
@@ -1274,7 +1274,7 @@ async def test_a_conversation_that_went_on_in_another_process_is_caught_up_from_
     the turn is told what was said since the memory ends — the agent's own
     words from over there included, since the memory here has none of them."""
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     control, history = FakeControl(remembers=True), FakeHistory([])
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=control,
                      history=history, envelope_tag=lambda: "t1")
@@ -1314,7 +1314,7 @@ async def test_the_platforms_own_history_wins_over_the_applications(tmp_path: Pa
     """A thread can be read back from the platform; the application's copy is
     for conversations that cannot."""
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     history = FakeHistory(EARLIER)
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", history=history)
     chat = FakeChat()
@@ -1333,7 +1333,7 @@ async def test_a_forgotten_thread_is_backfilled_again_from_the_platform(tmp_path
     """No history source needed for a thread: the forgotten session simply gets
     the whole thread again instead of only what was posted since."""
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     control = FakeControl(remembers=True)
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=control)
     chat = FakeChat()
@@ -1355,7 +1355,7 @@ async def test_a_forgotten_thread_is_backfilled_again_from_the_platform(tmp_path
 
 async def test_who_is_asking_goes_ahead_of_history_and_message(tmp_path: Path) -> None:
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant",
                      history=FakeHistory(EARLIER),
                      context=FakeContext("Signed in to Jira as roman (project IPA, developer)."),
@@ -1377,7 +1377,7 @@ async def test_who_is_asking_goes_ahead_of_history_and_message(tmp_path: Path) -
 
 async def test_an_empty_preamble_adds_nothing(tmp_path: Path) -> None:
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", context=FakeContext(""))
     try:
         await flow.handle(_dm2("hello", "p1"), FakeChat())
@@ -1389,8 +1389,8 @@ async def test_an_empty_preamble_adds_nothing(tmp_path: Path) -> None:
 # --- the envelope cannot be forged from inside a message -----------------------
 
 
-def _pinned(tmp_path: Path, runtime: FakeRuntime, **extra) -> tuple[AgentFlow, SqliteSessionStore]:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+def _pinned(tmp_path: Path, runtime: FakeRuntime, **extra) -> tuple[AgentFlow, SqlStore]:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant",
                      envelope_tag=lambda: "t1", **extra)
     return flow, store
@@ -1610,7 +1610,7 @@ async def test_a_model_the_profile_does_not_allow_ends_the_turn_with_a_notice(tm
     from crucible.ports.agent import NOTICE_MODEL_NOT_ALLOWED
 
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant",
                      entitlements=FakeEntitlements(Entitlement(model="nobody/has-this")),
                      conversation_profiles=FakeConversationProfiles())
@@ -1644,7 +1644,7 @@ async def test_each_model_call_says_what_the_model_was_called_with(tmp_path: Pat
             return await super().run_stateful(profile, session_id, message, on_event=on_event, cwd=cwd, images=images)
 
     telemetry = _Telemetry()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(_Answering(), PROFILE, store, agent_name="assistant", telemetry=telemetry,
                      entitlements=FakeEntitlements(Entitlement(model="openai/gpt-5.5")),
                      conversation_profiles=FakeConversationProfiles())
@@ -1660,7 +1660,7 @@ async def test_the_turn_runs_with_the_conversations_profile_when_the_application
     tmp_path: Path,
 ) -> None:
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     entitlements = FakeEntitlements(Entitlement(tools=("read",)))
     profiles = FakeConversationProfiles()
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant",
@@ -1688,7 +1688,7 @@ async def test_without_a_source_every_turn_runs_with_the_agents_profile(tmp_path
 
 
 def test_entitlements_and_conversation_profiles_come_together(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     with pytest.raises(ValueError):
         AgentFlow(FakeRuntime(), PROFILE, store, agent_name="assistant",
                   entitlements=FakeEntitlements(Entitlement()))
@@ -1759,7 +1759,7 @@ async def test_a_batch_from_several_people_gets_what_they_are_jointly_entitled_t
             }[msg.user_id]
 
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     source = ByAuthor()
     profiles = FakeConversationProfiles()
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant",
@@ -1819,7 +1819,7 @@ async def test_the_flow_captions_a_call_once_for_every_trace(tmp_path: Path) -> 
     way to the trace; one the runtime captioned itself is left alone."""
     captioned = ToolStarted(call_id="c2", tool="read", args={"path": "/a/b.txt"}, caption="Reading b.txt")
     runtime = _StreamingRuntime(events=(*_TOOL_EVENTS, captioned, ToolFinished(call_id="c2", tool="read")))
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     seen: list[object] = []
 
     class _Trace:
@@ -1928,7 +1928,7 @@ async def test_messages_from_two_gateways_run_one_session_when_the_application_k
     from crucible.store.base import GatewayAddress, gateway_addresses
 
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", keying=_TaskKey())
     chat = FakeChat()
     slack = IncomingMessage(
@@ -1961,7 +1961,7 @@ async def test_the_turn_already_knows_the_speakers_gateway_on_the_first_turn(tmp
     arrival, not when the turn ends."""
     from crucible.ports.chat.types import KIND_THREAD
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     seen: list[tuple[str, str]] = []
 
     class _Runtime(FakeRuntime):
@@ -2014,7 +2014,7 @@ async def test_a_host_that_refused_the_spawn_is_not_a_backend_refusing_a_picture
     refusal, replayed from history, is still warned about."""
     from crucible.ports.agent import AgentUnavailable
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         record, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
         words = "skill 'x' is not in this host's profile directory — the image or the mount is out of date"
@@ -2037,7 +2037,7 @@ async def test_a_file_the_gateway_saved_under_the_platforms_id_follows_the_conve
     store = AttachmentStore(tmp_path / "files", max_bytes=1024)
     (saved,) = await store.save_many("assistant", "slack:task-7", [IncomingFile(name="notes.txt", data=b"hello", mime="text/plain", key="F1")])
     runtime = FakeRuntime()
-    sessions = SqliteSessionStore(tmp_path / "db.sqlite")
+    sessions = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, sessions, agent_name="assistant", keying=_TaskKey(), file_keeper=store)
     msg = IncomingMessage(
         ref=ConversationRef(channel_id="C1", conversation_id="slack:task-7", message_id="1700.1", thread_root_id="slack:task-7"),
@@ -2085,7 +2085,7 @@ async def test_a_turn_is_reported_as_data_for_whoever_counts(tmp_path: Path) -> 
 
     usage = TokenUsage(input=10, output=5, total=15, cost_usd=0.0002)
     runtime = _Answering(result=PiResult(text="answer", tool_calls=["read"], model="openai/gpt-5.5", stop_reason="stop", usage=usage))
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     telemetry = _Telemetry()
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", telemetry=telemetry, ledger=store)
     msg = _with_files(tmp_path, ("note.txt", "text/plain", b"hi"))
@@ -2206,7 +2206,7 @@ async def test_a_person_stops_the_turn_and_the_next_one_is_told(tmp_path: Path) 
             self.events.append(event)
 
     runtime, telemetry = _Interruptible(), _Telemetry()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=runtime, telemetry=telemetry)
     chat = FakeChat()
     assert await flow.stop("dm1") is TurnStop.NOTHING_RUNNING  # nothing running yet
@@ -2335,7 +2335,7 @@ async def test_a_stop_finds_the_turn_by_the_address_its_gateway_knows_and_only_a
         def stats(self):
             raise AssertionError("not asked here")
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     msg = dataclasses.replace(_dm("long"), gateway="mattermost")
     # By address: the key is the application's, the stop names the platform's id and gateway.
     runtime = _Interruptible(interrupts=True, raises=PiTimeout("aborted"))
@@ -2379,7 +2379,7 @@ async def test_a_call_on_a_persons_file_is_captioned_by_the_name_they_gave_it(tm
         ToolFinished(call_id="c3", tool="send"),
     )
     runtime = _StreamingRuntime(events=events)
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     seen: list[object] = []
 
     class _Trace:
@@ -2456,7 +2456,7 @@ async def test_a_stop_finds_the_turn_by_the_thread_or_the_channel_the_anchor_car
             raise AssertionError("not asked here")
 
     runtime = _Interruptible()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=runtime, keying=_Rekeying())
     msg = IncomingMessage(
         ref=ConversationRef(channel_id="D1", conversation_id="1700.1", message_id="1700.2", thread_root_id="1700.1"),
@@ -2518,7 +2518,7 @@ async def test_a_stop_in_a_channel_does_not_reach_a_thread_of_it(tmp_path: Path)
             raise AssertionError("not asked here")
 
     runtime = _Interruptible()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=runtime)
     thread = IncomingMessage(
         ref=ConversationRef(channel_id="C1", conversation_id="root1", message_id="p2", thread_root_id="root1"),
@@ -2544,7 +2544,7 @@ async def test_the_flow_binds_where_the_turn_answers_even_when_the_message_carri
             seen.append(registry.place(session_id))  # what the tool gate would find mid-turn
             return await super().run_stateful(profile, session_id, message, **kw)
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(_LooksUp(), PROFILE, store, agent_name="assistant", turns=registry)
     threaded = _dm("in a thread under my message")
     threaded = dataclasses.replace(threaded, ref=dataclasses.replace(threaded.ref, thread_root_id="p1"))
@@ -2569,7 +2569,7 @@ async def test_the_flow_tells_the_tracer_which_gateway_the_turn_came_through(tmp
             begun.append((anchor, gateway))
             return _Trace()
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(FakeRuntime(), PROFILE, store, agent_name="assistant", tracer=_Tracer())
     await flow.handle(dataclasses.replace(_dm(), gateway="slack"), FakeChat())
     assert len(begun) == 1 and begun[0][1] == "slack" and begun[0][0] is not None
@@ -2599,7 +2599,7 @@ async def test_what_the_engine_tells_the_turn_reaches_its_trace(tmp_path: Path) 
             registry.feed(session_id, CallAwaiting("bash"))  # what the gate does when its card is up
             return await super().run_stateful(profile, session_id, message, **kw)
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(_Gated(), PROFILE, store, agent_name="assistant", tracer=_Tracer(), turns=registry)
     await flow.handle(_dm(), FakeChat())
     assert CallAwaiting("bash") in seen
@@ -2656,7 +2656,7 @@ class _PrivateChat(FakeChat):
 
 async def test_an_admitted_turn_runs_as_before_and_the_source_is_asked_once_per_author(tmp_path: Path) -> None:
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     admission = _Admission({})
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", admission=admission)
     try:
@@ -2682,7 +2682,7 @@ async def test_a_turn_not_admitted_runs_nothing_and_tells_the_person_alone(tmp_p
             self.events.append(event)
 
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     verdict = NotAdmitted("Sign in to Okta to go on.", link="https://idp.example/start?s=1", label="Sign in")
     telemetry = _Telemetry()
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", admission=_Admission({"u1": verdict}), telemetry=telemetry)
@@ -2702,7 +2702,7 @@ async def test_a_turn_not_admitted_runs_nothing_and_tells_the_person_alone(tmp_p
 
 async def test_a_batch_runs_only_when_every_author_is_admitted(tmp_path: Path) -> None:
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     verdict = NotAdmitted("Sign in first.", link="https://idp.example/s")
     admission = _Admission({"u2": verdict})
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", admission=admission)
@@ -2729,7 +2729,7 @@ async def test_a_verdict_with_a_code_of_its_own_is_told_and_recorded_under_it(tm
             self.events.append(event)
 
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     telemetry = _Telemetry()
     verdict = NotAdmitted("Your budget with this agent for today is spent.", code="budget_spent")
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", admission=_Admission({"u1": verdict}), telemetry=telemetry)
@@ -2752,7 +2752,7 @@ async def test_a_synthetic_message_is_put_to_the_source_too(tmp_path: Path) -> N
     # A command, a click, a scheduled run: the application's rule decides
     # what a turn with no person behind it gets; the engine does not presume.
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     admission = _Admission({"u1": NotAdmitted("Not now.")})
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", admission=admission)
     try:
@@ -2766,7 +2766,7 @@ async def test_a_synthetic_message_is_put_to_the_source_too(tmp_path: Path) -> N
 
 async def test_a_client_that_cannot_speak_to_one_person_is_told_in_the_open_without_the_link(tmp_path: Path, caplog) -> None:
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     verdict = NotAdmitted("Sign in first.", link="https://idp.example/s")
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", admission=_Admission({"u1": verdict}))
     try:
@@ -2788,7 +2788,7 @@ async def test_admission_by_gateway_asks_the_rule_of_the_messages_gateway_and_ad
     slack_rule = _Admission({"u1": NotAdmitted("Sign in first.", link="https://idp.example/s")})
     admission = AdmissionByGateway({"slack": slack_rule})
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", admission=admission)
     try:
         from_slack, from_http = _dm("hello"), _dm2("hello", "p2")
@@ -2808,7 +2808,7 @@ async def test_a_private_word_that_fails_is_said_in_the_open_without_the_link(tm
             raise RuntimeError("create_post_ephemeral: permission denied")
 
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     verdict = NotAdmitted("Sign in first.", link="https://idp.example/s")
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", admission=_Admission({"u1": verdict}))
     try:
@@ -2825,7 +2825,7 @@ async def test_a_message_with_no_author_is_told_in_the_open_since_nobody_can_be_
     # An engine-started turn from a dispatcher that named nobody: the private
     # verb would fail on the platform, so the word goes out without the link.
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     verdict = NotAdmitted("Sign in first.", link="https://idp.example/s")
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", admission=_Admission({"": verdict}))
     try:
@@ -2896,7 +2896,7 @@ async def test_a_message_put_to_the_running_turn_is_read_by_the_model_and_answer
     from dataclasses import replace as _replace
 
     runtime = _Steerable(answered_before="Here is the first thing.")
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=runtime)
     chat = FakeChat()
     first = _dm("do the first thing")
@@ -2928,7 +2928,7 @@ async def test_a_message_put_to_the_running_turn_is_read_by_the_model_and_answer
 
 async def test_a_message_the_turn_ended_without_reading_is_handed_back_and_an_answered_turn_is_not_empty(tmp_path: Path) -> None:
     runtime = _Steerable(answered_before="All done.", reads=False, result_text="")
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=runtime)
     chat = FakeChat()
     turn = asyncio.ensure_future(flow.handle(_dm("first"), chat))
@@ -2968,7 +2968,7 @@ async def test_the_answer_posted_mid_turn_lands_before_the_final_reply_and_a_fai
             await super().post_reply(ref, text, hop_depth=hop_depth)
 
     runtime = _Steerable(answered_before="Here is the first thing.")
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=runtime)
     chat = _SlowChat()
     turn = asyncio.ensure_future(flow.handle(_dm("first"), chat))
@@ -3016,7 +3016,7 @@ async def test_with_the_author_key_each_person_in_a_thread_has_a_session_and_the
         )
 
     runtime = FakeRuntime()
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat = FakeChat()
     chat.thread_posts["1.5"] = [
         PostSnippet(message_id="1.5", username="alice", text="Let us discuss PROJ-7", user_id="U1"),
@@ -3061,7 +3061,7 @@ async def test_the_flow_writes_whose_the_conversation_is_on_the_turns_scope(tmp_
             text=text, user_id="U1", username="u1", kind=KIND_THREAD, mentioned=True, gateway="slack", turn=turn,
         )
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     per_author = AgentFlow(_LooksUp(), PROFILE, store, agent_name="assistant", keying=AuthorKey(), turns=registry)
     shared = AgentFlow(_LooksUp(), PROFILE, store, agent_name="shared", turns=registry)
     await per_author.handle(in_thread("mine", "1.6"), FakeChat())
@@ -3115,7 +3115,7 @@ async def test_a_stop_is_the_turns_persons_word_alone(tmp_path: Path) -> None:
         def stats(self):
             raise AssertionError("not asked here")
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     runtime = _Interruptible()
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=runtime)
     msg = IncomingMessage(
@@ -3150,7 +3150,7 @@ async def test_the_agents_a_conversation_may_ask_ride_on_the_turns_scope(tmp_pat
 
     turns = TurnRegistry()
     runtime = _Looking(turns)
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     entitlements = FakeEntitlements(Entitlement(agents=("jira",)))
     flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", entitlements=entitlements,
                      conversation_profiles=FakeConversationProfiles(), turns=turns)
@@ -3189,7 +3189,7 @@ async def test_the_application_is_told_of_the_turn_and_its_flags_a_missing_accou
             scope.flag("session_expired")
             return await super().run_stateful(profile, session_id, message, **kw)
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(_ToolFlags(), PROFILE, store, agent_name="assistant", turns=registry, after_turn=after)
     chat = FakeChat()
     msg, _ = _scoped("do it", "p1")
@@ -3206,7 +3206,7 @@ async def test_a_failing_after_turn_hook_costs_the_turn_nothing(tmp_path: Path) 
     async def broken(ended) -> None:
         raise RuntimeError("panel down")
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(FakeRuntime(), PROFILE, store, agent_name="assistant", after_turn=broken)
     chat = FakeChat()
     assert await flow.handle(_dm("hi"), chat) is TurnOutcome.REPLIED
@@ -3222,7 +3222,7 @@ def test_a_message_joining_a_turn_carries_the_event_it_reports(tmp_path: Path) -
 
     from crucible.ports.chat.types import EventReport
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = AgentFlow(FakeRuntime(), PROFILE, store, agent_name="assistant", envelope_tag=lambda: "tag1")
     plain = _dm("hello")
     assert flow._render_joined(plain).endswith(": hello")  # noqa: SLF001 - the rendering is what is tested

@@ -193,7 +193,8 @@ def main() -> None:
     parser.add_argument(
         "--db", default="",
         help="which inventory to open — a file path on sqlite, a database name "
-             "on mongo (default: DB_NAME, or this library's own)",
+             "on mongo, unused on sql (DB_URL names it) (default: DB_NAME, or "
+             "this library's own)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

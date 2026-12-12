@@ -97,6 +97,7 @@ The installer drops a small CLI into `~/.local/bin/impi`:
 | `impi reload` | re-read agent profiles in place (skills, tools, prompts) and the MCP snapshots after `impi mcp refresh` — no restart |
 | `impi skill …` | the shared skill library (see [skills.md](skills.md)) |
 | `impi task …` | scheduled and recurring work (see [tasks.md](tasks.md)) |
+| `impi store migrate [--to …]` | move the inventory's tables to a revision — the newest by default; going back or to `base` asks first, `--yes` skips the question (see [storage.md](storage.md#upgrading-and-going-back)) |
 | `impi ward …` | the secret store and who may reach it (see [secrets.md](secrets.md)) |
 | `impi agent add` | interactive agent creation (bot + profile + `.env`) |
 | `impi agent list` | profiles with token status; a headless agent and one with its own model endpoint are marked |
@@ -239,13 +240,18 @@ reads the mode back out of it once, and if you had added files of your own there
 it prints exactly where to move them. Everything else you put in `compose.env`
 stays: only the keys impi writes are ever rewritten.
 
-Your data survives an update untouched: the inventory lives in a volume — its
-own SQLite file, or the database container when the deployment keeps it on
-MongoDB ([storage.md](storage.md)) — and the engine brings it up to date itself
-at startup, adding what a release needs (a column on SQLite, an index on Mongo)
-and rewriting nothing. That also makes the rollback safe: both backends read by
-an explicit field list, so an older engine ignores what it doesn't know and
-keeps running on a database a newer one has already touched.
+Your data survives an update: the inventory lives in a volume — its own SQLite
+file, or the database container when the deployment keeps it on PostgreSQL,
+MySQL or MongoDB ([storage.md](storage.md)) — and the engine brings it up to
+date itself on first use (a numbered revision on the relational store, an
+index on Mongo). The update to the relational store remakes a SQLite file's
+tables once, after copying the file aside beside it. Rolling back to v0.65 on a
+SQLite file is safe: it reads by an explicit field list, and the columns the
+update added have defaults, so it ignores what it doesn't know. A later
+version that knows fewer revisions than the one it replaces refuses tables
+the newer one moved, saying so: stop the engine and move them back while still
+on the newer version (`impi store migrate --to <the older one's newest>`),
+then roll back ([storage.md](storage.md#upgrading-and-going-back)).
 
 ## Non-interactive installs (CI / e2e)
 

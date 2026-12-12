@@ -8,21 +8,31 @@ easiest. What stays backend-specific — a PRAGMA, a transaction, a file being
 reopened — belongs in that backend's own test file, not here.
 """
 
+import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from crucible.store.base import Store
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 
 # A Mongo backend needs a real server: the claim protocol rests on atomicity
 # that only a server provides, and a fake would agree with us for the wrong
 # reason. Tests here are offline by contract, so the Mongo pass is opt-in —
 # `make test-mongo` starts one and sets this.
 MONGO_URL_ENV = "MONGO_TEST_URL"
+# The relational store on a server, the same way: `make test-postgres` and
+# `make test-mysql` start one and set these to its URL (a database the tests
+# may create others beside).
+POSTGRES_URL_ENV = "POSTGRES_TEST_URL"
+MYSQL_URL_ENV = "MYSQL_TEST_URL"
 
 
 class StoreBackend:
@@ -45,7 +55,40 @@ class SqliteBackend(StoreBackend):
         self._path = path
 
     def open(self) -> Store:
-        return SqliteSessionStore(self._path)
+        return SqlStore(sqlite_url(self._path))
+
+
+def _on_a_loop_of_its_own(statement: str, url: str) -> None:
+    """Run one statement on a server from a synchronous fixture: the drivers
+    are async, and the test's own loop may already be running."""
+
+    async def run() -> None:
+        engine = create_async_engine(url, isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as connection:
+                await connection.execute(text(statement))
+        finally:
+            await engine.dispose()
+
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(asyncio.run, run()).result()
+
+
+class ServerSqlBackend(StoreBackend):
+    """A database of its own per test on a PostgreSQL or MySQL server: these
+    tests create, claim and delete by fixed ids."""
+
+    def __init__(self, name: str, server_url: str) -> None:
+        self.name = name
+        self._server_url = server_url
+        self._database = f"crucible_test_{uuid.uuid4().hex[:16]}"
+        _on_a_loop_of_its_own(f"CREATE DATABASE {self._database}", server_url)
+
+    def open(self) -> Store:
+        return SqlStore(make_url(self._server_url).set(database=self._database).render_as_string(hide_password=False))
+
+    def cleanup(self) -> None:
+        _on_a_loop_of_its_own(f"DROP DATABASE IF EXISTS {self._database}", self._server_url)
 
 
 class MongoBackend(StoreBackend):
@@ -72,6 +115,10 @@ def _backends() -> list[str]:
     names = ["sqlite"]
     if os.environ.get(MONGO_URL_ENV):
         names.append("mongo")
+    if os.environ.get(POSTGRES_URL_ENV):
+        names.append("postgres")
+    if os.environ.get(MYSQL_URL_ENV):
+        names.append("mysql")
     return names
 
 
@@ -83,6 +130,10 @@ def backend_for(name: str, tmp_path: Path) -> StoreBackend:
     pass more than the backends (an in-memory store beside them, say)."""
     if name == "sqlite":
         return SqliteBackend(tmp_path / "db.sqlite")
+    if name == "postgres":
+        return ServerSqlBackend(name, os.environ[POSTGRES_URL_ENV])
+    if name == "mysql":
+        return ServerSqlBackend(name, os.environ[MYSQL_URL_ENV])
     # A database per test: these tests create, claim and delete by fixed
     # ids, and sharing one would make them depend on each other's order.
     return MongoBackend(os.environ[MONGO_URL_ENV], f"crucible_test_{uuid.uuid4().hex}")
@@ -103,6 +154,10 @@ def stores(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[StoreBack
 async def store(stores: StoreBackend) -> AsyncIterator[Store]:
     """An open store, closed afterwards. Most tests want only this."""
     opened = stores.open()
+    if isinstance(opened, SqlStore):
+        # Its tables made before the test rather than by its first call, which
+        # would otherwise land inside whatever the test times.
+        await opened.migrate_schema()
     try:
         yield opened
     finally:

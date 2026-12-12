@@ -7,7 +7,7 @@ from crucible.interactions.pending_ui import CONFIRM_YES, PendingUiRequests
 from crucible.interactions.ui_bridge import WidgetUiBridge
 from crucible.ports.agent.ui import UiRequest
 from crucible.ports.chat.types import KIND_DM, Action, ConversationRef
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.presence import presence_of
 
 
@@ -45,7 +45,7 @@ def _bridge(store, poster, pending, *, timeout: float = 5.0, replica_id: str = "
 
 
 async def test_a_token_minted_on_a_replica_names_it(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster, pending = FakePoster(), PendingUiRequests()
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
@@ -61,7 +61,7 @@ async def test_a_token_minted_on_a_replica_names_it(tmp_path: Path) -> None:
 
 
 async def test_confirm_posts_two_buttons_and_resolves_on_click(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster, pending = FakePoster(), PendingUiRequests()
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
@@ -83,7 +83,7 @@ async def test_confirm_posts_two_buttons_and_resolves_on_click(tmp_path: Path) -
 
 
 async def test_confirm_block_click_declines(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster, pending = FakePoster(), PendingUiRequests()
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
@@ -101,7 +101,7 @@ async def test_confirm_block_click_declines(tmp_path: Path) -> None:
 
 
 async def test_select_posts_dropdown_and_resolves_with_value(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster, pending = FakePoster(), PendingUiRequests()
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
@@ -121,7 +121,7 @@ async def test_select_posts_dropdown_and_resolves_with_value(tmp_path: Path) -> 
 
 
 async def test_times_out_to_cancelled(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster, pending = FakePoster(), PendingUiRequests()
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
@@ -137,7 +137,7 @@ async def test_times_out_to_cancelled(tmp_path: Path) -> None:
 
 
 async def test_unknown_session_declines_without_posting(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster, pending = FakePoster(), PendingUiRequests()
     try:
         outcome = await _bridge(store, poster, pending).request(
@@ -151,7 +151,7 @@ async def test_unknown_session_declines_without_posting(tmp_path: Path) -> None:
 
 async def test_cancel_for_conversation_unblocks_outstanding(tmp_path: Path) -> None:
     # The user typed instead of clicking: the outstanding confirm is cancelled.
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster, pending = FakePoster(), PendingUiRequests()
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
@@ -177,7 +177,7 @@ async def test_post_failure_declines_and_names_the_cause(tmp_path: Path, caplog)
         async def post_actions(self, ref, text, actions, *, callback_url) -> str:
             raise RuntimeError("slack says: missing_scope")
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster, pending = BoomPoster(), PendingUiRequests()
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
@@ -195,7 +195,7 @@ async def test_a_question_is_asked_in_the_thread_the_turn_answers_in(tmp_path: P
     from crucible.ports.turn import TurnPlace
     from crucible.turns import TurnRegistry
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster, pending, turns = FakePoster(), PendingUiRequests(), TurnRegistry()
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM, gateway="slack")

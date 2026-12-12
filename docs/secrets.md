@@ -566,7 +566,7 @@ or simply unopened, how many policies exist, and when the last request was.
 | | |
 |---|---|
 | values | Vault (KV v2), in the broker's container, reachable only on its loopback |
-| policies, windows, ledger | the broker's own SQLite database — not the engine's |
+| policies, windows, ledger | the broker's own SQLite database — not the engine's. An update that adopts a file from before the relational store copies it aside first, `ward.db.before-sql-<time>.bak` beside it (mode 600): delete the copy once the broker runs |
 | the store's credential | the broker's memory, unless you chose the key files |
 | the unseal key and that credential | `~/.impi/ward-recovery.txt` on the host (600), mounted into nothing |
 | the certificate authority | the broker's container; its key goes nowhere else |

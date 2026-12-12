@@ -103,7 +103,7 @@ from crucible.store.base import (
     SessionRecord,
     derive_runtime_session_id,
 )
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from crucible.tools.base import CAP_DELEGATION, CAP_READ_LATER, ToolContext, ToolError
 from crucible.turns import TurnRegistry
 from tests.fakes.fake_chat import FakeChat
@@ -186,7 +186,7 @@ async def _settled(svc: EngineDelegationService) -> None:
 
 @pytest.fixture
 async def store(tmp_path: Path):
-    opened = SqliteSessionStore(tmp_path / "db.sqlite")
+    opened = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         yield opened
     finally:

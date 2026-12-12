@@ -1,4 +1,4 @@
-.PHONY: install test test-mongo run run-bg stop reload lint relay-lint relay-test installer-lint installer-test e2e-install pi-lock acp-lock
+.PHONY: install test test-mongo test-postgres test-mysql run run-bg stop reload lint relay-lint relay-test installer-lint installer-test e2e-install pi-lock acp-lock
 
 install:
 	uv sync
@@ -15,16 +15,16 @@ extension-test:
 # atomicity a fake would agree with for the wrong reason. Needs the `mongo`
 # extra installed (`uv sync --extra mongo`).
 MONGO_TEST_PORT ?= 27077
-MONGO_RUNTIME ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo docker)
+CONTAINER_RUNTIME ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo docker)
 test-mongo:
-	@$(MONGO_RUNTIME) rm -f impi-test-mongo >/dev/null 2>&1 || true
-	$(MONGO_RUNTIME) run -d --rm --name impi-test-mongo \
+	@$(CONTAINER_RUNTIME) rm -f impi-test-mongo >/dev/null 2>&1 || true
+	$(CONTAINER_RUNTIME) run -d --rm --name impi-test-mongo \
 		-p $(MONGO_TEST_PORT):27017 docker.io/library/mongo:7
 	@for i in $$(seq 1 60); do \
-		$(MONGO_RUNTIME) exec impi-test-mongo \
+		$(CONTAINER_RUNTIME) exec impi-test-mongo \
 			mongosh --quiet --eval 'db.runCommand({ping:1})' >/dev/null 2>&1 && break; \
 		[ $$i = 60 ] && { echo "mongo did not come up"; \
-			$(MONGO_RUNTIME) rm -f impi-test-mongo; exit 1; }; \
+			$(CONTAINER_RUNTIME) rm -f impi-test-mongo; exit 1; }; \
 		sleep 1; \
 	done
 	@MONGO_TEST_URL=mongodb://localhost:$(MONGO_TEST_PORT) \
@@ -32,7 +32,46 @@ test-mongo:
 		tests/test_approval_store.py tests/test_trace_store.py tests/test_store_prefix.py \
 		tests/test_connection_store.py tests/test_lease_store.py tests/test_replica_store.py \
 		tests/test_delegation_store.py tests/test_mcp_grant_store.py tests/test_mcp_turn_store.py tests/test_budget.py -v; \
-		status=$$?; $(MONGO_RUNTIME) rm -f impi-test-mongo >/dev/null; exit $$status
+		status=$$?; $(CONTAINER_RUNTIME) rm -f impi-test-mongo >/dev/null; exit $$status
+
+# The relational store's suite on a real server — every test that runs once
+# per backend, plus the mechanism (revisions, adoption). Like test-mongo, the
+# server is a throwaway container, removed by name when the tests end.
+SQL_STORE_TESTS = tests/test_session_store.py tests/test_scheduler_store.py \
+	tests/test_approval_store.py tests/test_trace_store.py tests/test_store_prefix.py \
+	tests/test_connection_store.py tests/test_lease_store.py tests/test_replica_store.py \
+	tests/test_delegation_store.py tests/test_mcp_grant_store.py tests/test_mcp_turn_store.py \
+	tests/test_owed_notice_store.py tests/test_budget.py tests/test_sql_store.py
+POSTGRES_TEST_PORT ?= 25432
+MYSQL_TEST_PORT ?= 23306
+
+test-postgres:
+	@$(CONTAINER_RUNTIME) rm -f impi-test-postgres >/dev/null 2>&1 || true
+	$(CONTAINER_RUNTIME) run -d --rm --name impi-test-postgres -e POSTGRES_PASSWORD=test \
+		-p 127.0.0.1:$(POSTGRES_TEST_PORT):5432 docker.io/library/postgres:17-alpine
+	@for i in $$(seq 1 60); do \
+		$(CONTAINER_RUNTIME) exec impi-test-postgres pg_isready -U postgres >/dev/null 2>&1 && break; \
+		[ $$i = 60 ] && { echo "postgres did not come up"; \
+			$(CONTAINER_RUNTIME) rm -f impi-test-postgres; exit 1; }; \
+		sleep 1; \
+	done
+	@POSTGRES_TEST_URL=postgresql+asyncpg://postgres:test@127.0.0.1:$(POSTGRES_TEST_PORT)/postgres \
+		uv run pytest $(SQL_STORE_TESTS) -k 'not sqlite' -v; \
+		status=$$?; $(CONTAINER_RUNTIME) rm -f impi-test-postgres >/dev/null; exit $$status
+
+test-mysql:
+	@$(CONTAINER_RUNTIME) rm -f impi-test-mysql >/dev/null 2>&1 || true
+	$(CONTAINER_RUNTIME) run -d --rm --name impi-test-mysql -e MYSQL_ROOT_PASSWORD=test \
+		-p 127.0.0.1:$(MYSQL_TEST_PORT):3306 docker.io/library/mysql:8.4
+	@for i in $$(seq 1 90); do \
+		$(CONTAINER_RUNTIME) exec impi-test-mysql mysql -uroot -ptest -h127.0.0.1 -e 'SELECT 1' >/dev/null 2>&1 && break; \
+		[ $$i = 90 ] && { echo "mysql did not come up"; \
+			$(CONTAINER_RUNTIME) rm -f impi-test-mysql; exit 1; }; \
+		sleep 1; \
+	done
+	@MYSQL_TEST_URL='mysql+asyncmy://root:test@127.0.0.1:$(MYSQL_TEST_PORT)/mysql?allow_public_key_retrieval=true' \
+		uv run pytest $(SQL_STORE_TESTS) -k 'not sqlite' -v; \
+		status=$$?; $(CONTAINER_RUNTIME) rm -f impi-test-mysql >/dev/null; exit $$status
 
 run:
 	uv run python -m impi.main

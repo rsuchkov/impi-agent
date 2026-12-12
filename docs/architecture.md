@@ -714,14 +714,23 @@ back the same way.
   wrote survive. One source of truth, visible in a diff.
 - **State is inventory, not truth.** The store maps conversations to
   deterministic session ids; the source of truth is `pi`'s on-disk memory. Which
-  is why the store is a port with two implementations — SQLite in a file by
-  default, MongoDB on a server when the engine should be replaceable — and why
-  neither choice moves what an agent remembers. See [storage.md](storage.md).
-- **Schema changes are additive, applied on open.** There is no migration tool:
-  `SqliteSessionStore` runs its `CREATE TABLE IF NOT EXISTS` script and then
-  `_migrate()`, which reads `PRAGMA table_info` and `ALTER TABLE … ADD COLUMN`s
-  whatever is missing — idempotent, so it self-heals whichever version wrote the
-  file. Every query names its columns explicitly, so an older engine keeps
-  working on a database a newer one has migrated (which is what makes `impi
-  update`'s rollback safe). Anything beyond adding a defaulted column — renames,
-  backfills, dropped tables — has no mechanism yet and would need a real one.
+  is why the store is a port with two implementations — the relational store
+  (`crucible.store.sql`, SQLAlchemy Core: a SQLite file by default, PostgreSQL
+  or MySQL on a server) and MongoDB — and why no choice moves what an agent
+  remembers. See [storage.md](storage.md).
+- **One relational store, three databases.** The facets are written once in
+  SQLAlchemy Core; what differs between SQLite, PostgreSQL and MySQL — an
+  upsert's spelling, a lost race's error, NUL in text — lives in one module
+  (`store/sql/dialect.py`). Claims and leases are a conditional `UPDATE` and
+  its row count, which every one of them does the same way; MySQL runs at READ
+  COMMITTED so two racing inserts collide rather than deadlock.
+- **Schema changes are revisions, applied on first use.** Alembic, run from
+  code (`store/sql/migrate.py`, version table `crucible_schema_version`); each
+  revision is frozen at the shape it was written for, and a test compares the
+  newest with the tables the facets query, on every database. A revision adds
+  columns with server defaults and every query names its columns, so v0.65
+  keeps working on a file the baseline adopted; a version that knows fewer
+  revisions refuses tables a newer one moved until they are moved back with the
+  newer one (`migrate_schema(to=…)`). The baseline also adopts a SQLite file from
+  before revisions existed, copying it aside first. An application's own tables
+  are its own (`_create_app_tables`).

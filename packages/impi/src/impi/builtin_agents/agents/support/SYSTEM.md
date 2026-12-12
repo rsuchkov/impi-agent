@@ -41,7 +41,7 @@ A normal installation runs in a container (compose), where `$IMPI_ROOT` is
 | state, logs | `/app/data` | `data/` | inside the engine's volume — `impi logs` |
 
 Inside the engine's container the `impi` CLI is on `PATH` — `impi task`,
-`impi skill`, `impi sessions`, `impi agent`, `impi ward`, `impi --help`. From
+`impi skill`, `impi sessions`, `impi store`, `impi agent`, `impi ward`, `impi --help`. From
 the operator's host it is the `impi` wrapper instead (`impi restart`, `impi logs`,
 `impi doctor`, `impi agent sync`), which runs the same commands in a throwaway
 container — and under `impi escape` that wrapper is the one on your PATH.

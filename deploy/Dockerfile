@@ -106,9 +106,10 @@ ENV UV_COMPILE_BYTECODE=1 \
 COPY pyproject.toml uv.lock .python-version ./
 COPY packages/crucible/pyproject.toml packages/crucible/
 COPY packages/impi/pyproject.toml packages/impi/
-# `--extra mongo` brings the second inventory backend. A few hundred kilobytes,
+# `--extra mongo` brings another inventory backend. A few hundred kilobytes,
 # paid once here so that choosing MongoDB is a setting an operator flips rather
-# than an image they rebuild. `--extra connections` (cryptography, for the
+# than an image they rebuild; `--extra postgres` and `--extra mysql` (the
+# relational store's drivers) likewise. `--extra connections` (cryptography, for the
 # accounts people connect) and `--extra otel` (the trace exporter, for a
 # collector named in TELEMETRY_OTLP_ENDPOINT) are there for the same reason.
 # The secret tool ships here because agents run it — `secret-exec` has to be on
@@ -119,12 +120,14 @@ COPY packages/wardline/pyproject.toml packages/wardline/
 COPY packages/ward/pyproject.toml packages/ward/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-workspace \
-        --package impi --extra mongo --extra connections --extra otel --package wardline
+        --package impi --extra mongo --extra postgres --extra mysql --extra connections --extra otel \
+        --package wardline
 COPY packages/crucible/ packages/crucible/
 COPY packages/impi/ packages/impi/
 COPY packages/wardline/ packages/wardline/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --package impi --extra mongo --extra connections --extra otel --package wardline
+    uv sync --frozen --no-dev --package impi --extra mongo --extra postgres --extra mysql --extra connections --extra otel \
+        --package wardline
 # The engine's own support agent reads these at runtime ($IMPI_ROOT/docs) — they
 # are part of what it knows, so they ship with it.
 COPY docs/ docs/

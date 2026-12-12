@@ -6,9 +6,12 @@ secret has, and therefore the part the engine must not carry: who may ask, and
 on what terms.
 """
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
+from tests.fakes.sql import legacy_sqlite, run_sql
 from ward.store import SecretPolicyRecord, WardStore
 from wardline.wire import APPROVAL_ALWAYS, APPROVAL_NEVER
 
@@ -44,7 +47,8 @@ async def test_editing_a_policy_keeps_the_date_it_was_created(tmp_path: Path) ->
     store = _store(tmp_path)
     try:
         await store.put_policy(_policy())
-        await store.put_policy(_policy(subjects="assistant,builder", updated_at=T1))
+        # An edit that says another creation date does not move the first.
+        await store.put_policy(_policy(subjects="assistant,builder", created_at=T1, updated_at=T1))
         policy = await store.get_policy("github-token")
         assert policy is not None
         assert policy.subjects == "assistant,builder"
@@ -82,15 +86,46 @@ async def test_the_engine_store_has_no_table_for_these(tmp_path: Path) -> None:
     """The point of the facet living here. A plain library store carries the
     windows and the ledger — every application needs those — and nothing that
     only a broker would ever write."""
-    store = SqliteSessionStore(tmp_path / "engine.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "engine.sqlite"))
     try:
-        tables = {
-            row[0]
-            for row in store._conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            ).fetchall()
-        }
+        tables = {row[0] for row in await run_sql(store, "SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert "approval_grants" in tables and "approval_audit" in tables
         assert "secret_policies" not in tables
+    finally:
+        await store.close()
+
+
+async def test_a_broker_file_from_before_the_relational_store_is_adopted_with_its_policies(tmp_path: Path) -> None:
+    """The broker's own file is a SQLite file of an earlier version too: the
+    library's tables in it are adopted, the policies table is ward's and kept
+    as it was — and one from before command rules gains the column, empty, so
+    such a policy still asks every time."""
+    db = tmp_path / "ward.db"
+    legacy_sqlite(db)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript(
+            "CREATE TABLE secret_policies (name TEXT PRIMARY KEY, approval TEXT NOT NULL, "
+            "max_grant_s INTEGER NOT NULL DEFAULT 0, subjects TEXT NOT NULL DEFAULT '', "
+            "description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);"
+            f"INSERT INTO secret_policies VALUES ('github-token', '{APPROVAL_ALWAYS}', 3600, 'assistant', "
+            f"'the bot', '{T0}', '{T0}');"
+        )
+        conn.commit()
+    store = WardStore(db)
+    try:
+        policy = await store.get_policy("github-token")
+        assert policy is not None and policy.subjects == "assistant" and policy.auto_commands == ""
+        assert await store.get_by_runtime_session("x") is None  # the library's half adopted
+    finally:
+        await store.close()
+    assert len(list(tmp_path.glob("ward.db.before-sql-*.bak"))) == 1
+
+
+async def test_migrating_the_brokers_schema_by_hand_leaves_its_policies_reachable(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    try:
+        await store.migrate_schema()
+        await store.put_policy(_policy())
+        assert [p.name for p in await store.list_policies()] == ["github-token"]
     finally:
         await store.close()

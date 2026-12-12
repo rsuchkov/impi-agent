@@ -16,7 +16,7 @@ from crucible.interactions import (
 from crucible.interactions.pending_ui import PendingUiRequests
 from crucible.interactions.screens import DIRECT_ONLY_TEXT, ScreenRegistry, View
 from crucible.ports.chat.types import KIND_CHANNEL, KIND_DM, KIND_THREAD
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.fake_chat import FakeChat
 from tests.fakes.presence import presence_of
 
@@ -82,7 +82,7 @@ async def _post(port: int, agent: str, payload: dict) -> tuple[int, dict]:
 
 
 async def test_command_in_a_thread_starts_a_private_turn(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(8491, store)
     try:
         status, body = await _post(8491, "assistant", THREAD_PAYLOAD)
@@ -102,7 +102,7 @@ async def test_command_in_a_thread_starts_a_private_turn(tmp_path: Path) -> None
 
 
 async def test_command_outside_a_thread_runs_as_the_channel(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(8492, store)
     try:
         await _post(8492, "assistant", {**THREAD_PAYLOAD, "root_id": ""})
@@ -117,7 +117,7 @@ async def test_command_outside_a_thread_runs_as_the_channel(tmp_path: Path) -> N
 async def test_a_direct_message_command_may_name_the_thread_its_answer_goes_to(tmp_path: Path) -> None:
     # A reaction or shortcut on a top-level DM message with DM_REPLIES=thread:
     # the conversation is the DM, the answer goes under that message.
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     spy = SinkSpy()
     dispatcher = InteractionDispatcher(
         store, presence_of(object(), sink=spy, agent="assistant"), PendingUiRequests(), store,  # type: ignore[arg-type]
@@ -139,7 +139,7 @@ async def test_a_direct_message_command_may_name_the_thread_its_answer_goes_to(t
 
 
 async def test_wrong_token_is_refused(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(8493, store)
     try:
         status, _ = await _post(8493, "assistant", {**THREAD_PAYLOAD, "token": "stolen"})
@@ -151,7 +151,7 @@ async def test_wrong_token_is_refused(tmp_path: Path) -> None:
 
 
 async def test_agent_without_configured_commands_is_refused(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(8494, store)
     try:
         # 'other' has no configured tokens at all -> commands are off for it.
@@ -165,7 +165,7 @@ async def test_agent_without_configured_commands_is_refused(tmp_path: Path) -> N
 
 async def test_unknown_agent_answers_unavailable(tmp_path: Path) -> None:
     # Configured, but no live presence (the agent isn't running).
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     spy = SinkSpy()
     dispatcher = InteractionDispatcher(
         store, MappingPresence({}), PendingUiRequests(), store  # nobody is present
@@ -187,7 +187,7 @@ async def test_unknown_agent_answers_unavailable(tmp_path: Path) -> None:
 
 async def test_repeat_invocations_are_distinct_turns(tmp_path: Path) -> None:
     # The flow dedups on message_id, so two invocations must not collide.
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(8496, store)
     try:
         await _post(8496, "assistant", THREAD_PAYLOAD)
@@ -203,7 +203,7 @@ async def test_repeat_invocations_are_distinct_turns(tmp_path: Path) -> None:
 async def test_default_reaches_the_only_agent_there_is(tmp_path: Path) -> None:
     # A single-agent deployment should not have to spell its agent's name in the
     # URL it registers with the platform.
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(8496, store, agents=("assistant",))
     try:
         status, _ = await _post(8496, "default", THREAD_PAYLOAD)
@@ -216,7 +216,7 @@ async def test_default_reaches_the_only_agent_there_is(tmp_path: Path) -> None:
 
 
 async def test_default_follows_agent_name_when_several_agents_run(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(
         8497, store, agents=("support", "assistant"), default_agent="assistant",
     )
@@ -233,7 +233,7 @@ async def test_default_follows_agent_name_when_several_agents_run(tmp_path: Path
 async def test_default_with_no_agent_to_resolve_to_is_refused(tmp_path: Path) -> None:
     # Several agents and none of them named as the default: guessing an owner
     # would run someone's command as the wrong bot.
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(
         8498, store, agents=("support", "assistant"), default_agent="ghost",
     )
@@ -249,7 +249,7 @@ async def test_default_with_no_agent_to_resolve_to_is_refused(tmp_path: Path) ->
 
 async def test_an_agent_really_called_default_keeps_its_own_endpoint(tmp_path: Path) -> None:
     # The reserved word must not change what an existing registration means.
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(
         8499, store, token_owners=("default",), present="default",
         agents=("default", "assistant"), default_agent="assistant",
@@ -265,7 +265,7 @@ async def test_an_agent_really_called_default_keeps_its_own_endpoint(tmp_path: P
 
 
 async def test_default_still_has_to_prove_the_token(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(8500, store, agents=("assistant",))
     try:
         status, _ = await _post(8500, "default", {**THREAD_PAYLOAD, "token": "stolen"})
@@ -308,7 +308,7 @@ def test_a_direct_message_is_the_channel_named_for_its_two_people(
 async def test_only_the_agents_own_direct_message_counts_as_one(
     tmp_path: Path, channel_name: str, known: bool, kind: str,
 ) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(8624, store, agent_user_id=lambda agent: BOTS[agent] if known else "")
     try:
         await _post(8624, "assistant", {**DIRECT, "channel_name": channel_name})
@@ -319,7 +319,7 @@ async def test_only_the_agents_own_direct_message_counts_as_one(
 
 
 async def test_without_a_way_to_know_the_agent_any_direct_message_counts(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(8625, store, agent_user_id=None)
     try:
         await _post(8625, "assistant", {**DIRECT, "channel_name": f"{USER}__someone6else7entirely8here"})
@@ -330,7 +330,7 @@ async def test_without_a_way_to_know_the_agent_any_direct_message_counts(tmp_pat
 
 
 async def test_a_command_in_a_direct_message_runs_as_one(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(8622, store)
     try:
         await _post(8622, "assistant", DIRECT)
@@ -355,7 +355,7 @@ class PrivateScreen:
 
 
 async def test_a_direct_only_screen_opens_in_a_direct_message_and_nowhere_else(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat, screen = FakeChat(), PrivateScreen()
     screens = ScreenRegistry()
     screens.register(screen)
@@ -398,7 +398,7 @@ async def test_a_refused_screen_answers_privately_and_posts_nothing(
     """The refusal is the command's own answer — ephemeral, in the platform's
     shape for a command rather than for a click — and nothing reaches the
     conversation, which is the point of refusing."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat, screen = FakeChat(), PickyScreen()
     screens = ScreenRegistry()
     screens.register(screen)
@@ -419,7 +419,7 @@ async def test_a_refused_screen_answers_privately_and_posts_nothing(
 async def test_an_admitted_screen_is_posted_and_answers_with_nothing(
     tmp_path: Path,
 ) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat, screen = FakeChat(), PickyScreen()
     screens = ScreenRegistry()
     screens.register(screen)
@@ -442,7 +442,7 @@ async def test_the_log_records_the_command_but_not_its_text(
 ) -> None:
     """What was typed is the person's: the log keeps that a command ran, for whom
     and how long it was; the text itself only at DEBUG."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, _spy = await _server(8499, store)
     try:
         with caplog.at_level(logging.INFO, logger="crucible.interactions.dispatcher"):
@@ -459,7 +459,7 @@ async def test_the_log_records_the_command_but_not_its_text(
 async def test_the_receivers_answer_to_a_click_says_the_controls_label(tmp_path: Path) -> None:
     from crucible.store.base import InteractionRecord
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy = await _server(8496, store)
     try:
         await store.create_interaction(InteractionRecord(

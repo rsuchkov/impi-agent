@@ -1,7 +1,6 @@
 """Forgetting conversations by age, and the runtime's storage at startup."""
 
 import argparse
-import asyncio
 import logging
 import stat
 from datetime import datetime, timedelta, timezone
@@ -21,8 +20,9 @@ from crucible.runtimes.pi.storage import (
 )
 from crucible.session_retention import purge_idle
 from crucible.store.base import SessionRecord, idle_before
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from impi.config import ImpiSettings
+from tests.fakes.sql import run_sql
 
 
 async def test_idle_conversations_are_forgotten_record_and_files(tmp_path: Path) -> None:
@@ -32,14 +32,12 @@ async def test_idle_conversations_are_forgotten_record_and_files(tmp_path: Path)
         _env_file=None,  # pyright: ignore[reportCallIssue]
         data_dir=str(tmp_path / "data"),
     )
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         old, _ = await store.get_or_create("assistant", "old", "old", KIND_DM)
         fresh, _ = await store.get_or_create("assistant", "fresh", "fresh", KIND_DM)
         long_ago = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat(timespec="seconds")
-        await asyncio.to_thread(
-            store._conn.execute,
-            "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "old"),
+        await run_sql(store, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "old"),
         )
         sessions = settings.resolved_session_dir / "assistant"
         old_file = sessions / old.runtime_session_id / f"2026-01-01T00-00-00-000Z_{old.runtime_session_id}.jsonl"
@@ -83,13 +81,11 @@ async def test_the_engine_moves_old_memory_then_forgets_idle_conversations_at_st
         _env_file=None,  # pyright: ignore[reportCallIssue]
         data_dir=str(tmp_path / "data"), session_retention_days=30,
     )
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         old, _ = await store.get_or_create("assistant", "old", "old", KIND_DM)
         long_ago = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat(timespec="seconds")
-        await asyncio.to_thread(
-            store._conn.execute,
-            "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "old"),
+        await run_sql(store, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "old"),
         )
         agent_dir = settings.resolved_session_dir / "assistant"
         agent_dir.mkdir(parents=True)
@@ -145,13 +141,11 @@ def test_an_agent_directory_the_runtime_cannot_lock_in_is_an_error(
 async def test_a_forgotten_conversation_loses_its_own_tool_manifest_too(tmp_path: Path) -> None:
     from crucible.tool_manifests import forget_session_manifest, session_manifest_path
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         old, _ = await store.get_or_create("assistant", "old", "old", KIND_DM)
         long_ago = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat(timespec="seconds")
-        await asyncio.to_thread(
-            store._conn.execute,
-            "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "old"),
+        await run_sql(store, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "old"),
         )
         manifests = tmp_path / "tool-manifests"
         manifest = session_manifest_path(manifests, "assistant", old.runtime_session_id)
@@ -201,7 +195,7 @@ async def test_the_list_says_whether_a_conversation_s_memory_is_kept_whatever_ke
     from crucible.sessions_cli import cmd_list
 
     settings = Settings(_env_file=None, data_dir=str(tmp_path / "data"))  # pyright: ignore[reportCallIssue]
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         files, _ = await store.get_or_create("assistant", "files", "files", KIND_DM)
         noted, _ = await store.get_or_create("assistant", "noted", "noted", KIND_DM)
@@ -230,7 +224,7 @@ async def test_deleting_a_conversation_by_hand_takes_its_manifest_too(tmp_path: 
         _env_file=None,  # pyright: ignore[reportCallIssue]
         data_dir=str(tmp_path / "data"),
     )
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         record, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
         manifest = session_manifest_path(tmp_path / "data" / "tool-manifests", "assistant", record.runtime_session_id)
@@ -264,8 +258,7 @@ async def test_deleting_a_conversation_by_hand_takes_its_manifest_too(tmp_path: 
 
         idle, _ = await store.get_or_create("assistant", "idle", "idle", KIND_DM)
         long_ago = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat(timespec="seconds")
-        await asyncio.to_thread(
-            store._conn.execute, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "idle"),
+        await run_sql(store, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "idle"),
         )
         (kept_until_idle,) = await files.save_many("assistant", "idle", [IncomingFile("b.pdf", b"b", "application/pdf", key="f2")])
         await cmd_purge_idle(settings, store, argparse.Namespace(days=30, agent=None))
@@ -302,11 +295,11 @@ async def test_startup_moves_the_former_directory_before_arranging_what_is_in_it
     former.mkdir(parents=True)
     flat = "2026-01-01T00-00-00-000Z_assistant--T1.jsonl"  # the side-by-side layout of old
     (former / flat).write_text("{}", encoding="utf-8")
-    store = SqliteSessionStore(str(tmp_path / "s.db"))
+    store = SqlStore(sqlite_url(str(tmp_path / "s.db")))
     try:
         await prepare_runtime_storage(settings, store)
     finally:
-        store.close_sync()
+        await store.close()
     assert (tmp_path / "sessions" / "assistant" / "assistant--T1" / flat).is_file()
     assert not (tmp_path / "pi-sessions").exists()
 
@@ -325,7 +318,7 @@ async def test_memory_is_forgotten_through_the_runtime_when_the_application_says
         forgotten.append((agent, runtime_session_id))
 
     settings = Settings(_env_file=None, data_dir=str(tmp_path / "data"))  # pyright: ignore[reportCallIssue]
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         record, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
         memory = settings.resolved_session_dir / "assistant" / record.runtime_session_id / "kept.jsonl"
@@ -342,15 +335,13 @@ async def test_memory_is_forgotten_through_the_runtime_when_the_application_says
 
         idle, _ = await store.get_or_create("assistant", "idle", "idle", KIND_DM)
         long_ago = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat(timespec="seconds")
-        await asyncio.to_thread(
-            store._conn.execute, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "idle"),
+        await run_sql(store, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "idle"),
         )
         await cmd_purge_idle(settings, store, argparse.Namespace(days=30, agent=None), forget=forget)
         assert forgotten[-1] == ("assistant", idle.runtime_session_id)
 
         older, _ = await store.get_or_create("assistant", "older", "older", KIND_DM)
-        await asyncio.to_thread(
-            store._conn.execute, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "older"),
+        await run_sql(store, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (long_ago, "older"),
         )
         await prepare_runtime_storage(settings.model_copy(update={"session_retention_days": 30}), store, forget=forget)
         assert forgotten[-1] == ("assistant", older.runtime_session_id) and await store.list("assistant") == []
@@ -378,12 +369,12 @@ async def test_a_conversation_whose_memory_cannot_be_forgotten_keeps_its_record_
         forgotten.append(runtime_session_id)
 
     settings = Settings(_env_file=None, data_dir=str(tmp_path / "data"))  # pyright: ignore[reportCallIssue]
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         long_ago = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat(timespec="seconds")
         for agent, conversation in (("remote", "old"), ("remote", "older"), ("assistant", "old")):
             await store.get_or_create(agent, conversation, conversation, KIND_DM)
-        await asyncio.to_thread(store._conn.execute, "UPDATE sessions SET last_active = ?", (long_ago,))
+        await run_sql(store, "UPDATE sessions SET last_active = ?", (long_ago,))
         with caplog.at_level(logging.WARNING):
             gone = await purge_idle(settings.resolved_session_dir, store, days=30, forget=forget)
         assert [r.agent for r in gone] == ["assistant"] and len(forgotten) == 1
@@ -407,7 +398,7 @@ async def test_memory_kept_out_of_reach_is_listed_and_forgotten_as_its_keeper_sa
     from crucible.sessions_cli import cmd_delete, cmd_list
 
     settings = Settings(_env_file=None, data_dir=str(tmp_path / "data"))  # pyright: ignore[reportCallIssue]
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     asked: list[str] = []
     try:
         kept, _ = await store.get_or_create("remote", "kept", "kept", KIND_DM)

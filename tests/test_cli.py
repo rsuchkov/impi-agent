@@ -1,6 +1,9 @@
 """Offline tests for the `impi` CLI: non-interactive `agent add` against temp
 dirs with the network provisioning stubbed out."""
 
+import asyncio
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -170,14 +173,19 @@ def test_ws_add_service_rejects_bad_names(_isolated_env):
 def _task_db(tmp_path, monkeypatch):
     """A throwaway engine database with one conversation the CLI can schedule in."""
     from crucible.ports.chat.types import KIND_DM
-    from crucible.store.sqlite import SqliteSessionStore
+    from crucible.store.sql import SqlStore, sqlite_url
 
     monkeypatch.setenv("DOTENV_PATH", "/dev/null")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SCHEDULER_TIMEZONE", "Europe/Belgrade")
-    store = SqliteSessionStore(tmp_path / "impi.db")
-    store.get_or_create_sync("assistant", "ch1", "dm1", KIND_DM, "u1")
-    store.close_sync()
+    async def one_conversation() -> None:
+        store = SqlStore(sqlite_url(tmp_path / "impi.db"))
+        try:
+            await store.get_or_create("assistant", "ch1", "dm1", KIND_DM, "u1")
+        finally:
+            await store.close()
+
+    asyncio.run(one_conversation())
 
 
 def test_task_add_echoes_the_next_fire_times(tmp_path, monkeypatch, capsys) -> None:
@@ -222,7 +230,7 @@ def test_a_schedule_that_does_not_parse_is_a_message_not_a_traceback(
 
 def test_task_run_now_only_asks_the_engine(tmp_path, monkeypatch, capsys) -> None:
     # The CLI container has no gateways: it moves the schedule, the engine runs it.
-    from crucible.store.sqlite import SqliteSessionStore
+    from crucible.store.sql import SqlStore, sqlite_url
 
     _task_db(tmp_path, monkeypatch)
     cli.main([
@@ -233,13 +241,16 @@ def test_task_run_now_only_asks_the_engine(tmp_path, monkeypatch, capsys) -> Non
 
     assert cli.main(["task", "run-now", "digest"]) == 0
 
-    store = SqliteSessionStore(tmp_path / "impi.db")
-    try:
-        task = store.find_task_sync("assistant", "digest")
-        assert task is not None and task.due_at is not None
-        assert store.list_runs_sync(task.id) == []  # nothing ran here
-    finally:
-        store.close_sync()
+    async def read_back() -> None:
+        store = SqlStore(sqlite_url(tmp_path / "impi.db"))
+        try:
+            task = await store.find_task("assistant", "digest")
+            assert task is not None and task.due_at is not None
+            assert await store.list_runs(task.id) == []  # nothing ran here
+        finally:
+            await store.close()
+
+    asyncio.run(read_back())
 
 
 def test_task_status_tells_an_untouched_database_apart(tmp_path, monkeypatch, capsys) -> None:
@@ -638,3 +649,36 @@ def test_runtime_login_runs_the_clis_login_for_a_claude_agent_and_refuses_for_pi
     assert cli.main(["runtime", "login", "plain"]) == 2
     assert not ran and "plain runs on pi; pi signs in once for every agent, with /login" in capsys.readouterr().err
     assert cli.main(["runtime", "login", "nobody"]) == 2
+
+
+def test_store_migrate_moves_the_inventory_back_and_forward(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("DOTENV_PATH", "/dev/null")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    assert cli.main(["store", "migrate"]) == 0
+    assert "moved from revision base to 0001" in capsys.readouterr().out
+    assert cli.main(["store", "migrate"]) == 0
+    assert "at revision 0001; nothing to do" in capsys.readouterr().out
+    monkeypatch.setattr("builtins.input", lambda _prompt: "n")
+    assert cli.main(["store", "migrate", "--to", "base"]) == 1  # back drops data: asked, and refused
+    assert "cancelled" in capsys.readouterr().out
+    assert cli.main(["store", "migrate", "--to", "base", "--yes"]) == 0
+    assert "moved from revision 0001 to base" in capsys.readouterr().out
+    with closing(sqlite3.connect(tmp_path / "impi.db")) as conn:
+        tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert "sessions" not in tables
+
+
+def test_store_migrate_names_the_revisions_it_knows(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("DOTENV_PATH", "/dev/null")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    assert cli.main(["store", "migrate", "--to", "9999"]) == 1
+    assert "no revision '9999': the revisions are 0001, or base" in capsys.readouterr().err
+
+
+def test_store_migrate_on_mongo_says_it_has_no_revisions(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("DOTENV_PATH", "/dev/null")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STORE_BACKEND", "mongo")
+    monkeypatch.setenv("DB_URL", "mongodb://localhost:1/?serverSelectionTimeoutMS=100")
+    assert cli.main(["store", "migrate"]) == 1
+    assert "the mongo inventory has no schema revisions" in capsys.readouterr().err

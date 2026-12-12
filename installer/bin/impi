@@ -147,6 +147,7 @@ impi — manage your impi deployment
                            scheduled and recurring work
   impi sessions list|delete|purge-idle   conversation memory
   impi connections key     a new sealing key for connected accounts (old ones keep opening)
+  impi store migrate [--to REV|base] [--yes]   move the inventory's tables to a revision
   impi ward init|unlock|status|set|ls|rm|policy|grants|revoke|rotate|audit|cert
                            the secret broker (see docs/secrets.md)
   impi ward unlock --from ~/.impi/ward-recovery.txt   open it without typing keys
@@ -576,6 +577,8 @@ cmd_doctor() {
     # shellcheck disable=SC2016  # the body is Python, not shell.
     compose run --rm -T impi python3 -c '
 import asyncio
+import re
+from sqlalchemy.engine import make_url
 from crucible.store import open_store
 from impi.config import load_settings
 
@@ -585,7 +588,16 @@ name = settings.resolved_db_name
 # Kept as two things rather than glued into one URI: a connection string may
 # already carry a query, and appending a database name after it prints
 # something that is not an address anybody could use.
-where = f"{name} at {settings.db_url}" if settings.db_url else name
+# A password in the URL is never printed (the sql overlay always puts one
+# there, and a mongo URL may carry one); on sql the URL names the database and
+# SQLAlchemy reads it as the engine will — a "/" in the password included.
+if backend == "sql":
+    where = make_url(settings.db_url).render_as_string(hide_password=True)
+elif settings.db_url:
+    masked = re.sub(r"(//[^/@:]*):[^/@]*@", r"\1:***@", settings.db_url)
+    where = f"{name} at {masked}"
+else:
+    where = str(name)
 
 
 async def main():
@@ -676,6 +688,7 @@ case "${1:-}" in
     task)      shift; compose run --rm impi impi task "$@" ;;
     sessions)  shift; compose run --rm impi impi sessions "$@" ;;
     connections) shift; compose run --rm impi impi connections "$@" ;;
+    store)     shift; compose run --rm impi impi store "$@" ;;
     # `init` is the broker's own one-time ceremony and belongs inside its
     # container. Every other verb is `ward-admin`, the secret tool's operator
     # CLI: it runs in the engine's container because that is where the operator

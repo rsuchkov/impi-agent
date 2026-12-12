@@ -16,7 +16,7 @@ from crucible.interactions import (
 from crucible.interactions.pending_ui import PendingUiRequests
 from crucible.interactions.service import InteractionService
 from crucible.ports.chat.types import KIND_DM, KIND_THREAD, Action, ConversationRef
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.fake_chat import FakeChat
 from tests.fakes.presence import presence_of
 
@@ -34,7 +34,7 @@ class FakePoster(FakeChat):
 
 
 async def test_widget_service_registers_and_posts(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     try:
         rec, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD)
@@ -57,7 +57,7 @@ async def test_widget_service_registers_and_posts(tmp_path: Path) -> None:
 
 
 async def test_widget_service_select_posts_one_dropdown(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     try:
         rec, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD)
@@ -78,7 +78,7 @@ async def test_widget_service_select_posts_one_dropdown(tmp_path: Path) -> None:
 
 
 async def test_widget_service_returns_false_for_unknown_session(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         svc = InteractionService(presence_of(FakePoster()), store, store, store, callback_url="http://x/interact")
         assert await svc.ask("assistant", "no-such-session", "q", ["a", "b"]) is False
@@ -115,7 +115,7 @@ async def _integrations(
 
 
 async def test_click_feeds_choice_back_into_conversation(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     svc = InteractionService(presence_of(poster), store, store, store, callback_url="http://x/interact")
     server, spy, _pending = await _integrations(8471, store)
@@ -145,7 +145,7 @@ async def test_click_feeds_choice_back_into_conversation(tmp_path: Path) -> None
 
 async def test_select_pick_feeds_selected_option_back(tmp_path: Path) -> None:
     # A dropdown pick arrives as context.selected_option (MM adds it), not value.
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     svc = InteractionService(presence_of(poster), store, store, store, callback_url="http://x/interact")
     server, spy, _pending = await _integrations(8473, store)
@@ -171,7 +171,7 @@ async def test_select_pick_feeds_selected_option_back(tmp_path: Path) -> None:
 async def test_blocking_click_resolves_pending_and_skips_sink(tmp_path: Path) -> None:
     # A blocking UI request's click resolves the waiting Future (the paused turn
     # continues) and must NOT feed a synthetic message into the sink.
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy, pending = await _integrations(8474, store)
     try:
         fut = pending.register("tok1", method="confirm", agent="assistant", conversation_id="dm1")
@@ -192,7 +192,7 @@ async def test_blocking_click_resolves_pending_and_skips_sink(tmp_path: Path) ->
 
 
 async def test_click_with_used_token_is_benign(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server, spy, _pending = await _integrations(8472, store)
     try:
         async with aiohttp.ClientSession() as s:
@@ -210,7 +210,7 @@ async def test_click_with_used_token_is_benign(tmp_path: Path) -> None:
 # --- workspace pickers ---------------------------------------------------------
 
 async def test_user_picker_posts_a_server_fed_menu(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     svc = InteractionService(presence_of(poster), store, store, store, callback_url="http://x/interact")
     try:
@@ -225,7 +225,7 @@ async def test_user_picker_posts_a_server_fed_menu(tmp_path: Path) -> None:
 
 
 async def test_picked_person_reaches_the_agent_as_a_name(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     svc = InteractionService(presence_of(poster), store, store, store, callback_url="http://x/interact")
     spy = SinkSpy()
@@ -261,7 +261,7 @@ async def test_the_log_does_not_replay_the_click(
 ) -> None:
     """The token in the action context is what authorizes the click; the log
     names the card by its first characters and never the whole credential."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     svc = InteractionService(presence_of(poster), store, store, store, callback_url="http://x/interact")
     server, _spy, _pending = await _integrations(8479, store)
@@ -309,7 +309,7 @@ async def test_what_a_screen_tells_the_clicker_alone_comes_back_as_an_ephemeral_
 
 
 async def test_a_click_comes_back_through_the_gateway_the_widget_was_posted_on(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     svc = InteractionService(presence_of(poster), store, store, store, callback_url="http://x/interact")
     slack_chat = object()
@@ -336,7 +336,7 @@ async def test_a_widget_and_a_form_go_through_the_gateway_the_conversation_last_
     on its default — and a form's submission comes back the same way."""
     from crucible.ports.chat.types import Form, FormField
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     mattermost, slack = FakePoster(), FakePoster()
     svc = InteractionService(
         presence_of(mattermost, gateways={"slack": slack}), store, store, store, callback_url="http://x/interact"
@@ -393,7 +393,7 @@ async def test_a_widget_asked_in_a_direct_message_answered_in_a_thread_goes_ther
     from crucible.ports.turn import TurnPlace
     from crucible.turns import TurnRegistry
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     turns = TurnRegistry()
     svc = InteractionService(presence_of(poster), store, store, store, callback_url="http://x/interact", places=turns)

@@ -14,7 +14,7 @@ from crucible.ports.agent.spec import Budget
 from crucible.ports.chat.types import KIND_DM, ConversationRef, IncomingMessage
 from crucible.ports.telemetry import BudgetHit
 from crucible.store.base import Store, UsageRecord, UsageSum
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 
 NOON = datetime(2026, 11, 6, 12, 0, tzinfo=timezone.utc)
 
@@ -60,7 +60,7 @@ def test_the_day_starts_at_midnight_utc() -> None:
 
 
 async def test_an_agent_and_a_person_are_held_to_the_days_budget_and_told_so(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     telemetry = _Telemetry()
     try:
         await store.add_usage(_spent("assistant", "u1", "2026-11-06T09:00:00+00:00", 800, 0.08))
@@ -93,7 +93,7 @@ async def test_an_agent_and_a_person_are_held_to_the_days_budget_and_told_so(tmp
 
 
 async def test_the_applications_rule_is_asked_after_the_budget_admits(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
 
     class _Own:
         def __init__(self) -> None:

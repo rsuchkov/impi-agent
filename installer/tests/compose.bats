@@ -574,3 +574,23 @@ _pi_auth_setup() {
     run migrate_pi_auth
     [ "$status" -eq 0 ] && [ -z "$output" ]
 }
+
+@test "the inventory on a relational server is its own axis" {
+    COMPOSE_ROOTLESS=0
+    COMPOSE_POSTGRES=1
+    run derive_compose_files slack
+    [ "$output" = "deploy/compose.yaml deploy/compose.postgres.yaml" ]
+    COMPOSE_POSTGRES=0
+    COMPOSE_MYSQL=1
+    run derive_compose_files codeploy
+    [ "$output" = "deploy/compose.yaml deploy/compose.mattermost.yaml deploy/compose.mysql.yaml" ]
+}
+
+@test "two inventories at once are refused" {
+    COMPOSE_ROOTLESS=0
+    COMPOSE_MONGO=1
+    COMPOSE_POSTGRES=1
+    run derive_compose_files slack
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"one inventory at a time"* ]]
+}

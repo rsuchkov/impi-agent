@@ -67,7 +67,7 @@ from crucible.skills import (
     unassign_skill,
 )
 from crucible.store import open_store
-from crucible.store.base import Store
+from crucible.store.base import SchemaRevisions, Store
 from impi import provisioning as prov
 from impi.agent_containers import RenderError, sync
 from impi.config import ImpiSettings, load_settings
@@ -1359,6 +1359,40 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     return _with_store(work)
 
 
+def _cmd_store_migrate(args: argparse.Namespace) -> int:
+    """Move the inventory's tables to a revision, on the database this engine
+    actually writes. The engine brings them to the newest on its own when it
+    first uses the store; this is for doing it ahead of a rollout, or for going
+    back before running an older version."""
+    async def work(store: Store) -> int:
+        if not isinstance(store, SchemaRevisions):
+            _fail(
+                f"the {_settings().store_backend} inventory has no schema revisions: "
+                "it brings itself up to date when the engine opens it"
+            )
+            return 1
+        if args.to is not None and await store.revision_is_behind(args.to) and not args.yes:
+            # Back is a revision's downgrade: the tables and columns the later
+            # ones made go, and their rows with them; base drops everything.
+            at = await store.schema_revision()
+            if not _confirm(f"Move the inventory from revision {at} back to {args.to}? "
+                            "What the later revisions made is dropped, rows and all.", False):
+                print("cancelled")
+                return 1
+        try:
+            before, after = await store.migrate_schema(args.to)
+        except ValueError as exc:
+            _fail(str(exc))
+            return 1
+        if before == after:
+            _ok(f"inventory schema at revision {after}; nothing to do")
+        else:
+            _ok(f"inventory schema moved from revision {before} to {after}")
+        return 0
+
+    return _with_store(work)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="impi", description="impi engine companion CLI"
@@ -1583,6 +1617,18 @@ def _build_parser() -> argparse.ArgumentParser:
     s_purge.add_argument("--days", type=int, required=True)
     s_purge.add_argument("--agent", default=None)
     s_purge.set_defaults(func=_cmd_sessions, run=_sessions_purge_idle)
+
+    store_cmd = sub.add_parser("store", help="the inventory's database")
+    store_sub = store_cmd.add_subparsers(dest="store_command", required=True)
+    s_migrate = store_sub.add_parser(
+        "migrate", help="move the schema to a revision — the newest by default (sqlite, sql)"
+    )
+    s_migrate.add_argument(
+        "--to", default=None, metavar="REVISION",
+        help="the revision to move to, forward or back; 'base' drops every table of the inventory",
+    )
+    s_migrate.add_argument("--yes", action="store_true", help="move back without asking")
+    s_migrate.set_defaults(func=_cmd_store_migrate)
 
     mm = sub.add_parser("mm", help="Mattermost helpers")
     mm_sub = mm.add_subparsers(dest="mm_command", required=True)

@@ -249,8 +249,8 @@ entitlements = GatewayEntitlements(spec_of, inner=McpScopeEntitlements(spec_of, 
 ```
 
 `store` is the engine's store: `McpGrants` (`mcp_auth_requests`, `mcp_grants`)
-for the authorization server and `McpTurns` (`mcp_turns`) for the hub, in
-SQLite and MongoDB alike. The authorization server is
+for the authorization server and `McpTurns` (`mcp_turns`) for the hub,
+on every backend alike. The authorization server is
 `crucible.mcp_authorization`, a module over the gateway and the connections
 (the gateway itself knows only the `Authorization` port). A tool of the
 application's is any object with `name`, `description`, `input_schema`,

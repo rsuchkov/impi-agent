@@ -40,7 +40,7 @@ from crucible.mcp_authorization import (
 )
 from crucible.ports.chat.gateway import MCP_SCOPE_READ
 from crucible.ports.telemetry import McpGrantChanged
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.connections import MemoryConnectionStore, MemoryLinkStore
 from tests.fakes.mcp_turns import MemoryMcpTurns
 from tests.test_connections import ALICE, Clock, FakeProvider
@@ -90,7 +90,7 @@ class World:
     callback: CallbackServer
     connections: Connections
     provider: FakeProvider
-    store: SqliteSessionStore
+    store: SqlStore
     links: MemoryLinkStore
     clock: Clock
     telemetry: Recorder
@@ -101,7 +101,7 @@ class World:
 @pytest.fixture
 async def world(tmp_path: Path) -> AsyncIterator[World]:
     clock, provider, telemetry, policy = Clock(), FakeProvider(), Recorder(), Policy()
-    store = SqliteSessionStore(tmp_path / "s.db")
+    store = SqlStore(sqlite_url(tmp_path / "s.db"))
     links = MemoryLinkStore()
     connections = Connections(
         connections=MemoryConnectionStore(), links=links, providers={"okta": provider},
@@ -477,7 +477,7 @@ async def test_a_consent_for_a_client_elsewhere_may_send_the_browser_to_its_addr
 
 async def test_with_several_providers_the_person_picks_one(tmp_path: Path) -> None:
     clock, okta, github = Clock(), FakeProvider(), FakeProvider()
-    store = SqliteSessionStore(tmp_path / "s.db")
+    store = SqlStore(sqlite_url(tmp_path / "s.db"))
     connections = Connections(
         connections=MemoryConnectionStore(), links=MemoryLinkStore(), providers={"okta": okta, "github": github},
         sealer=FernetSealer([new_sealing_key()]), clock=clock, poll_s=0.001,

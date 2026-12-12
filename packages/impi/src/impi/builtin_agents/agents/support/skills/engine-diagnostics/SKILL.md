@@ -33,8 +33,12 @@ You run inside the engine's own process tree, so:
   engine reported readiness, and which inventory it actually reached. That
   last one matters when the tasks or conversations an
   operator expects are simply not there: the inventory is a SQLite file by
-  default but can be a database on a server (`$IMPI_ROOT/docs/storage.md`), and
-  a setting that did not arrive leaves the engine reading an empty one.
+  default but can be a database on a server — PostgreSQL, MySQL or MongoDB
+  (`$IMPI_ROOT/docs/storage.md`) — and a setting that did not arrive leaves the
+  engine reading an empty one. The first start after an update to the
+  relational store adopts an old SQLite file and logs `store: adopting <file>,
+  made by an earlier version; a copy of it is at <copy>` — that copy is the
+  file as it was, kept beside it.
 - **Where each agent has a container of its own**, that agent's log is its own
   too: `impi agent logs <agent>`, not `impi logs`. The engine's log still has
   the engine's half of the story (a spawn refused, a host unreachable).
@@ -100,7 +104,35 @@ which in the first lines of `impi logs`:
 - `RUNTIME_CONFINEMENT` or `AGENTS_CONFINEMENT__<AGENT>` that is not
   `conversation`, `agent` or `off`;
 - an `INTEGRATIONS_SECRET` shorter than 16 characters or with characters
-  outside letters, digits, `-` and `_` (it is a segment of a URL).
+  outside letters, digits, `-` and `_` (it is a segment of a URL);
+- on `STORE_BACKEND=sql` (`$IMPI_ROOT/docs/storage.md`):
+  `the sql store backend needs a database URL with its driver (DB_URL)`;
+  `DB_URL should begin postgresql+asyncpg://, not postgresql://` (or
+  `mysql+asyncmy://`, `sqlite+aiosqlite://`): the driver is part of the URL;
+  `the sql store backend runs on sqlite, postgresql or mysql; 'postgres' is
+  none of them` — a `postgres://` URL, spelled `postgresql+asyncpg://`; `asyncpg is not
+  installed` (or `asyncmy`): the image lacks the `postgres`/`mysql` extra;
+  `DB_COLLECTION_PREFIX is for the mongo store backend`: on `sql` a database
+  of its own, or on PostgreSQL a role whose `search_path` is its own schema;
+- on its first store call rather than at start, with the same effect:
+  `this database already holds inventory tables … but no schema version` (a
+  server database that came from elsewhere — give the engine an empty one);
+  `the inventory's tables are at revision N, newer than this version knows`
+  (an update rolled back without moving the tables back — `impi store
+  migrate --to <its newest>` on the newer version first, engine stopped;
+  going back to v0.65 on a SQLite file needs none); `two conversations share one runtime session key` (an old
+  SQLite file: delete one of each pair with the version that made it);
+  `a value does not fit its column` (a key longer than 191 characters on a
+  server); `… holds a NUL character, which PostgreSQL cannot store`;
+  `another process has held the schema lock for 120 s; is a migration stuck?`
+  (another engine or `impi store migrate` is moving the tables — wait for it,
+  or find the one that hangs).
+
+`impi store migrate` moves the inventory's tables by hand; `--to base` and
+any step back drop what the later revisions made, rows and all, and ask first
+(`--yes` skips the question) — never suggest it as a way to "reset" anything
+without saying that. The secret broker adopts its own old file the same way
+and logs it in its own log (`impi logs ward`), not the engine's.
 
 After that same update a `ws` agent **starts every conversation afresh once**:
 its session keys changed shape. That is expected, not a lost volume — the

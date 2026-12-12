@@ -11,7 +11,7 @@ from crucible.ports.chat.types import KIND_DM
 from crucible.private_files import private_dir, private_file, write_private
 from crucible.runtimes.pi.hosts.local import LocalHost
 from crucible.runtimes.pi.spawn import SpawnRequest
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from crucible.tools.registry import ToolRegistry
 
 
@@ -54,7 +54,7 @@ def test_conversation_memory_is_the_owners_alone(tmp_path: Path) -> None:
 
 
 async def test_the_inventory_and_its_write_ahead_log_are_the_owners_alone(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
         assert _mode(tmp_path / "db.sqlite") == 0o600

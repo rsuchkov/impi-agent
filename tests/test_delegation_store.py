@@ -48,7 +48,7 @@ async def test_a_task_leaves_running_exactly_once(store: Store) -> None:
 async def test_a_table_from_before_the_trust_columns_is_widened_on_open(tmp_path) -> None:
     import sqlite3
 
-    from crucible.store.sqlite import SqliteSessionStore
+    from crucible.store.sql import SqlStore, sqlite_url
 
     path = tmp_path / "old.sqlite"
     with sqlite3.connect(path) as conn:
@@ -63,7 +63,7 @@ async def test_a_table_from_before_the_trust_columns_is_widened_on_open(tmp_path
             "INSERT INTO delegations VALUES ('old1', 'assistant', 'coder', 'c', 'c', 'dm', 'slack', 't', 'u', 'answered',"
             " '2026-11-06T10:00:00+00:00', '', '', '2026-11-06T10:01:00+00:00', 'ok', '', '')"
         )
-    store = SqliteSessionStore(path)
+    store = SqlStore(sqlite_url(path))
     try:
         old = await store.get_delegation("old1")
         assert old is not None and old.to_conversation_id == "" and old.trusted is False and old.replica == ""

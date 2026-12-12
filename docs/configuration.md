@@ -247,10 +247,10 @@ An agent is present only if its token is set; a tokenless profile is skipped.
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATA_DIR` | `data` | base dir for the inventory file, `pi` session dirs, logs |
-| `STORE_BACKEND` | `sqlite` | what kind of database holds the inventory: `sqlite` or `mongo` — see [storage.md](storage.md) |
-| `DB_NAME` | `""` | which one: a file path on `sqlite` (default `{DATA_DIR}/impi.db`), a database name on `mongo` (default `impi`) |
-| `DB_URL` | `""` | where the server is; required on `mongo`, unused on `sqlite`. Connection options (replica set, TLS, credentials) go in this URL |
-| `DB_COLLECTION_PREFIX` | `""` | on `mongo`, a prefix for every collection name, for a database shared with another engine or an application; letters, digits, `_` and `-`. Unused on `sqlite` |
+| `STORE_BACKEND` | `sqlite` | what kind of database holds the inventory: `sqlite` (a file), `sql` (PostgreSQL or MySQL, the same tables on a server) or `mongo` — see [storage.md](storage.md) |
+| `DB_NAME` | `""` | which one: a file path on `sqlite` (default `{DATA_DIR}/impi.db`), a database name on `mongo` (default `impi`); unused on `sql`, whose URL names its database |
+| `DB_URL` | `""` | where the server is: required on `sql` (`postgresql+asyncpg://…/<database>`, `mysql+asyncmy://…/<database>`) and `mongo`, unused on `sqlite`. Connection options (replica set, TLS, credentials) go in this URL |
+| `DB_COLLECTION_PREFIX` | `""` | on `mongo`, a prefix for every collection name, for a database shared with another engine or an application; letters, digits, `_` and `-`. Unused on `sqlite`, refused on `sql` (a database or schema of its own instead) |
 
 `DB_PATH` is the name `DB_NAME` had when SQLite was the only option and still
 works, so a deployment that set it keeps opening the same file.

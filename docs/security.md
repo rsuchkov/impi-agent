@@ -251,7 +251,7 @@ The honest summary, for an agent that has a shell:
 | another agent's profile and memory | yes | no | no |
 | another agent's broker certificate | yes | no | no |
 | the engine's `.env` (every chat token), with `read` | yes | no | no |
-| the engine's own environment, via `/proc/<pid>/environ` | yes — little in it under compose, where secrets stay in `conf/.env`; everything if the deployment puts them in the environment | no | no |
+| the engine's own environment, via `/proc/<pid>/environ` | yes — little in it under compose, where secrets stay in `conf/.env` (but the inventory's `DB_URL`, password included, when a postgres or mysql overlay is on); everything if the deployment puts them in the environment | no | no |
 | another process's tool token / session proof | yes | no | no |
 | the chat server directly (not through tools) | yes | yes | a co-deployed Mattermost: no; an external or hosted one is reachable by URL like any internet host |
 | the model provider's credential | yes, and rewrite it | read | read (shared) |
@@ -506,6 +506,7 @@ engine use it at every start.
 | a person's model-provider token, when a conversation runs on their account | the store, sealed, as every connected account; put on a request by the model proxy in the engine | the engine; never the agent's process |
 | people's connected accounts (access and refresh tokens, and a credential the person entered on the engine's form — once, in the form's body, over the TLS the operator terminates in front of `CONNECTIONS_PORT`, never through the chat) | the inventory, sealed with `CONNECTIONS_KEYS` (Fernet) | the engine; the database alone reads whose and which account and the userinfo fields kept beside it, not the tokens. The key is in `conf/.env`, so an unconfined agent with `read` has both — the tokens never enter an agent's process otherwise ([connections.md](connections.md)) |
 | the OAuth applications' secrets (`CONNECTION_CLIENT_SECRET__*`) | `conf/.env`, in the clear | the engine; an unconfined agent with `read` |
+| the inventory database's password, when it is on a server (PostgreSQL, MySQL, an authenticated MongoDB) | the overlay's `IMPI_POSTGRES_PASSWORD` / `IMPI_MYSQL_PASSWORD` / `IMPI_MYSQL_ROOT_PASSWORD` in `~/.impi/compose.env` on the host, in the clear; in `DB_URL` in the engine's environment, or in `conf/.env` for a database you run yourself | the engine; the engine's own agents, which inherit its environment; an unconfined agent with `read` or a shell. `impi doctor` prints the URL with the password masked. The database publishes no port to the host |
 
 The engine's own configuration is the soft spot of an unconfined agent: one
 file, every token, readable by any such agent with a shell. The broker exists

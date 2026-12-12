@@ -8,7 +8,6 @@ in the other fires an occurrence twice, and nothing else here would notice.
 """
 
 import asyncio
-import sqlite3
 from pathlib import Path
 
 from crucible.store.base import (
@@ -28,8 +27,9 @@ from crucible.store.base import (
     TaskRecord,
     TaskRunRecord,
 )
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from tests.conftest import StoreBackend
+from tests.fakes.sql import legacy_sqlite
 
 T0 = "2026-08-08T09:00:00+00:00"
 T1 = "2026-08-08T09:15:00+00:00"
@@ -453,12 +453,8 @@ async def test_a_run_table_from_before_replica_gets_the_column_on_open(tmp_path:
     """A SQLite file an earlier version made has no ``replica`` on its runs;
     opening the store adds it, and a run reads back whole."""
     path = tmp_path / "old.sqlite"
-    await SqliteSessionStore(path).close()
-    conn = sqlite3.connect(path)
-    conn.execute("ALTER TABLE task_runs DROP COLUMN replica")
-    conn.commit()
-    conn.close()
-    store = SqliteSessionStore(path)
+    legacy_sqlite(path, "ALTER TABLE task_runs DROP COLUMN replica")
+    store = SqlStore(sqlite_url(path))
     try:
         await store.create_task(_task())
         await store.claim_due(task_id="tsk_1", seen_due_at=T0, next_run_at=T1, due_at=T1,

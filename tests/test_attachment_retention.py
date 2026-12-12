@@ -1,7 +1,6 @@
 """A conversation's files live as long as the conversation: forgotten with it,
 or when it has been idle for the retention."""
 
-import asyncio
 import contextlib
 import os
 import time
@@ -17,13 +16,13 @@ from crucible.attachment_retention import (
 )
 from crucible.attachments import AttachmentStore, IncomingFile
 from crucible.ports.chat.types import KIND_DM
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
+from tests.fakes.sql import run_sql
 
 
-async def _age(store: SqliteSessionStore, conversation_id: str, days: int) -> None:
+async def _age(store: SqlStore, conversation_id: str, days: int) -> None:
     then = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
-    await asyncio.to_thread(
-        store._conn.execute, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (then, conversation_id),
+    await run_sql(store, "UPDATE sessions SET last_active = ? WHERE conversation_id = ?", (then, conversation_id),
     )
 
 
@@ -33,7 +32,7 @@ async def test_files_go_with_an_idle_conversation_an_old_orphan_and_nothing_else
     directory the engine has no conversation for goes once nothing has written
     to it for the retention."""
     files = AttachmentStore(tmp_path / "files", max_bytes=1024)
-    sessions = SqliteSessionStore(tmp_path / "db.sqlite")
+    sessions = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         await sessions.get_or_create("assistant", "live", "live", KIND_DM)
         await sessions.get_or_create("assistant", "idle", "idle", KIND_DM)
@@ -62,7 +61,7 @@ async def test_files_go_with_an_idle_conversation_an_old_orphan_and_nothing_else
 
 async def test_the_sweep_runs_now_and_every_period_and_a_retention_of_zero_does_not_run(tmp_path: Path) -> None:
     files = AttachmentStore(tmp_path / "files", max_bytes=1024)
-    sessions = SqliteSessionStore(tmp_path / "db.sqlite")
+    sessions = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     slept: list[float] = []
 
     async def sleep(seconds: float) -> None:

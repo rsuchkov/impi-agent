@@ -10,7 +10,8 @@ other cannot, today, and no setting here changes that.
 runtime session each maps to, scheduled tasks and their run history, the
 scheduler's heartbeat, approval windows and the ledger of what was asked,
 pending forms and unclicked widgets, the agent registry, and people's
-connected accounts. This is the part with a backend setting.
+connected accounts. This is the part with a backend setting: a SQLite file by
+default, or a PostgreSQL, MySQL or MongoDB server.
 
 **Conversation memory** is what an agent remembers. That belongs to the runtime,
 which keeps it as session files on disk — under `{DATA_DIR}/sessions/` in the
@@ -41,7 +42,7 @@ write, the process's to read. A pi agent has neither: pi's own files are the
 deployment's one `~/.pi/agent` (the login) and the conversation memory above.
 
 **On disk, both are the owner's alone.** The SQLite file (with its write-ahead
-log) is created 0600, the runtime's session directories 0700, the tool
+log, and the copy left beside it when an earlier version's file is adopted) is created 0600, the runtime's session directories 0700, the tool
 manifests 0600 (an agent's, and a conversation's own when it is entitled to
 less — forgotten with the conversation), attachments 0600 under 0700 directories — whatever the
 process's umask: a wider one found on disk is narrowed — the inventory and
@@ -69,23 +70,27 @@ long, record or no record.
 
 ## Choosing a backend
 
-| | SQLite (default) | MongoDB |
-|---|---|---|
-| where it lives | a file under `DATA_DIR` | a server |
-| extra dependency | none | `pymongo` (shipped in the engine image) |
-| extra container | none | one |
-| what it buys | nothing to run | the engine stops owning state it cannot lose |
+| | SQLite (default) | PostgreSQL / MySQL | MongoDB |
+|---|---|---|---|
+| `STORE_BACKEND` | `sqlite` | `sql` | `mongo` |
+| where it lives | a file under `DATA_DIR` | a server | a server |
+| extra dependency | none | `asyncpg` / `asyncmy` (shipped in the engine image) | `pymongo` (shipped in the engine image) |
+| extra container | none | one | one |
+| what it buys | nothing to run | the engine stops owning state it cannot lose | the same |
 
 SQLite is the right answer for a deployment that lives on one host and keeps a
 volume. It needs nothing installed, and `impi update` carries the file across a
-release untouched.
+release.
 
-MongoDB is the right answer when the engine should be replaceable: several
+A server is the right answer when the engine should be replaceable: several
 replicas, or a scheduler that may be rescheduled onto another node. Its value is
-not speed — the inventory is small and neither backend is a bottleneck — it is
-that no conversation, task or approval is lost when the container is.
+not speed — the inventory is small and no backend is a bottleneck — it is
+that no conversation, task or approval is lost when the container is. Which
+server is the one you already run: PostgreSQL and MySQL hold the very tables
+the SQLite file does (one relational store, on SQLAlchemy Core, for all three),
+MongoDB the same subjects as collections.
 
-### What MongoDB does not do
+### What a server does not do
 
 It does not make the deployment stateless. The agents still keep their memory in
 files, so a pod that can be moved needs those files to follow it — a volume that
@@ -96,30 +101,58 @@ conversation — unless the application hands the history back
 
 ## Turning it on
 
-At install time the installer asks. On a deployment that already runs, set the
-axis and bring the stack back up:
+At install time the installer asks about MongoDB. PostgreSQL and MySQL are an
+axis of their own, set in `compose.env` with the database's password (hex, so
+it needs no escaping in a URL), and the stack brought back up:
 
 ```sh
-# in ~/.impi/compose.env
+# in ~/.impi/compose.env — one inventory at a time
+IMPI_POSTGRES=1
+IMPI_POSTGRES_PASSWORD=<openssl rand -hex 24>
+# or
+IMPI_MYSQL=1
+IMPI_MYSQL_PASSWORD=<openssl rand -hex 24>
+IMPI_MYSQL_ROOT_PASSWORD=<openssl rand -hex 24>
+# or
 IMPI_MONGO=1
 ```
 
 ```sh
-impi restart
+impi start         # brings up the new database too; `restart` is the engine only
 impi doctor        # says which inventory the engine actually reached
 ```
 
-The overlay (`deploy/compose.mongo.yaml`) adds a `mongo` service on the
-deployment's own network, publishing nothing to the host, and points the engine
-at it. To use a database you already run, skip the overlay and set the settings
-directly in `conf/.env`:
+Each overlay (`deploy/compose.postgres.yaml`, `compose.mysql.yaml`,
+`compose.mongo.yaml`) adds its database service on the deployment's own
+network, publishing nothing to the host, and points the engine at it. To use a
+database you already run, skip the overlay and set the settings directly in
+`conf/.env`:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `STORE_BACKEND` | `sqlite` | what kind: `sqlite` or `mongo` |
-| `DB_NAME` | `""` | which one: a file path on `sqlite` (default `{DATA_DIR}/impi.db`), a database name on `mongo` (default `impi`) |
-| `DB_URL` | `""` | where the server is; required on `mongo`, unused on `sqlite` |
-| `DB_COLLECTION_PREFIX` | `""` | on `mongo`, a prefix for every collection name (`sessions` → `engine_sessions`); letters, digits, `_` and `-`. Unused on `sqlite` |
+| `STORE_BACKEND` | `sqlite` | what kind: `sqlite`, `sql` or `mongo` |
+| `DB_NAME` | `""` | which one: a file path on `sqlite` (default `{DATA_DIR}/impi.db`), a database name on `mongo` (default `impi`); unused on `sql`, whose URL names its database |
+| `DB_URL` | `""` | where the server is: required on `sql` and `mongo`, unused on `sqlite` |
+| `DB_COLLECTION_PREFIX` | `""` | on `mongo`, a prefix for every collection name (`sessions` → `engine_sessions`); letters, digits, `_` and `-`. Unused on `sqlite`, refused on `sql` |
+
+On `sql` the URL names the driver, which is fixed per server — asyncpg for
+PostgreSQL, asyncmy for MySQL — and the database:
+
+```sh
+DB_URL=postgresql+asyncpg://impi:<password>@db.internal:5432/impi
+DB_URL=mysql+asyncmy://impi:<password>@db.internal:3306/impi?allow_public_key_retrieval=true
+```
+
+MySQL must be 8.0.13 or later. The engine makes its tables in that database on
+first use; the account needs to create, alter and drop tables there. Two
+engines on one server need a database each — or, on PostgreSQL, a role each
+whose search path is a schema of its own (`ALTER ROLE <user> SET search_path =
+<schema>`) — there is no table prefix.
+
+On a server a key — a conversation's id, a task's name, a token — holds at
+most 191 characters (an index on MySQL's four-byte text stays within its
+limit), and PostgreSQL stores no NUL character in text; either is refused
+with a sentence naming it rather than written cut. SQLite checks neither.
 
 Three keys, and the first decides what the second means. Anything else a
 backend needs goes in `DB_URL`, which is where a connection string already
@@ -129,7 +162,7 @@ carries a replica set, TLS or credentials:
 DB_URL=mongodb://user:pass@a:27017,b:27017/?replicaSet=rs0&tls=true
 ```
 
-The fourth is for a database that is not this engine's alone — shared with
+On `mongo`, the fourth is for a database that is not this engine's alone — shared with
 another engine, or with an application's own collections — and is empty by
 default, so an existing deployment keeps its collection names. Set it before
 the first start: changing it later is the same as switching backends (below),
@@ -141,27 +174,84 @@ works — a deployment that set it keeps opening the same file — but rename it
 on a server backend a key called `DB_PATH` names a database, which reads as a
 mistake even when it is not.
 
-A backend name that is not one of the two, or `mongo` without a URL, stops the
-engine at startup with a sentence saying so. That is on purpose: the failure
+A backend name that is not one of the three, `sql` or `mongo` without a URL,
+a `sql` URL without its driver (`postgresql://…` rather than
+`postgresql+asyncpg://…`) or of a database it does not run on (`postgres://`
+is one: the name is `postgresql`), or a driver the image does not have, stops
+the engine at startup with a sentence saying so. Two engines starting at once
+on one server migrate one after the other under the database's lock; one that
+waits for it longer than two minutes gives up, saying so. That is on purpose: the failure
 this replaces is an engine that quietly opens a SQLite file nobody writes and
 reports an empty stand.
 
+## Upgrading and going back
+
+The relational store keeps its tables at numbered revisions (Alembic, run from
+the engine — there is no `alembic.ini` to keep) and notes the one it is at in a
+table of its own, `crucible_schema_version`. On first use after an update it
+brings the database to the newest; nothing is asked of the operator.
+
+To move by hand — ahead of a rollout, or back before running an older
+version that knows fewer revisions:
+
+```sh
+impi store migrate                    # to the newest
+impi store migrate --to 0001          # to that revision, forward or back
+impi store migrate --to base --yes    # drop every table of the inventory, and its rows
+```
+
+Going back drops what the later revisions made, rows and all, so it asks
+first (`--yes` answers for a script). To roll back to a version that knows
+fewer revisions, go back while still on the newer one, with the engine
+stopped — a running engine checked its tables once and would go on querying
+columns that are gone — then roll back:
+
+```sh
+impi stop
+impi store migrate --to <the older version's newest>
+# then check out and start the older version
+```
+
+Going back to v0.65 on a SQLite file needs no `migrate` at all — it opens an
+adopted file as it is (below), and `--to base` would only delete the
+inventory. v0.65 knows no `sql` backend: a deployment on PostgreSQL or MySQL
+cannot go back to it without leaving that database.
+
+**A SQLite file from before the relational store** (v0.65 and earlier) has the
+tables and no revision. The engine adopts it on first use: it copies the file
+aside first (`impi.db.before-sql-<time>.bak`, 0600, beside it, and says so in
+the log), then remakes every table it knows in the new shape and fills it
+from the old one, so every row survives. Two tables get a key they did not
+have — `approval_audit` (`seq`) and `owed_notices` (`id`), which SQLite used to
+order by its hidden row number — filled in the order the file held them. A
+table it does not know (an application's own) is left as it was. The version
+before still opens an adopted file and can write to it, so `impi update`'s
+rollback works; a server database is never adopted — one that already has
+these tables and no revision is refused, as having come from somewhere else.
+
+An old file that holds two conversations on one runtime key (a former, lossy
+derivation collided them) is refused by name rather than adopted; delete one
+of each pair with the version that made the file (`impi sessions delete`
+there) and start again. Only a file no version since the runtime key became
+unique has opened can hold such a pair.
+
 ## Switching an existing deployment
 
-There is no migration. Switching backends starts from an empty inventory: the
-conversations are still in the chat platform and the agents still have their
-memory, but scheduled tasks, approval windows, the ledger and connected
-accounts do not come across. Recreate the tasks (`impi task add`), re-approve
-what needs it, and expect everyone to connect their accounts again.
+There is no migration between backends. Switching starts from an empty
+inventory: the conversations are still in the chat platform and the agents
+still have their memory, but scheduled tasks, approval windows, the ledger and
+connected accounts do not come across. Recreate the tasks (`impi task add`),
+re-approve what needs it, and expect everyone to connect their accounts again.
 
 Switching back is the same in reverse — the SQLite file is left where it was, so
-setting `IMPI_MONGO=0` returns to whatever it last held.
+turning the overlay off returns to whatever it last held.
 
-## Collections
+## Tables and collections
 
-One per subject, named the way the SQLite tables are:
+One per subject, the same name on every backend — a table on SQLite, PostgreSQL
+and MySQL, a collection on MongoDB:
 
-| Collection | Holds |
+| Table / collection | Holds |
 |---|---|
 | `sessions` | conversation → runtime session |
 | `pending_interactions` | widgets awaiting a click (one-shot) |
@@ -177,22 +267,22 @@ One per subject, named the way the SQLite tables are:
 | `approval_audit` | the ledger of what was asked and how it came out |
 | `tool_traces` | one turn's tool calls — arguments and outcomes, never results — for the trace button (`TOOL_TRACE_AFTER=button`) and the http gateway's `GET /v1/traces/{token}`; `owner` is the http caller (realm/user) the record is read by, empty for a chat widget's |
 | `connections` | people's accounts connected at an OAuth provider, or a credential they entered: the tokens sealed (unreadable without the sealing key), whose and which account, when it was connected and last renewed (`renewed_at`) and what else the provider said of it (`account_extra`, JSON) readable; one per person and provider |
-| `connection_links` | connects started and not yet finished — single use, gone after ten minutes (a TTL index); `sign_in` marks a sign-in, which stores no connection |
+| `connection_links` | connects started and not yet finished — single use, gone after ten minutes (a TTL index; on the relational store purged when the next link is put); `sign_in` marks a sign-in, which stores no connection |
 | `mcp_auth_requests` | authorizations in progress at the MCP gateway's authorization server ([mcp-gateway.md](mcp-gateway.md)): what the client asked, who signed in, a digest of the code once consented — ten minutes, single use |
-| `mcp_grants` | the tokens that server issued, as digests (access, refresh and the refresh before it), with the subject, the client, the scopes, when it was last refreshed and the grant's end — twelve hours from the last refresh, a week from the sign-in at most (a TTL index) |
-| `mcp_turns` | the turns MCP clients' calls opened ([mcp-gateway.md](mcp-gateway.md)): which replica runs it, where it stands (state, step), what it answered (the agent's words, up to 100 000 characters) — read by every replica for a poll, a wait or a cancel; a running one kept a day from its last write, an ended one ten minutes (a TTL index; on SQLite purged when a turn ends and on every task call) |
+| `mcp_grants` | the tokens that server issued, as digests (access, refresh and the refresh before it), with the subject, the client, the scopes, when it was last refreshed and the grant's end — twelve hours from the last refresh, a week from the sign-in at most (a TTL index on MongoDB; on the relational store an expired row stays until the store's `purge_mcp_auth` runs, which nothing in the engine calls yet) |
+| `mcp_turns` | the turns MCP clients' calls opened ([mcp-gateway.md](mcp-gateway.md)): which replica runs it, where it stands (state, step), what it answered (the agent's words, up to 100 000 characters) — read by every replica for a poll, a wait or a cancel; a running one kept a day from its last write, an ended one ten minutes (a TTL index; on the relational store purged when a turn ends and on every task call) |
 | `usage` | what every turn cost at the model, as the runtime reported it — agent, person, when, tokens by kind, the dollar estimate — summed by day for the budgets (`runtime.budget`); rows older than `USAGE_RETENTION_DAYS` go at startup |
 | `delegations` | tasks agents handed one another: whose turn asked and from which conversation, whom it went to, the task, the person behind it, how it ended and what came back (`answer`, up to 20 000 characters); `trusted` says it went with no card to an agent the asker trusts |
 | `leases` | what runs in one process at a time: a gateway's connection (`gateway:<kind>:<agent>`), a replica's liveness (`replica:<id>`, the holder its address) |
 | `conversation_owners` | which replica serves which conversation; an owner whose `replica:` lease lapsed is replaced |
 
-The indexes are created on first use and are load-bearing rather than an
-optimisation: they are what makes a claimed occurrence unable to fire twice,
+The indexes are created on first use (the relational store's by its
+revisions) and are load-bearing rather than an optimisation: they are what makes a claimed occurrence unable to fire twice,
 a replayed message a no-op, and a second connect of one person to one
 provider a reconnect rather than a duplicate. A deployment that dropped them would not slow down,
 it would double-fire.
 
-One of them changed shape once: `sessions.runtime_session_id` became **unique**
+On MongoDB, one of them changed shape once: `sessions.runtime_session_id` became **unique**
 (a tool call names that key alone, so two conversations must never share one).
 Mongo will not change an index's options in place, so a deployment from before
 the change has to drop the plain index by hand before updating — the engine
@@ -205,6 +295,7 @@ db.sessions.dropIndex("runtime_session_id_1")
 ## What stays on SQLite regardless
 
 The secret broker keeps its own database — policies, windows and its ledger —
-and it is not affected by this setting. It is a separate process with a
+and it is not affected by this setting. It is the same relational store, on a
+file of its own, with its policies table beside the library's. It is a separate process with a
 different threat model, and its state is small, local and deliberately not
 shared. See [secrets.md](secrets.md).

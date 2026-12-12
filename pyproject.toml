@@ -564,6 +564,18 @@ forbidden_modules = ["pydantic_monty"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
+name = "Only the relational store and ward's own facet import the database libraries"
+type = "forbidden"
+source_modules = ["crucible", "impi", "ward"]
+ignore_imports = [
+    "crucible.store.sql.** -> sqlalchemy",
+    "crucible.store.sql.** -> alembic",
+    "ward.store -> sqlalchemy",
+]
+forbidden_modules = ["sqlalchemy", "alembic", "aiosqlite"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
 name = "Process scopes decide paths from ports — no runtime, chat or engine machinery"
 type = "forbidden"
 source_modules = ["crucible.process_scopes"]

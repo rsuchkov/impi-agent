@@ -11,6 +11,7 @@ import pytest
 from crucible.store.base import ConnectionLinkRecord, ConnectionRecord
 from tests.conftest import BACKENDS, backend_for
 from tests.fakes.connections import MemoryConnectionStore, MemoryLinkStore
+from tests.fakes.sql import run_sql
 
 T0 = "2026-10-10T12:00:00+00:00"
 T1 = "2026-10-10T12:00:30+00:00"
@@ -151,9 +152,9 @@ async def test_two_replicas_over_one_store_refresh_once(opened) -> None:
 async def test_sqlite_drops_links_nobody_came_back_for(tmp_path: Path) -> None:
     """Housekeeping of this backend (Mongo has a TTL index for it): a link past
     its time goes when the next one is put."""
-    from crucible.store.sqlite import SqliteSessionStore
+    from crucible.store.sql import SqlStore, sqlite_url
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         old = ConnectionLinkRecord(
             state_digest="old", owner="mattermost:u1", provider="gitlab", verifier_sealed="V",
@@ -161,8 +162,7 @@ async def test_sqlite_drops_links_nobody_came_back_for(tmp_path: Path) -> None:
         )
         await store.put_link(old)
         await store.put_link(replace(old, state_digest="new", expires_at="2999-01-01T00:00:00+00:00"))
-        rows = store._conn.execute("SELECT state_digest FROM connection_links").fetchall()
-        assert rows == [("new",)]
+        assert await run_sql(store, "SELECT state_digest FROM connection_links") == [("new",)]
     finally:
         await store.close()
 
@@ -190,7 +190,7 @@ async def test_a_connection_moves_to_another_owner_whole_and_never_over_one(conn
 async def test_a_connections_table_from_before_connected_at_gains_the_column_on_open(tmp_path: Path) -> None:
     import sqlite3
 
-    from crucible.store.sqlite import SqliteSessionStore
+    from crucible.store.sql import SqlStore, sqlite_url
 
     path = tmp_path / "old.sqlite"
     with sqlite3.connect(path) as conn:
@@ -202,7 +202,7 @@ async def test_a_connections_table_from_before_connected_at_gains_the_column_on_
             " lease_until TEXT NOT NULL DEFAULT '', PRIMARY KEY (owner, provider))"
         )
         conn.execute("INSERT INTO connections VALUES ('mattermost:u1', 'gitlab', 'A1', 'R1', ?, '7', 'alice', 'Alice', 'a@x', 'read_api', 'g1', 0, '')", (T2,))
-    store = SqliteSessionStore(path)
+    store = SqlStore(sqlite_url(path))
     try:
         old = await store.get_connection("mattermost:u1", "gitlab")
         assert old is not None and old.connected_at == "" and old.account_extra == ""

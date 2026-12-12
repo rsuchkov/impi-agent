@@ -3,6 +3,7 @@ the drivers, the profile built for the runtime an agent names, one pool for
 both, a conversation forgotten the way its runtime forgets, and what is refused
 rather than run other than its profile says."""
 
+import asyncio
 import dataclasses
 import socket
 from pathlib import Path
@@ -16,7 +17,7 @@ from crucible.runtimes.common.memory import conversation_memory_dir
 from crucible.runtimes.pi.errors import PiHostError
 from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.runtime import PiRuntime
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore
 from impi.app import App, build_app
 from impi.config import ImpiSettings as Settings
 from impi.runtimes import (
@@ -68,9 +69,9 @@ def _settings(tmp_path: Path, agents: dict[str, str] | None = None, **over: obje
     )
 
 
-def _close(app: App) -> None:
-    assert isinstance(app.sessions, SqliteSessionStore)
-    app.sessions.close_sync()
+async def _close(app: App) -> None:
+    assert isinstance(app.sessions, SqlStore)
+    await app.sessions.close()
 
 
 async def test_two_agents_on_two_runtimes_share_one_engine_and_one_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -103,7 +104,7 @@ async def test_two_agents_on_two_runtimes_share_one_engine_and_one_pool(tmp_path
         # The gateway's formatting hint reaches both the same way.
         assert coder.append_system_prompt == assistant.append_system_prompt
     finally:
-        _close(app)
+        await _close(app)
 
 
 async def test_a_question_about_an_agent_goes_to_its_runtime_and_a_live_turn_to_the_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,7 +123,7 @@ async def test_a_question_about_an_agent_goes_to_its_runtime_and_a_live_turn_to_
             pass
         assert app.runtime.stats().alive == 0
     finally:
-        _close(app)
+        await _close(app)
 
 
 async def test_narrowing_is_the_drivers_and_the_acp_driver_refuses_what_it_cannot_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -150,7 +151,7 @@ async def test_narrowing_is_the_drivers_and_the_acp_driver_refuses_what_it_canno
         with pytest.raises(TypeError, match="no runtime driver"):
             app.runtime.runtime_of_profile(object())  # type: ignore[arg-type]
     finally:
-        _close(app)
+        await _close(app)
 
 
 async def test_an_agent_asking_for_what_its_runtime_has_not_is_not_started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
@@ -162,7 +163,7 @@ async def test_an_agent_asking_for_what_its_runtime_has_not_is_not_started(tmp_p
         assert "agent coder is not started: agent coder: runtime.loop_guard is not available on this runtime" in caplog.text
         assert "runtime.thinking 'minimal' is not available on this runtime" in caplog.text
     finally:
-        _close(app)
+        await _close(app)
 
 
 async def test_the_deployments_default_runtime_is_every_unnamed_agents(tmp_path: Path) -> None:
@@ -172,7 +173,7 @@ async def test_the_deployments_default_runtime_is_every_unnamed_agents(tmp_path:
         assert isinstance(unit.flow.profile, AcpProfile) and unit.spec.runtime == "claude"
         assert isinstance(app.runtime, RuntimeRouter) and isinstance(app.runtime.driver_for("assistant"), AcpRuntime)
     finally:
-        _close(app)
+        await _close(app)
 
 
 async def test_the_deployments_default_provider_and_model_are_its_default_runtimes_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
@@ -191,14 +192,14 @@ async def test_the_deployments_default_provider_and_model_are_its_default_runtim
         assert isinstance(assistant, PiProfile) and (assistant.provider, assistant.model) == ("openai-codex", "gpt-5.5")
         assert isinstance(coder, AcpProfile) and coder.model is None
     finally:
-        _close(app)
+        await _close(app)
     named = {"assistant": ASSISTANT_YAML, "coder": CODER_YAML + "  provider: openai-codex\n"}
     app = build_app(_settings(tmp_path / "named", named))
     try:
         assert [unit.spec.name for unit in app.units] == ["assistant"]
         assert "runtime.provider 'openai-codex': this runtime calls anthropic alone (leave it out, or name it)" in caplog.text
     finally:
-        _close(app)
+        await _close(app)
 
 
 def test_an_agent_on_another_runtime_with_a_container_of_its_own_is_not_started_and_the_rest_are(
@@ -213,7 +214,7 @@ def test_an_agent_on_another_runtime_with_a_container_of_its_own_is_not_started_
         assert [unit.spec.name for unit in app.units] == ["assistant"]
         assert "agent coder is not started: it runs on claude, which cannot run in a container of its own yet" in caplog.text
     finally:
-        _close(app)
+        asyncio.run(_close(app))
 
 
 def test_an_agent_on_another_runtime_is_not_told_to_sync_into_a_container(
@@ -227,7 +228,7 @@ def test_an_agent_on_another_runtime_is_not_told_to_sync_into_a_container(
         assert "agent assistant has no container of its own yet" in caplog.text
         assert "agent coder has no container" not in caplog.text
     finally:
-        _close(app)
+        asyncio.run(_close(app))
 
 
 async def test_an_agent_is_asked_of_the_runtime_it_runs_on_when_a_reload_could_not_move_it(
@@ -254,7 +255,7 @@ async def test_an_agent_is_asked_of_the_runtime_it_runs_on_when_a_reload_could_n
         assert app.runtime.has_memory("assistant", "assistant--c1") is True
         assert app.runtime.memory_updated_at("assistant", "assistant--c1") is not None
     finally:
-        _close(app)
+        await _close(app)
 
 
 async def test_outside_the_engine_a_conversation_is_forgotten_the_way_its_runtime_forgets(tmp_path: Path) -> None:

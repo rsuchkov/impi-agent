@@ -2,8 +2,8 @@
 
 Nothing here names an implementation: the `store` fixture hands over whichever
 backend the run is exercising, so a second one has to answer these the same way
-the first does. What is true only of SQLite — its file, its migrations, its
-pragmas — lives in test_sqlite_store.py.
+the first does. What is true only of the relational store — its files, its
+revisions, its dialects — lives in test_sql_store.py.
 """
 
 import re

@@ -5,12 +5,12 @@ from pathlib import Path
 from crucible.attachments import AttachmentStore
 from crucible.conversation_files import conversation_files_dir_lookup
 from crucible.ports.chat.types import KIND_DM
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 
 
 async def test_a_session_maps_to_its_own_conversations_directory_and_nobody_elses(tmp_path: Path) -> None:
     attachments = AttachmentStore(tmp_path / "files", max_bytes=1024)
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         # An id the store has to rename on disk: the lookup gives the name it
         # chose, which a caller deriving it would get wrong.
@@ -34,7 +34,7 @@ async def test_one_lookup_says_where_a_conversation_happens_and_for_whom(tmp_pat
     from crucible.conversation_files import conversation_lookup
 
     attachments = AttachmentStore(tmp_path / "files", max_bytes=1024)
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         record, _ = await store.get_or_create("assistant", "ch-9", "c1", KIND_DM, user_id="u-3")
         found = await conversation_lookup(attachments, store)("assistant", record.runtime_session_id)
@@ -52,7 +52,7 @@ async def test_one_lookup_says_where_a_conversation_happens_and_for_whom(tmp_pat
 async def test_the_lookup_says_what_kind_of_conversation_it_is(tmp_path: Path) -> None:
     from crucible.conversation_files import conversation_lookup
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         record, _ = await store.get_or_create("assistant", "ch-9", "c1", KIND_DM, user_id="u-3")
         found = await conversation_lookup(None, store)("assistant", record.runtime_session_id)
@@ -67,7 +67,7 @@ async def test_a_conversation_is_addressed_on_the_gateway_asked_for(tmp_path: Pa
     from crucible.ports.chat.types import KIND_THREAD
     from crucible.store.base import GatewayAddress
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         record, _ = await store.get_or_create("assistant", "portal:u1", "task-7", KIND_DM, user_id="u1")
         await store.set_gateway_address("assistant", "task-7", "slack", GatewayAddress("C1", "1700.1", KIND_THREAD))
@@ -94,7 +94,7 @@ async def test_the_tool_server_sees_the_place_the_turn_is_in_not_where_the_conve
     from crucible.ports.chat.types import KIND_THREAD
     from crucible.store.base import GatewayAddress
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         record, _ = await store.get_or_create("assistant", "portal:u1", "task-7", KIND_DM, user_id="u1", gateway="http")
         await store.set_gateway_address("assistant", "task-7", "http", GatewayAddress("portal:u1", "portal:task-7", KIND_DM))
@@ -122,7 +122,7 @@ async def test_a_thread_inside_a_direct_message_is_answered_in_the_thread_and_ac
     from crucible.ports.chat.types import KIND_THREAD
     from crucible.store.base import GatewayAddress, SessionRecord, gateway_addresses
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         record, _ = await store.get_or_create("assistant", "D1", "1700.1", KIND_THREAD, user_id="U1", gateway="slack")
         await store.set_gateway_address("assistant", "1700.1", "slack", GatewayAddress("D1", "1700.1", KIND_THREAD, direct=True))

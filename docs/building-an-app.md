@@ -14,7 +14,7 @@ runtime at all — an app on this library does not have to run agents.
 
 - **crucible provides**: the building blocks and cohesive wiring helpers —
   `GatewayFactory` (+ `GatewayConfig`), `InteractionWiring`, `ToolWiring`,
-  `PiRuntime`, `FsProfileStore` / `CompositeProfileStore`, `SqliteSessionStore`,
+  `PiRuntime`, `FsProfileStore` / `CompositeProfileStore`, `open_store` / `SqlStore`,
   `ProfileReloader`. Each helper takes a **neutral config** and knows nothing about
   your settings.
 - **your app provides**: the composition root (`build_app`/`run`), an
@@ -76,7 +76,7 @@ from crucible.interactions import AgentSink, InteractionWiring, MappingPresence
 from crucible.profiles import FsProfileStore
 from crucible.runtimes.pi import build_pi_profile
 from crucible.runtimes.pi.runtime import PiRuntime
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store import open_store
 from crucible.tools import ToolWiring, build_registry
 from my_app import my_tools  # your own tool module: each Tool class marked @tool
 
@@ -1140,7 +1140,7 @@ credential, is another user's credential.
   runtime memories. Wrap such a gateway in `LeasedGateway(gateway, store,
   name="gateway:slack:<agent>", owner="<host>:<pid>")` (`crucible.gateways`):
   it runs the gateway only while it holds the named lease in the store
-  (`ports.lease.Leases`, implemented by the sqlite and MongoDB stores,
+  (`ports.lease.Leases`, implemented by the relational and MongoDB stores,
   compare-and-swap), renews it every 10 s for 30 s, closes the connection when
   the lease is lost and queues up again; a replica that stops renewing — a
   crash, a rollout — is replaced within one lease. Sending needs no connection
@@ -1149,7 +1149,7 @@ credential, is another user's credential.
   runtime memory — such a turn starts over with the history
   (`HistorySource`), as a rescheduled pod does; a card waiting on the old
   holder expires with it. `impi` wraps its Mattermost and Slack gateways this
-  way; on one process with sqlite the lease is always its own.
+  way; on one process with a SQLite file the lease is always its own.
 - **Several engine processes, one conversation.** Beyond the connection, two
   things are one process's and not the store's: the runtime's memory of a
   conversation (its session files) and the questions a turn is waiting on (a

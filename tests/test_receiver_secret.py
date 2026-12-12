@@ -14,7 +14,7 @@ from crucible.interactions import (
     MappingPresence,
 )
 from crucible.interactions.pending_ui import PendingUiRequests
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.presence import presence_of
 from tests.test_commands import SinkSpy
 
@@ -42,7 +42,7 @@ async def _post(port: int, path: str, payload: dict) -> int:
 async def test_nothing_answers_off_the_secret_path(tmp_path: Path) -> None:
     """Bare paths, a wrong secret, a right secret on another endpoint's shape:
     all 403. Only the exact path the platform was handed reaches a handler."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server = await _server(8701, store, secret=SECRET)
     click = {"user_id": "u1", "context": {"token": "nope", "value": "Yes"}}
     try:
@@ -61,7 +61,7 @@ async def test_the_command_route_also_lives_under_the_secret(
 ) -> None:
     """A command off the path is refused by the guard, before the command token
     is even looked at; on the path it reaches the command handler."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server = await _server(8702, store, secret=SECRET)
     try:
         with caplog.at_level(logging.WARNING, logger="crucible.interactions.server"):
@@ -80,7 +80,7 @@ async def test_the_command_route_also_lives_under_the_secret(
 async def test_a_mismatch_is_logged_with_the_fix(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server = await _server(8703, store, secret=SECRET)
     try:
         with caplog.at_level(logging.WARNING, logger="crucible.interactions.server"):
@@ -95,7 +95,7 @@ async def test_a_mismatch_is_logged_with_the_fix(
 async def test_the_startup_log_masks_the_secret(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     with caplog.at_level(logging.INFO, logger="crucible.interactions.server"):
         server = await _server(8704, store, secret=SECRET)
     try:
@@ -110,7 +110,7 @@ async def test_the_startup_log_masks_the_secret(
 async def test_without_a_secret_the_bare_routes_answer_and_a_warning_is_logged(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     with caplog.at_level(logging.WARNING, logger="crucible.interactions.server"):
         server = await _server(8705, store, secret="")
     try:
@@ -127,7 +127,7 @@ async def test_the_right_secret_on_a_wrong_route_is_not_a_refusal_and_is_never_l
     """A GET on the right URL, a trailing slash, an unknown endpoint under the
     secret: aiohttp's 404/405, never a 403 — and the secret stays out of the log
     whatever happens."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server = await _server(8706, store, secret=SECRET)
     try:
         with caplog.at_level(logging.WARNING, logger="crucible.interactions.server"):
@@ -150,7 +150,7 @@ async def test_the_access_log_never_writes_the_secret(
 ) -> None:
     """aiohttp logs every request's path; on this receiver the path carries the
     secret, so the access log masks it."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server = await _server(8707, store, secret=SECRET)
     try:
         with caplog.at_level(logging.INFO, logger="aiohttp.access"):
@@ -168,7 +168,7 @@ async def test_a_refusal_names_the_setting_of_the_application_that_owns_the_rece
 ) -> None:
     """The broker reuses this receiver; its operator fixes WARD_CALLBACK_SECRET,
     not the engine's setting."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server = await _server(8709, store, secret=SECRET, secret_setting="WARD_CALLBACK_SECRET")
     try:
         with caplog.at_level(logging.WARNING, logger="crucible.interactions.server"):

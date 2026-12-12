@@ -421,10 +421,12 @@ class Settings(BaseSettings):
     # needs goes in the URL, which is where a connection string already carries
     # replica sets, TLS and credentials.
     #
-    # "sqlite" is a file under data_dir and needs nothing installed; "mongo"
-    # puts the inventory on a server instead, which is what a deployment wants
-    # when the process should not own state it cannot lose — several replicas,
-    # or a pod that can be rescheduled. Note what this does NOT externalise:
+    # "sqlite" is a file under data_dir; "sql" puts the same relational store
+    # on a PostgreSQL or MySQL server DB_URL names with its driver
+    # (postgresql+asyncpg://…, mysql+asyncmy://…, the driver from the
+    # postgres/mysql extra); "mongo" puts the inventory in MongoDB. A server is
+    # what a deployment wants when the process should not own state it cannot
+    # lose — several replicas, or a pod that can be rescheduled. Note what this does NOT externalise:
     # conversation memory is the runtime's own session files, so a stateless
     # engine still needs those to live somewhere. See docs/storage.md.
     store_backend: str = _SQLITE
@@ -432,10 +434,10 @@ class Settings(BaseSettings):
     # works, so a deployment that set it keeps opening the same file.
     db_name: str = Field(default="", validation_alias=AliasChoices("DB_NAME", "DB_PATH"))
     db_url: str = ""
-    # On a server backend, a prefix for every collection name — for a database
-    # shared with another engine or with an application's own collections.
-    # Empty keeps the plain names, so an existing deployment is untouched; a
-    # file backend ignores it.
+    # On mongo, a prefix for every collection name — for a database shared
+    # with another engine or with an application's own collections. Empty keeps
+    # the plain names, so an existing deployment is untouched; a file ignores
+    # it, and sql refuses it (a database or schema of its own instead).
     db_collection_prefix: str = ""
 
     # Files people attach in chat, and files agents send back. Off = attachments

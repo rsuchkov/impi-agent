@@ -1,5 +1,6 @@
 """Composition smoke: build_app wires everything from Settings, no network."""
 
+import asyncio
 import dataclasses
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from crucible.gateways.mattermost import MattermostChatClient, MattermostGateway
 from crucible.process_scopes import AgentProcessScopes
 from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.runtime import PiRuntime
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from impi.app import App, build_app
 from impi.config import ImpiSettings as Settings
 from impi.engine_tools import engine_tool_registry
@@ -67,7 +68,7 @@ def test_build_app_wires_the_graph(tmp_path: Path) -> None:
     assert isinstance(gateway._chat, MattermostChatClient)
     assert gateway._directory is app.registry
     assert (tmp_path / "data" / "impi.db").exists()
-    assert isinstance(app.sessions, SqliteSessionStore)
+    assert isinstance(app.sessions, SqlStore)
     assert app.tool_server is not None  # tools enabled by default
     # per-agent tool token + manifest path are injected into the profile env
     assert unit.flow._profile.env.get("TOOL_TOKEN")
@@ -75,7 +76,7 @@ def test_build_app_wires_the_graph(tmp_path: Path) -> None:
     # The manifest is a file, so it rides in env_files: a host with its own
     # filesystem is handed the content, not this side's path.
     assert unit.flow._profile.env_files["TOOL_MANIFEST"].endswith("assistant.json")
-    app.sessions.close_sync()
+    asyncio.run(app.sessions.close())
 
 
 def test_build_app_skips_agents_without_tokens(tmp_path: Path, monkeypatch) -> None:
@@ -91,14 +92,14 @@ def test_build_app_skips_agents_without_tokens(tmp_path: Path, monkeypatch) -> N
     # rides the MATTERMOST_TOKEN fallback.
     app = build_app(settings)
     assert [u.spec.name for u in app.units] == ["assistant"]
-    assert isinstance(app.sessions, SqliteSessionStore)
-    app.sessions.close_sync()
+    assert isinstance(app.sessions, SqlStore)
+    asyncio.run(app.sessions.close())
 
     monkeypatch.setenv("AGENTS_MM_TOKEN__DEVELOPER", "dev-token")
     app2 = build_app(settings)
     assert [u.spec.name for u in app2.units] == ["assistant", "developer"]
-    assert isinstance(app2.sessions, SqliteSessionStore)
-    app2.sessions.close_sync()
+    assert isinstance(app2.sessions, SqlStore)
+    asyncio.run(app2.sessions.close())
 
 
 def test_build_app_runs_a_headless_agent_with_no_gateway_and_gives_every_agent_the_engines_door(tmp_path: Path, monkeypatch) -> None:
@@ -141,8 +142,8 @@ def test_build_app_runs_a_headless_agent_with_no_gateway_and_gives_every_agent_t
         assert session_for("coder") == "per_conversation"
         assert app.tools is not None and GATEWAY_DELEGATION in app.tools.gateway_caps["coder"]
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
 
 
 def test_gate_tools_drops_tools_missing_a_capability() -> None:
@@ -193,8 +194,8 @@ def test_mattermost_agent_gets_only_the_envelope_note_and_builds_the_receiver(tm
     assert isinstance(profile, PiProfile)
     assert profile.append_system_prompt == "" and profile.envelope_note
     assert app.integrations is not None
-    assert isinstance(app.sessions, SqliteSessionStore)
-    app.sessions.close_sync()
+    assert isinstance(app.sessions, SqlStore)
+    asyncio.run(app.sessions.close())
 
 
 def test_skills_override_reaches_the_agent_profile(tmp_path: Path, monkeypatch) -> None:
@@ -206,8 +207,8 @@ def test_skills_override_reaches_the_agent_profile(tmp_path: Path, monkeypatch) 
     assert isinstance(profile, PiProfile)
     skill_dir = tmp_path / "agents-dir" / "agents" / "assistant" / "skills" / "note-taker"
     assert profile.skills == (str(skill_dir.resolve()),)
-    assert isinstance(app.sessions, SqliteSessionStore)
-    app.sessions.close_sync()
+    assert isinstance(app.sessions, SqlStore)
+    asyncio.run(app.sessions.close())
 
 
 def test_build_model_env_empty_for_subscription_mode(tmp_path: Path) -> None:
@@ -254,8 +255,8 @@ def test_an_agents_own_model_key_is_in_its_profile_env_and_in_no_other_agents(tm
         assert coder.env["LLM_API_KEY"] == "cloud-key"
         assert "LLM_API_KEY" not in assistant.env  # the deployment has none, and coder's is coder's
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
 
 
 def test_build_pi_extensions_bundles_engine_first_then_the_named_agents_extensions(
@@ -594,8 +595,8 @@ def test_a_missing_receiver_secret_is_minted_into_the_env_file(tmp_path: Path) -
         assert app.integrations is not None
         assert app.integrations._secret == minted
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
 
 
 async def test_a_slack_only_deployment_mints_no_secret(tmp_path: Path) -> None:
@@ -625,8 +626,8 @@ def test_only_the_engines_own_agent_inherits_the_whole_environment(
         assert assistant.inherit_all is False
         assert support.inherit_all is True
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
 
 
 SHELL_AGENT_YAML = """\
@@ -663,8 +664,8 @@ def test_agents_sharing_the_engines_process_with_a_shell_are_named_at_startup(
         assert "the engine's own, support's" in caplog.text
         assert "docs/security.md" in caplog.text
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
 
 
 def test_confined_agents_are_not_named_and_an_unconfined_one_is(
@@ -683,8 +684,8 @@ def test_confined_agents_are_not_named_and_an_unconfined_one_is(
         assert "agents beta run unconfined" in caplog.text
         assert "alpha=conversation" in caplog.text and "unconfined: beta" in caplog.text
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
 
 
 def test_one_agent_alone_in_the_engine_is_nobodys_neighbour(
@@ -696,8 +697,8 @@ def test_one_agent_alone_in_the_engine_is_nobodys_neighbour(
     try:
         assert "process space" not in caplog.text
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
 
 
 def test_shared_process_agents_is_about_shells_among_neighbours() -> None:
@@ -781,8 +782,8 @@ async def test_a_users_agent_is_confined_and_the_engines_own_is_not(
         assistant = await scopes.scope_for("assistant", None)
         assert assistant is not None and any(str(p).endswith("assistant") for p in assistant.readable)
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        await app.sessions.close()
 
 
 async def test_a_conversations_process_writes_its_own_attachments_directory(
@@ -810,8 +811,8 @@ async def test_a_conversations_process_writes_its_own_attachments_directory(
         stranger = await scopes.scope_for("assistant", "assistant--nobody")
         assert stranger is not None and stranger.env["AGENT_FILES_DIR"] == stranger.env["TMPDIR"]
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        await app.sessions.close()
 
 
 def test_an_agent_in_a_container_of_its_own_is_told_where_its_files_are(
@@ -834,8 +835,8 @@ def test_an_agent_in_a_container_of_its_own_is_told_where_its_files_are(
         assert isinstance(host, RemoteHost)
         assert host._files_root == (settings.resolved_attachments_dir / "assistant").resolve()
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
 
 
 def test_a_minted_receiver_secret_is_kept_on_the_next_start(tmp_path: Path) -> None:
@@ -863,8 +864,8 @@ def test_tool_approvers_reach_the_gate(tmp_path: Path) -> None:
         gate = app.tool_runner._tool_gate
         assert isinstance(gate, ToolGate) and gate._approvers == frozenset({"U1", "U2"})
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
 
 
 def test_the_engine_keeps_the_login_fresh(tmp_path: Path) -> None:
@@ -874,8 +875,8 @@ def test_the_engine_keeps_the_login_fresh(tmp_path: Path) -> None:
     try:
         assert isinstance(app.auth_refresher, AuthRefresher)
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
 
 
 def test_the_deployments_fallback_models_reach_every_agents_profile(tmp_path: Path, monkeypatch) -> None:
@@ -894,8 +895,8 @@ def test_the_deployments_fallback_models_reach_every_agents_profile(tmp_path: Pa
         profile = app.units[0].flow._profile
         assert isinstance(profile, PiProfile) and profile.fallback_models == ("other/big",)
     finally:
-        assert isinstance(app.sessions, SqliteSessionStore)
-        app.sessions.close_sync()
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
 
 
 def test_the_fallback_report_covers_running_agents_with_a_chain(tmp_path: Path) -> None:
@@ -1121,7 +1122,7 @@ async def test_an_engine_turn_goes_to_the_default_gateway_or_where_the_conversat
             self.turns.append((msgs, chat))
             return TurnOutcome.REPLIED
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     flow = Recording()
     mm, slack = FakeChat(), FakeChat()
     sinks = {"assistant": AgentSink(sink=MessageCoalescer(flow), gateways={"mattermost": mm, "slack": slack}, default="mattermost")}
@@ -1373,7 +1374,7 @@ def test_an_agent_with_tools_by_gateway_runs_its_conversations_entitled_and_the_
         assert flows["assistant"]._entitlements is not None and flows["assistant"]._conversation_profiles is not None
         assert flows["scribe"]._entitlements is None  # nothing to narrow: never asked
     finally:
-        app.sessions.close_sync()  # type: ignore[attr-defined]
+        asyncio.run(app.sessions.close())  # type: ignore[attr-defined]
 
 
 def test_impis_sinks_can_stop_a_turn_and_a_gateway_map_is_honoured_with_tools_off(tmp_path: Path) -> None:
@@ -1399,7 +1400,7 @@ def test_impis_sinks_can_stop_a_turn_and_a_gateway_map_is_honoured_with_tools_of
         assert isinstance(sink, StoppableSink)
         assert app.units[0].flow._entitlements is not None
     finally:
-        app.sessions.close_sync()  # type: ignore[attr-defined]
+        asyncio.run(app.sessions.close())  # type: ignore[attr-defined]
 
 
 def test_impi_hands_the_flow_the_conversations_received_files_for_its_captions(tmp_path: Path) -> None:
@@ -1407,7 +1408,7 @@ def test_impi_hands_the_flow_the_conversations_received_files_for_its_captions(t
     try:
         assert app.units[0].flow._received_files_of is not None
     finally:
-        app.sessions.close_sync()  # type: ignore[attr-defined]
+        asyncio.run(app.sessions.close())  # type: ignore[attr-defined]
 
 
 def test_the_network_line_says_what_is_reached_or_why_nothing_is_restricted() -> None:

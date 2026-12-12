@@ -327,13 +327,13 @@ async def test_not_connected_posts_the_connect_offer_and_the_connect_redraws_it(
     from crucible.interactions.pending_ui import PendingUiRequests
     from crucible.interactions.screens import ScreenRegistry
     from crucible.interactions.service import InteractionService
-    from crucible.store.sqlite import SqliteSessionStore
+    from crucible.store.sql import SqlStore, sqlite_url
     from impi.connections import RedrawOnConnect
     from impi.connections_screen import ConnectionsScreen
     from tests.fakes.fake_chat import FakeChat
     from tests.fakes.presence import presence_of
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     provider, chat, redraw = FakeProvider(), FakeChat(), RedrawOnConnect()
     service = Connections(
         connections=store, links=store, providers={"gitlab": provider},

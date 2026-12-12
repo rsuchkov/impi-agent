@@ -33,7 +33,7 @@ from crucible.interactions import (
 from crucible.interactions.pending_ui import CONFIRM_YES, PendingUiRequests
 from crucible.ports.chat.types import ACTION_SELECT
 from crucible.ports.replica import ClickKind, ForwardedClick, Replica
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.presence import presence_of
 
 APPROVER = "uid-roman"
@@ -165,7 +165,7 @@ async def test_a_click_on_another_replicas_question_is_handed_to_that_replica(tm
     so the click goes where the question is — and its answer comes back as if
     the question had been here. A token of our own, or of a replica that is
     gone, is answered here: retired."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     clicks = _Clicks(ForwardedClick.RESOLVED)
     dispatcher = _dispatcher(
         store, PendingApprovals(),
@@ -201,7 +201,7 @@ async def test_a_click_on_another_replicas_question_is_handed_to_that_replica(tm
 
 
 async def test_without_a_broker_an_approval_click_is_nobody_s(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         dispatcher = _dispatcher(store, None)
         assert await dispatcher.resolve_approval("tok-1", ANSWER_ONCE, APPROVER) is ApprovalOutcome.NOT_MINE
@@ -210,7 +210,7 @@ async def test_without_a_broker_an_approval_click_is_nobody_s(tmp_path: Path) ->
 
 
 async def test_the_dispatcher_forwards_to_the_registry(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     approvals = PendingApprovals()
     try:
         dispatcher = _dispatcher(store, approvals)
@@ -259,7 +259,7 @@ async def _click(port: int, token: str, value: str, user_id: str) -> dict:
 async def test_an_approver_s_click_answers_and_changes_no_message(tmp_path: Path) -> None:
     """The broker rewrites the card itself once it has the answer, so the
     callback response must leave the message alone rather than race it."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     approvals = PendingApprovals()
     server = await _receiver(8511, store, approvals)
     try:
@@ -278,7 +278,7 @@ async def test_an_approver_s_click_answers_and_changes_no_message(tmp_path: Path
 async def test_a_stranger_s_click_is_told_off_and_leaves_the_card_live(
     tmp_path: Path,
 ) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     approvals = PendingApprovals()
     server = await _receiver(8512, store, approvals)
     try:
@@ -298,7 +298,7 @@ async def test_a_stranger_s_click_is_told_off_and_leaves_the_card_live(
 
 
 async def test_a_click_on_a_dead_request_retires_the_buttons(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     server = await _receiver(8513, store, PendingApprovals())
     try:
         body = await _click(8513, "long-gone", ANSWER_ONCE, APPROVER)
@@ -311,7 +311,7 @@ async def test_a_click_on_a_dead_request_retires_the_buttons(tmp_path: Path) -> 
 async def test_a_window_picked_from_the_dropdown_reaches_the_broker(
     tmp_path: Path,
 ) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     approvals = PendingApprovals()
     server = await _receiver(8514, store, approvals)
     try:
@@ -343,7 +343,7 @@ class _People:
 
 
 async def test_a_click_is_judged_by_the_person_not_the_platform_id(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     approvals = PendingApprovals()
     try:
         dispatcher = _dispatcher(store, approvals, people=_People())

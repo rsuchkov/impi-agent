@@ -45,7 +45,7 @@ from crucible.store.base import (
     TaskRecord,
     TaskRunRecord,
 )
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 
 START = datetime(2026, 8, 8, 9, 0, tzinfo=timezone.utc)
 
@@ -173,7 +173,10 @@ async def _settle() -> None:
 
 @pytest.fixture
 async def store(tmp_path: Path):
-    opened = SqliteSessionStore(tmp_path / "db.sqlite")
+    opened = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    # Made before the test, not inside it: its first use creates the tables,
+    # and the loop tests time what runs in a few tens of milliseconds.
+    await opened.read_heartbeat()
     yield opened
     await opened.close()
 

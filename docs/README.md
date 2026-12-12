@@ -42,7 +42,7 @@ people. Keep them accurate to the code.
   each, and creating an agent from chat no longer finishing in chat), and the
   migration that is not optional.
 - **[storage.md](storage.md)** — where the engine's state lives: the inventory
-  (SQLite by default, MongoDB optionally) versus conversation memory, which is
+  (a SQLite file by default; PostgreSQL, MySQL or MongoDB optionally) versus conversation memory, which is
   the runtime's own files and does not move; how to switch, and what a switch
   does not carry across.
 - **[connections.md](connections.md)** — people's own accounts at an OAuth

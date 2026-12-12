@@ -9,7 +9,7 @@ from crucible.interactions.screens import ScreenState, state_from_context
 from crucible.ports.chat.types import KIND_DM
 from crucible.scheduler.admin import TaskAdmin
 from crucible.store.base import STATE_PAUSED, SchedulerHeartbeat
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from impi.task_screen import PAGE_SIZE, TaskScreen
 
 NOW = datetime(2026, 8, 7, 10, 0, tzinfo=timezone.utc)
@@ -22,7 +22,7 @@ class Clock:
 
 @pytest.fixture
 async def screen(tmp_path: Path):
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     record, _ = await store.get_or_create("assistant", "ch1", "dm1", KIND_DM, user_id="u1")
     admin = TaskAdmin(store, store, default_timezone="UTC", clock=Clock())
     yield (TaskScreen(store, admin, heartbeat=store, clock=Clock()),
@@ -204,7 +204,7 @@ async def test_with_scheduling_off_the_screen_says_so_instead_of_the_agent(
 ) -> None:
     # Unregistered, /tasks would reach an agent, which cannot read the schedule
     # and answers about it anyway. Registered-but-off, the command answers.
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     admin = TaskAdmin(store, store, default_timezone="UTC", clock=Clock())
     off = TaskScreen(store, admin, heartbeat=store, scheduler_enabled=False, clock=Clock())
 

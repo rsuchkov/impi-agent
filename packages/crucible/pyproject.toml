@@ -22,16 +22,35 @@ dependencies = [
     "ruamel.yaml>=0.18",
     "jsonschema>=4.23",
     "agent-client-protocol>=1.1,<2",
+    # The relational inventory (crucible.store.sql): one implementation on
+    # SQLAlchemy Core — no ORM — for SQLite, PostgreSQL and MySQL alike, its
+    # schema moved along by Alembic. SQLite is the default, so its async
+    # driver comes with the package; a server's driver is an extra.
+    "sqlalchemy[asyncio]>=2.0.36",
+    "aiosqlite>=0.20",
+    # Below 2: the revision walk goes through two of its private methods
+    # (crucible.store.sql.migrate), which a major version may change.
+    "alembic>=1.14,<2",
 ]
 
 [project.optional-dependencies]
 # A second inventory backend, for a deployment that wants its state outside the
-# pod. Optional because SQLite is the default and carries no dependency at all —
-# installing this is a choice, not a tax on everyone. 4.9 is the floor because
+# pod. Optional because SQLite is the default — installing this is a choice, not
+# a tax on everyone. 4.9 is the floor because
 # `AsyncMongoClient` arrives there; earlier releases have no async API in the
 # package, and the engine is async throughout.
 mongo = [
     "pymongo>=4.9",
+]
+# The relational inventory on a server: the driver SQLAlchemy reaches it with.
+postgres = [
+    "asyncpg>=0.30",
+]
+# MySQL's default authentication (caching_sha2_password) needs cryptography
+# in the driver.
+mysql = [
+    "asyncmy>=0.2.10",
+    "cryptography>=43.0",
 ]
 # People's own accounts at OAuth providers: their tokens are sealed at rest
 # with Fernet (crucible.connections.sealing). Optional for the same reason as

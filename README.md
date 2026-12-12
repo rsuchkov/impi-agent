@@ -46,7 +46,7 @@ conversations between people and agents — and between agents.
 - **A container per agent.** Optional: its own image, its own volumes, its own
   broker certificate. → [agent-containers.md](docs/agent-containers.md)
 - **State that need not live with the engine.** Conversations, schedules and
-  approvals in a SQLite file by default, or on a database of their own when the
+  approvals in a SQLite file by default, or on PostgreSQL, MySQL or MongoDB when the
   engine should be replaceable. → [storage.md](docs/storage.md)
 - **Files in both directions.** Attachments people send, files and screenshots
   agents send back. → [files.md](docs/files.md)

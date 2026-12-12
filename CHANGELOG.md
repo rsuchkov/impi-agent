@@ -6,7 +6,55 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **The inventory on PostgreSQL or MySQL.** `STORE_BACKEND=sql` with
+  `DB_URL=postgresql+asyncpg://…/<database>` or
+  `mysql+asyncmy://…/<database>` keeps the engine's tables on a server — the
+  same tables, written once: SQLite, PostgreSQL and MySQL are one relational
+  store now (`crucible.store.sql.SqlStore`, on SQLAlchemy Core), and adding
+  another such database is a dialect, not a backend. The drivers are the
+  `postgres` and `mysql` extras (in the engine image both, as `mongo` is);
+  `deploy/compose.postgres.yaml` and `compose.mysql.yaml` run the database
+  beside the engine (`IMPI_POSTGRES=1` or `IMPI_MYSQL=1` in `compose.env`,
+  with the password — one inventory overlay at a time, two are refused); a
+  URL without its driver, or a driver not installed,
+  stops the engine at startup with a sentence saying what to write.
+  `DB_COLLECTION_PREFIX` is refused on `sql` (a database or schema of its own
+  instead). MySQL 8.0.13 or later.
+- **Schema revisions.** The relational store keeps its tables at numbered
+  revisions (Alembic, run from the engine; version table
+  `crucible_schema_version`) and brings a database to the newest on first use.
+  `impi store migrate [--to <revision>|base]` moves it by hand, forward or
+  back, ahead of a rollout or before running an older version that knows
+  fewer revisions; going back drops what the later ones made and asks first
+  (`--yes`). Going back to v0.65 on a SQLite file needs none. On a server, two engines
+  starting at once migrate one after the other under the database's lock; a
+  key longer than 191 characters, or a NUL in text on PostgreSQL, is refused
+  in words. `impi doctor` masks a password in the inventory's URL (a mongo
+  URL's included).
+- `make test-postgres` and `make test-mysql` run the store's suite on a
+  throwaway server, as `make test-mongo` does.
+
+**Breaks:**
+
+- **A SQLite file is adopted on the first start** — the engine's, and the
+  secret broker's. A file from v0.65 or
+  earlier is copied aside (`<file>.before-sql-<time>.bak`, 0600, beside it,
+  named in the log), then every table of the inventory is remade in the
+  relational store's shape and filled from the old one; `approval_audit` gets
+  a `seq` key and `owed_notices` an `id`, in the order the file held their
+  rows. Every row survives, and v0.65 still opens and writes an adopted file,
+  so `impi update`'s rollback works.
+- **`crucible.store.sqlite` is gone.** For an application on crucible:
+  `SqliteSessionStore(path)` is `SqlStore(sqlite_url(path))`
+  (`crucible.store.sql`), or `open_store("sqlite", name=path)` as before; the
+  `*_sync` methods are gone — every facet is async only; an application's own
+  tables are made in `_create_app_tables(self, connection)`, given a
+  SQLAlchemy `Connection` after the library's tables are up to date, rather
+  than on `self._conn`. The store makes its tables on first use, not when it
+  is constructed, so a file with two conversations on one runtime key is
+  refused at the first call rather than at construction.
+- crucible depends on `sqlalchemy`, `aiosqlite` and `alembic`: a SQLite file
+  needs them as well.
 
 ## v0.65.0 — 2026-12-09
 

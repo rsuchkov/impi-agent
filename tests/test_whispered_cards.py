@@ -38,7 +38,7 @@ from crucible.ports.chat.types import (
     ConversationRef,
 )
 from crucible.store.base import GatewayAddress
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.dispatch import FakeDispatcher
 from tests.fakes.presence import presence_of
 from tests.fakes.slack import FakeWeb
@@ -368,7 +368,7 @@ async def _click(port: int, context: dict, user_id: str = "u9") -> dict:
 async def test_the_receiver_tells_the_verdict_of_a_whispered_card_in_the_click_s_reply(tmp_path: Path) -> None:
     """The card cannot be rewritten, so the reply is what says it — a line
     the clicker alone sees; a card in the open is left to its owner as before."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     approvals = PendingApprovals()
     server = await _receiver(8575, store, approvals)
     try:

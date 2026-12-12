@@ -1,0 +1,55 @@
+# Overlay: the inventory on PostgreSQL instead of a SQLite file — the same
+# relational store, on a server. An axis of its own, like compose.mongo.yaml;
+# use one inventory overlay, not two.
+#
+# What this buys is what the Mongo overlay buys, and no more: the ENGINE stops
+# owning the state it cannot afford to lose. Conversation memory stays in the
+# runtime's own session files under the agents' volumes. See docs/storage.md.
+#
+# The engine makes its tables on first use, in the database below, and keeps
+# them at its version from then on (`impi store migrate` moves them by hand).
+#
+# The password is the operator's to make and keep: set IMPI_POSTGRES_PASSWORD in
+# compose.env (`openssl rand -hex 24` — hex, so it needs no escaping in the URL
+# below). It is only used inside the deployment's network: the database is on
+# `default` and publishes nothing to the host. An operator who wants a shell
+# can `compose exec postgres psql -U impi`.
+
+services:
+  postgres:
+    image: docker.io/library/postgres:17
+    restart: unless-stopped
+    # Nothing published: see above. Adding a ports: line here puts the whole
+    # inventory on the host's network interface.
+    environment:
+      POSTGRES_USER: impi
+      POSTGRES_PASSWORD: "${IMPI_POSTGRES_PASSWORD:?set in compose.env, e.g. openssl rand -hex 24}"
+      POSTGRES_DB: impi
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    # Over TCP, not the socket: on its first start the image runs a temporary
+    # server on the socket only, which would pass before the real one is up.
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "impi", "-d", "impi"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  impi:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # What this overlay creates, and nothing else: the kind of database and
+      # where it is, the driver named in the URL.
+      STORE_BACKEND: sql
+      DB_URL: "postgresql+asyncpg://impi:${IMPI_POSTGRES_PASSWORD:?set in compose.env}@postgres:5432/impi"
+
+volumes:
+  postgres-data:

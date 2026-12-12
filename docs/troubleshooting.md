@@ -489,7 +489,7 @@ the source of truth — the runtime's own memory is: `pi`'s files under
 home with the engine's note of it under the same `sessions/` path; a
 deployment from before v0.62.0 finds its `pi-sessions/` moved there at the
 first start). The commands below read whichever
-backend the deployment configured, so they answer the same either way; see
+backend the deployment configured, so they answer the same whichever it is; see
 [storage.md](storage.md). To list or clean up sessions:
 
 ```bash
@@ -501,4 +501,4 @@ impi sessions purge-idle --days 30       # forget everything idle that long
 The library ships the same three commands as `python -m crucible.sessions_cli`,
 but that entry point resolves the database with `crucible`'s own default filename
 — against an impi deployment it opens a file nobody writes and reports an empty
-stand. Use `impi sessions`, or pass `--db`.
+stand. Use `impi sessions`, or pass `--db` (on `sql` it does nothing: `DB_URL` names the database).

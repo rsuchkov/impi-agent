@@ -1,0 +1,56 @@
+# Overlay: the inventory on MySQL instead of a SQLite file — the same
+# relational store, on a server. An axis of its own, like compose.mongo.yaml;
+# use one inventory overlay, not two.
+#
+# What this buys is what the Mongo overlay buys, and no more: the ENGINE stops
+# owning the state it cannot afford to lose. Conversation memory stays in the
+# runtime's own session files under the agents' volumes. See docs/storage.md.
+#
+# MySQL 8.0.13 or later: the store's text columns take their defaults as
+# expressions, and its exact (binary) collation is utf8mb4_0900_bin.
+#
+# The passwords are the operator's to make and keep: set IMPI_MYSQL_PASSWORD and
+# IMPI_MYSQL_ROOT_PASSWORD in compose.env (`openssl rand -hex 24` each — hex, so
+# they need no escaping in the URL below). The database is on `default` and
+# publishes nothing to the host. An operator who wants a shell can
+# `compose exec mysql mysql -u impi -p impi`.
+
+services:
+  mysql:
+    image: docker.io/library/mysql:8.4
+    restart: unless-stopped
+    # Nothing published: see above.
+    environment:
+      MYSQL_DATABASE: impi
+      MYSQL_USER: impi
+      MYSQL_PASSWORD: "${IMPI_MYSQL_PASSWORD:?set in compose.env, e.g. openssl rand -hex 24}"
+      MYSQL_ROOT_PASSWORD: "${IMPI_MYSQL_ROOT_PASSWORD:?set in compose.env, e.g. openssl rand -hex 24}"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    # Over TCP: the image's first start runs a temporary server on the socket
+    # only, which would answer before the real one is up.
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u impi --password=\"$$MYSQL_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  impi:
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      # What this overlay creates, and nothing else: the kind of database and
+      # where it is, the driver named in the URL. caching_sha2_password over a
+      # connection without TLS needs the server's key, fetched once.
+      STORE_BACKEND: sql
+      DB_URL: "mysql+asyncmy://impi:${IMPI_MYSQL_PASSWORD:?set in compose.env}@mysql:3306/impi?allow_public_key_retrieval=true"
+
+volumes:
+  mysql-data:

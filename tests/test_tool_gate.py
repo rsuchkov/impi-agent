@@ -39,7 +39,7 @@ from crucible.ports.chat.types import (
     PreviewRow,
 )
 from crucible.store.base import KIND_TOOL
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from crucible.tools.base import CAP_CONFIRMATION, Tool, ToolContext
 from crucible.tools.registry import ToolRegistry
 from crucible.tools.runner import ToolRunner
@@ -184,7 +184,7 @@ class FakeClock:
 @dataclass
 class Rig:
     server: ToolServer
-    store: SqliteSessionStore
+    store: SqlStore
     poster: FakePoster
     approvals: PendingApprovals
     tool: Dangerous
@@ -195,7 +195,7 @@ class Rig:
 
 
 async def _rig(tmp_path: Path, port: int, *, gated: bool = True, **over) -> Rig:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     record, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
     poster = FakePoster()
     approvals = PendingApprovals()

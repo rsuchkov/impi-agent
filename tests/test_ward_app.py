@@ -11,6 +11,7 @@ objects the settings produce, and what happens at startup when the unlock
 material is (or is not) on disk.
 """
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -373,7 +374,7 @@ def test_the_receiver_knows_where_a_modal_submits(tmp_path: Path) -> None:
     assert ward.listener._dialog_submit_url == settings.dialog_url
     # A refused callback sends the operator to the broker's own setting.
     assert ward.listener._secret_setting == "WARD_CALLBACK_SECRET"
-    ward.store._conn.close()
+    asyncio.run(ward.store.close())
 
 
 # -- the other platform -------------------------------------------------------------
@@ -421,7 +422,7 @@ def test_the_receiver_is_keyed_with_the_callback_secret(tmp_path: Path) -> None:
     assert settings.dialog_url == "http://ward:8426/k2Xy8qLmN0pRsTuVwZ/dialog"
     assert isinstance(ward.listener, InteractionsServer)
     assert ward.listener._secret == "k2Xy8qLmN0pRsTuVwZ"
-    ward.store._conn.close()
+    asyncio.run(ward.store.close())
 
 
 def test_a_broker_without_a_callback_secret_says_so(
@@ -432,7 +433,7 @@ def test_a_broker_without_a_callback_secret_says_so(
     with caplog.at_level("WARNING"):
         ward = build(settings)
     assert "WARD_CALLBACK_SECRET" in caplog.text
-    ward.store._conn.close()
+    asyncio.run(ward.store.close())
 
 
 def test_the_broker_scrubs_what_it_logs(monkeypatch) -> None:

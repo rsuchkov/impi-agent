@@ -15,7 +15,7 @@ from crucible.interactions.screens import (
     state_from_context,
 )
 from crucible.skills import SkillLibrary
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from impi.skill_screen import PAGE_SIZE, SkillScreen
 from tests.fakes.fake_chat import FakeChat
 from tests.fakes.presence import presence_of
@@ -71,7 +71,7 @@ def test_state_round_trips_through_an_action() -> None:
 
 
 async def test_a_command_with_a_screen_never_reaches_an_agent(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat, spy = FakeChat(), SinkSpy()
     screens = ScreenRegistry()
     screens.register(CountingScreen())
@@ -92,7 +92,7 @@ async def test_a_command_with_a_screen_never_reaches_an_agent(tmp_path: Path) ->
 
 
 async def test_an_unknown_command_is_left_to_the_agent(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     dispatcher = _dispatcher(store, FakeChat(), SinkSpy(), ScreenRegistry())
     try:
         opened = await dispatcher.open_screen(
@@ -105,7 +105,7 @@ async def test_an_unknown_command_is_left_to_the_agent(tmp_path: Path) -> None:
 
 
 async def test_a_click_redraws_the_same_message(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat, spy = FakeChat(), SinkSpy()
     screen = CountingScreen()
     screens = ScreenRegistry()
@@ -130,7 +130,7 @@ async def test_a_click_redraws_the_same_message(tmp_path: Path) -> None:
 
 
 async def test_a_click_with_unreadable_state_is_ignored(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat = FakeChat()
     screens = ScreenRegistry()
     screens.register(CountingScreen())
@@ -311,7 +311,7 @@ async def _open_via_tool(store, chat, screens, name: str):
 async def test_an_agent_can_open_a_screen_and_its_clicks_still_skip_the_model(
     tmp_path: Path,
 ) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat, spy = FakeChat(), SinkSpy()
     screens = ScreenRegistry()
     screens.register(CountingScreen())
@@ -339,7 +339,7 @@ async def test_asking_for_a_panel_that_does_not_exist_names_the_ones_that_do(
 ) -> None:
     from crucible.tools.base import ToolError
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     screens = ScreenRegistry()
     screens.register(CountingScreen())
     try:
@@ -362,7 +362,7 @@ async def test_what_a_screen_tells_the_clicker_alone_is_kept_out_of_the_message(
         async def render(self, state, *, user_id):
             return View.of("everyone sees this", private_note=f"only {user_id} sees this")
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat, spy = FakeChat(), SinkSpy()
     screens = ScreenRegistry()
     screens.register(Whispering())
@@ -397,7 +397,7 @@ async def test_a_direct_only_screen_is_refused_to_an_agent_outside_a_direct_mess
     agent in a channel posts nothing a person typing the command could not."""
     from crucible.ports.chat.types import KIND_CHANNEL, KIND_DM
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat, panel = FakeChat(), PrivatePanel()
     screens = ScreenRegistry()
     screens.register(panel)
@@ -417,7 +417,7 @@ async def test_a_direct_only_screen_is_refused_to_an_agent_outside_a_direct_mess
 
 
 async def test_a_click_tells_the_screen_which_message_it_is_drawn_in(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat, panel = FakeChat(), PrivatePanel()
     screens = ScreenRegistry()
     screens.register(panel)
@@ -454,7 +454,7 @@ async def test_the_stop_command_ends_the_turn_and_answers_privately(tmp_path: Pa
             self.stoppers.append(user_id)
             return TurnStop.STOPPED if self.running else TurnStop.NOTHING_RUNNING
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat = FakeChat()
     try:
         spy = StoppableSpy(running=True)
@@ -489,7 +489,7 @@ async def test_a_click_reaches_the_flow_with_its_facts_and_the_model_with_its_va
     from crucible.ports.chat.types import Click
     from crucible.store.base import InteractionRecord
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat, spy = FakeChat(), SinkSpy()
     try:
         await store.create_interaction(InteractionRecord(

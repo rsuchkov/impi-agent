@@ -2,7 +2,7 @@ from pathlib import Path
 
 from crucible.ports.agent import AgentSpec
 from crucible.ports.chat.gateway import AgentIdentity
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from impi.registry import RegistryService
 
 
@@ -22,7 +22,7 @@ def _ident(name: str, user_id: str) -> AgentIdentity:
 
 
 async def test_sync_builds_directory_and_persists(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     registry = RegistryService(store)
     try:
         await registry.sync(
@@ -51,7 +51,7 @@ async def test_sync_builds_directory_and_persists(tmp_path: Path) -> None:
 
 
 async def test_a_headless_agent_is_listed_without_a_platform_identity(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     registry = RegistryService(store)
     try:
         await registry.sync(
@@ -66,7 +66,7 @@ async def test_a_headless_agent_is_listed_without_a_platform_identity(tmp_path: 
 
 
 async def test_sync_skips_agents_without_resolved_ids(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     registry = RegistryService(store)
     try:
         await registry.sync(
@@ -80,7 +80,7 @@ async def test_sync_skips_agents_without_resolved_ids(tmp_path: Path) -> None:
 
 
 async def test_resync_updates_user_id(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     registry = RegistryService(store)
     try:
         await registry.sync([_spec("assistant")], {"assistant": _ident("assistant", "uid-old")})
@@ -94,7 +94,7 @@ async def test_resync_updates_user_id(tmp_path: Path) -> None:
 
 
 async def test_mark_processed_dedups_per_agent(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         assert await store.mark_processed("assistant", "p1") is True
         assert await store.mark_processed("assistant", "p1") is False  # replay

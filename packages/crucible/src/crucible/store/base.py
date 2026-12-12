@@ -15,7 +15,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from crucible.ports.chat.directory import AgentInfo
 from crucible.ports.chat.types import KIND_DM
@@ -30,9 +30,32 @@ from crucible.ports.traces import Traces
 # Which implementation holds the inventory. A closed set, like the run statuses
 # below: the name comes from configuration a person typed, so an unknown one has
 # to be caught and said out loud rather than falling through to a default.
-SQLITE = "sqlite"
+SQLITE = "sqlite"  # the relational store on a file: DB_NAME is its path
+SQL = "sql"  # the relational store on a server DB_URL names, driver and all
 MONGO = "mongo"
-STORE_BACKENDS = (SQLITE, MONGO)
+STORE_BACKENDS = (SQLITE, SQL, MONGO)
+
+
+@runtime_checkable
+class SchemaRevisions(Protocol):
+    """A store whose tables move along numbered revisions — the relational
+    store; MongoDB's collections have none. What an operator's command needs to
+    move them by hand."""
+
+    async def schema_revision(self) -> str:
+        """The revision the tables are at; ``base`` before the first."""
+        ...
+
+    async def revision_is_behind(self, revision: str) -> bool:
+        """Whether moving to ``revision`` (``base`` included) goes back from
+        where the tables are — dropping what the revisions after it made."""
+        ...
+
+    async def migrate_schema(self, to: str | None = None) -> tuple[str, str]:
+        """Move to ``to`` (the newest when None, ``base`` for none at all);
+        the revision before and after."""
+        ...
+
 
 # How much of the digest a coerced id carries: enough that two conversations of
 # one agent colliding is not a thing that happens, short enough to read.

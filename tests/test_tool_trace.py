@@ -46,7 +46,7 @@ from crucible.ports.traces import (
     encode_calls,
 )
 from crucible.store.base import SessionRecord
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.fake_chat import FakeChat
 from tests.fakes.presence import presence_of
 
@@ -91,7 +91,7 @@ class SinkSpy:
 
 @pytest.fixture
 async def store(tmp_path: Path):
-    opened = SqliteSessionStore(tmp_path / "db.sqlite")
+    opened = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     yield opened
     await opened.close()
 
@@ -480,9 +480,9 @@ def test_the_calls_of_a_turn_are_collected_from_the_events_as_they_come() -> Non
 
 
 async def test_the_widget_tracer_takes_the_gateway_the_flow_knows(tmp_path) -> None:
-    from crucible.store.sqlite import SqliteSessionStore
+    from crucible.store.sql import SqlStore, sqlite_url
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         record, _ = await store.get_or_create("assistant", "dm1", "dm1", "dm")
         trace = ToolTrace(store, callback_url=CB).begin(record, FakeChat(), gateway="slack")
@@ -513,9 +513,9 @@ def test_the_counter_says_waiting_for_you_while_a_call_awaits_the_person() -> No
 
 
 async def test_the_widget_counter_shows_the_awaiting_call(tmp_path) -> None:
-    from crucible.store.sqlite import SqliteSessionStore
+    from crucible.store.sql import SqlStore, sqlite_url
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat = FakeChat()
     try:
         record, _ = await store.get_or_create("assistant", "ch1", "root1", "thread")
@@ -534,9 +534,9 @@ async def test_the_widget_counter_shows_the_awaiting_call(tmp_path) -> None:
 
 async def test_the_counter_carries_the_steps_and_goes_when_the_turn_is_over(tmp_path) -> None:
     from crucible.ports.chat.types import STEP_DONE, STEP_FAILED, STEP_RUNNING
-    from crucible.store.sqlite import SqliteSessionStore
+    from crucible.store.sql import SqlStore, sqlite_url
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat = FakeChat()
     try:
         record, _ = await store.get_or_create("assistant", "ch1", "root1", "thread")
@@ -564,9 +564,9 @@ async def test_the_counter_carries_the_steps_and_goes_when_the_turn_is_over(tmp_
 
 
 async def test_a_turn_that_drew_nothing_deletes_nothing(tmp_path) -> None:
-    from crucible.store.sqlite import SqliteSessionStore
+    from crucible.store.sql import SqlStore, sqlite_url
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat = FakeChat()
     try:
         record, _ = await store.get_or_create("assistant", "ch1", "root1", "thread")
@@ -580,9 +580,9 @@ async def test_a_turn_that_drew_nothing_deletes_nothing(tmp_path) -> None:
 async def test_the_widget_is_posted_at_the_conversations_address_on_the_turns_gateway(tmp_path) -> None:
     from crucible.ports.chat.types import ConversationRef
     from crucible.store.base import GatewayAddress
-    from crucible.store.sqlite import SqliteSessionStore
+    from crucible.store.sql import SqlStore, sqlite_url
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat = FakeChat()
     try:
         record, _ = await store.get_or_create("assistant", "portal:task-7", "portal:task-7", "dm", gateway="http")

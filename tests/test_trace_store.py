@@ -8,7 +8,7 @@ import sqlite3
 
 from crucible.ports.traces import TraceRecord
 from crucible.store.base import Store
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from tests.conftest import StoreBackend
 
 T0 = "2026-09-17T09:00:00+00:00"
@@ -76,7 +76,7 @@ async def test_a_table_from_before_owners_gains_the_column_on_open(tmp_path) -> 
         conn.execute(
             "INSERT INTO tool_traces VALUES ('tr_old', 'assistant', 'ch1', 'dm1', 'dm', ?, ?, '[]', '')", (T0, T1)
         )
-    store = SqliteSessionStore(path)
+    store = SqlStore(sqlite_url(path))
     try:
         old = await store.get_trace("tr_old")
         assert old is not None and old.owner == ""

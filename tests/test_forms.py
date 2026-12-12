@@ -12,7 +12,7 @@ from crucible.interactions.ports import FormHandlers
 from crucible.interactions.service import InteractionService
 from crucible.ports.chat.interactions import form_from_json, form_to_json
 from crucible.ports.chat.types import KIND_DM, Action, ConversationRef, Form, FormField
-from crucible.store.sqlite import SqliteSessionStore
+from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.fake_chat import FakeChat
 from tests.fakes.presence import presence_of
 
@@ -47,7 +47,7 @@ class FakePoster(FakeChat):
 
 
 async def test_form_service_registers_spec_and_posts_button(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
@@ -65,7 +65,7 @@ async def test_form_service_registers_spec_and_posts_button(tmp_path: Path) -> N
 
 
 async def test_form_service_unknown_session_returns_false(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:
         svc = InteractionService(presence_of(FakePoster()), store, store, store, callback_url="http://x/i")
         assert await svc.open_form("assistant", "no-session", _form()) is False
@@ -107,7 +107,7 @@ async def _post_form(store, poster) -> str:
 
 
 async def test_open_click_opens_dialog_with_trigger(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     server, _spy = await _server(8481, store, poster)
     try:
@@ -130,7 +130,7 @@ async def test_open_click_opens_dialog_with_trigger(tmp_path: Path) -> None:
 
 
 async def test_dialog_submission_feeds_back_and_consumes(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     server, spy = await _server(8482, store, poster)
     try:
@@ -158,7 +158,7 @@ async def test_dialog_submission_feeds_back_and_consumes(tmp_path: Path) -> None
 
 
 async def test_dialog_cancel_keeps_the_form_open_for_a_second_try(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     server, spy = await _server(8483, store, poster)
     try:
@@ -184,7 +184,7 @@ async def test_dialog_cancel_keeps_the_form_open_for_a_second_try(tmp_path: Path
 # --- the extended field vocabulary --------------------------------------------
 
 async def test_open_button_wears_the_form_s_own_label(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
@@ -211,7 +211,7 @@ def test_form_json_roundtrip_carries_every_attribute() -> None:
 
 
 async def test_submission_resolves_people_and_channels(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     # The sink's chat is what the dispatcher resolves ids through.
     chat = FakeChat()
@@ -261,7 +261,7 @@ async def test_submission_resolves_people_and_channels(tmp_path: Path) -> None:
 
 
 async def test_unresolvable_id_degrades_to_the_raw_value(tmp_path: Path) -> None:
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     spy = SinkSpy()
     # A chat client with no channel directory at all (e.g. an offline lookup).
@@ -340,7 +340,7 @@ async def test_a_form_names_the_handler_that_answers_it(tmp_path: Path) -> None:
     """Values a form collects for the application must not become a message in
     the conversation — the point of routing, and the case where one of them is
     a credential."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     handler = SpyHandler()
     server, spy = await _server(8486, store, poster, handlers=_handlers("ops", handler))
@@ -360,7 +360,7 @@ async def test_a_form_names_the_handler_that_answers_it(tmp_path: Path) -> None:
 async def test_a_form_with_no_handler_takes_the_agent_path(tmp_path: Path) -> None:
     """The regression that matters for the engine: an unnamed form — every form
     an agent opens — behaves exactly as it did."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     handler = SpyHandler()
     server, spy = await _server(8487, store, poster, handlers=_handlers("ops", handler))
@@ -381,7 +381,7 @@ async def test_a_handler_that_fails_does_not_hand_the_values_on(tmp_path: Path) 
     """The reason routing beats asking. A handler that raised while claiming
     ownership by return value would drop the values into a conversation — and
     for the forms this exists for, that is the one unacceptable outcome."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     server, spy = await _server(
         8488, store, poster, handlers=_handlers("ops", SpyHandler(explodes=True))
@@ -400,7 +400,7 @@ async def test_a_handler_that_fails_does_not_hand_the_values_on(tmp_path: Path) 
 async def test_a_form_naming_an_unregistered_handler_is_dropped(tmp_path: Path) -> None:
     """A composition error, and the safe reading of one: the values go nowhere
     rather than to whoever happens to be listening."""
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     server, spy = await _server(8489, store, poster, handlers=FormHandlers())
     try:
@@ -418,7 +418,7 @@ async def test_a_form_opened_in_a_direct_message_answered_in_a_thread_puts_its_b
     from crucible.ports.turn import TurnPlace
     from crucible.turns import TurnRegistry
 
-    store = SqliteSessionStore(tmp_path / "db.sqlite")
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     turns = TurnRegistry()
     try:
