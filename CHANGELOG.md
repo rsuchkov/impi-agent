@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.67.0 — 2026-12-12
+
 **Breaks:**
 
 - **A confined agent whose profile the engine does not know is not started.**
