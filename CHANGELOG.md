@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.68.0 — 2026-12-14
+
 **Breaks:**
 
 - **A `ChatClient` of an application's own answers `get_post(ref,
