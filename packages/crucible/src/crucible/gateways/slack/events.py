@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any, NamedTuple
 
 from crucible.gateways.reactions import Reaction, emoji_name
+from crucible.gateways.slack.message_text import message_text
 from crucible.ports.chat.gateway import GATEWAY_SLACK
 from crucible.ports.chat.types import (
     KIND_DM,
@@ -97,8 +98,11 @@ def event_to_incoming(
 
     conversation_id, kind, thread_root = conversation_of(ts, thread_ts, channel, is_dm=is_dm, dm_thread=dm_thread)
 
-    text = event.get("text") or ""
-    mentioned = bool(own_user_id) and f"<@{own_user_id}>" in text
+    # A mention is the person's: looked for in what they wrote, not in what a
+    # bot's blocks quote. What the message says is all of it — a bot's text
+    # can be only its notification line.
+    mentioned = bool(own_user_id) and f"<@{own_user_id}>" in str(event.get("text") or "")
+    text = message_text(event)
 
     return IncomingMessage(
         ref=ConversationRef(

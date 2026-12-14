@@ -14,7 +14,11 @@ from collections.abc import Callable
 from mattermostautodriver import AsyncTypedDriver
 
 from crucible.gateways.dispatch import GatewayDispatcher
-from crucible.gateways.mattermost.events import DIRECT_CHANNEL_TYPE, conversation_of
+from crucible.gateways.mattermost.events import (
+    DIRECT_CHANNEL_TYPE,
+    conversation_of,
+    post_text,
+)
 from crucible.gateways.reactions import (
     Reaction,
     ReactionCommands,
@@ -88,7 +92,8 @@ class MattermostReactions:
                 await self._chat.whisper_notice(where, reaction.user_id, TURN_STOP_ANSWERS[stop])
             return
         quoted = None
-        text = str(post.get("message") or "")
+        # All the post says — an integration's attachments too.
+        text = post_text(post)
         if text:
             quoted = quoted_message(
                 await self._author(str(post.get("user_id") or "")), text,

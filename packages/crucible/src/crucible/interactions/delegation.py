@@ -46,6 +46,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from crucible.history_budget import cut_message, fit_newest
 from crucible.interactions.presence import AgentPresence
 from crucible.interactions.service import turn_ref
 from crucible.ports.agent.errors import AgentError
@@ -1148,15 +1149,14 @@ async def _transcript(poster: ChatClient, record: SessionRecord, ref: Conversati
     except Exception:  # noqa: BLE001 - context is a courtesy; the task goes without it
         logger.warning("task for %s: the asker's conversation could not be read for context", record.agent, exc_info=True)
         return ""
-    lines = [f"[@{s.username or s.user_id}]: {s.text}" for s in snippets if s.text]
-    kept: list[str] = []
-    room = CONTEXT_MAX
-    for line in reversed(lines):
-        room -= len(line) + 1
-        if room < 0:
-            break
-        kept.append(line)
-    return "\n".join(reversed(kept))
+    # A long message is cut to what is left of the room, saying how much is
+    # not shown — and nothing more: the asked agent cannot read the asker's
+    # conversation, so no call that would read it is named.
+    said = [s for s in snippets if s.text]
+    return "\n".join(fit_newest(
+        said, lambda s, limit: f"[@{s.username or s.user_id}]: {cut_message(s.text, limit)}",
+        budget=CONTEXT_MAX, item_max=CONTEXT_MAX,
+    ))
 
 
 def _handed_attributes(scope: TurnScope | None) -> dict[str, str]:

@@ -213,6 +213,8 @@ application's history on the next turn.
 | `AGENT_NAME` | `assistant` | the default agent: the one `MATTERMOST_TOKEN`/`SLACK_*`/`COMMAND_TOKENS` fall back to, and the one `/command/default` resolves to when several agents run |
 | `COMMAND_TOKENS` | `""` | slash-command tokens of the default agent (CSV); the per-agent key wins where both are set |
 | `DOTENV_PATH` | `.env` | file the per-agent keys below are read from |
+| `HISTORY_MAX_CHARS` | `24000` | the earlier messages replayed into a prompt, all together, newest first; the first one past what is left is cut to fit with a mark (when at least 200 characters of it fit), older ones are left out |
+| `HISTORY_MESSAGE_MAX_CHARS` | `8000` | one replayed message; past it the message is cut with a mark saying how much is not shown — and `read_message("<id>")` when the turn may call that tool and the message is the platform's |
 
 `AGENT_NAME` answers the same question at two scopes, so be clear which one you
 are reading. Set **here**, it names the deployment's default agent. Inside the

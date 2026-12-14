@@ -468,6 +468,15 @@ class Settings(BaseSettings):
     # can be a canvas the runtime decodes into gigabytes. Above it a picture is
     # held back, its line saying why.
     inline_image_max_megapixels: float = Field(default=40.0, gt=0)
+    # What the history a turn is given may hold in all, in characters: the
+    # newest messages that fit; the oldest of them is cut to fit, the older
+    # ones left out.
+    history_max_chars: int = Field(default=24_000, gt=0)
+    # What of one message that history shows, in characters: a longer one is
+    # cut, its end saying how much is left and — where the agent has
+    # read_message — that the tool reads it whole. A bot's answer of blocks
+    # can be pages long.
+    history_message_max_chars: int = Field(default=8000, gt=0)
 
     # The runtimes agents run on, by the words a profile's ``runtime.kind``
     # uses, and the one an agent gets when its profile names none. Settings is

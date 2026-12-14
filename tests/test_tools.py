@@ -382,6 +382,7 @@ def test_registry_knows_all_default_tools() -> None:
         "list_skills", "install_skill", "assign_skill", "remove_skill",
         "schedule_task", "list_tasks", "cancel_task", "pause_task",
         "connected_accounts", "connected_api_read", "connected_api_write", "run_python",
+        "read_message",
     }
 
 
@@ -1258,7 +1259,7 @@ def test_exactly_the_tools_that_quote_people_return_untrusted_text() -> None:
     reg = engine_tool_registry()
     tools = {name: reg.get(name) for name in reg.names()}
     untrusted = {n for n, t in tools.items() if t is not None and t.returns_untrusted}
-    assert untrusted == {"read_channel", "get_channel_members", "connected_api_read", "connected_api_write"}
+    assert untrusted == {"read_channel", "get_channel_members", "connected_api_read", "connected_api_write", "read_message"}
 
 
 def test_the_manifest_tells_the_model_which_results_are_other_peoples_text() -> None:

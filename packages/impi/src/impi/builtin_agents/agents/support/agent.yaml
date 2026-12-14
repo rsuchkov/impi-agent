@@ -33,6 +33,10 @@ runtime:
     - remove_skill
     # Who else is running, so it can answer about the fleet without guessing.
     - list_agents
+    # A message of its own conversation whole: people paste long logs and bots'
+    # answers here, and the replayed history cuts one past
+    # HISTORY_MESSAGE_MAX_CHARS, saying so and naming this tool.
+    - read_message
     # A blocking yes/no, for the steps that deserve one.
     - ask_user_confirm
     # The engine's own panels (/skills, /tasks) without the slash command. It

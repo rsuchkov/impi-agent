@@ -328,3 +328,18 @@ async def test_a_strangers_stop_reaction_changes_nothing_and_they_alone_are_told
         _reaction(reaction="octagonal_sign")
     )
     assert [(who, text) for _, who, text in chat.whispered] == [(ROMAN, TURN_STOP_ANSWERS[TurnStop.NOT_THEIRS])]
+
+
+async def test_a_reaction_on_a_bots_answer_quotes_its_blocks_too() -> None:
+    dispatcher = FakeDispatcher()
+    answer = {
+        **_message(text="Hello! Onyx has some results for you!", thread_ts="1782309611.465749"),
+        "blocks": [
+            {"type": "section", "text": {"type": "mrkdwn", "text": "Renew it in the *admin console*."}},
+            {"type": "actions", "elements": [{"type": "button", "text": {"type": "plain_text", "text": "👍"}}]},
+        ],
+    }
+    await _reactions(dispatcher, messages=[answer]).handle_reaction(_reaction())
+    assert dispatcher.quoted == [QuotedMessage(
+        author="mallory", text="Hello! Onyx has some results for you!\nRenew it in the *admin console*.",
+    )]

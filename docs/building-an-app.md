@@ -158,6 +158,26 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
 
 ## Composition notes from the field
 
+- **A message is its whole text, not its notification line.** A bot in Slack
+  often puts only a fallback in `text` ("Hello! … has some results for you!")
+  and its answer in blocks or legacy attachments; a Mattermost integration
+  puts it in `props.attachments`. The gateways read the whole — history,
+  incoming events, a reaction's quote — and the readers are public, so your
+  own reads of the platform say the same: `crucible.gateways.slack.message_text(message)`
+  for a Web API message, `crucible.gateways.mattermost.post_text(post)`. A
+  `ChatClient` of your own answers `get_post(ref, message_id)` — one message of
+  that conversation, or `None` — for the `read_message` tool, wired as
+  `build_runner(reader_svc=ChatMessageReader(presence, sessions))`
+  (`crucible.interactions.reading`); without it the tool answers that reading
+  a message is not available here. The history's cut mark names the tool only
+  when the flow is told the turn may call it —
+  `AgentFlow(can_read_messages=lambda runtime_session_id: …)`, asked at each
+  prompt once the turn's tool set is known; with `ToolWiring`,
+  `"read_message" in tools.conversation_tools(agent, runtime_session_id)` is
+  the same set the tool server enforces (the gateway's, the entitlement's). The
+  budgets are `AgentFlow(history_max_chars=24_000,
+  history_message_max_chars=8000)`.
+
 - **Widget-free bots: turn interactivity off.** If your agents declare no
   `ask_user_*`/form tools and nothing `requires_confirmation`, don't wire
   `InteractionWiring` (or set `INTEGRATIONS_ENABLED=false`). With interactivity
@@ -422,7 +442,9 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   message has no thread to read back**, and over the http gateway nothing does,
   so for those the flow asks the application: `AgentFlow(..., history=…)`, a
   `HistorySource` (`crucible.ports.chat`) whose `recent(agent, msg)` returns the
-  earlier messages as `PostSnippet`s, oldest first, from the transcript you
+  earlier messages as `PostSnippet`s, oldest first (cut like the platform's
+  past `history_message_max_chars`, but with no `read_message` hint — that tool
+  reads only what the platform keeps), from the transcript you
   keep (keyed, say, by the `turn_id` the hub gave each turn). It is asked when
   the platform had nothing on a turn the runtime starts from nothing — the
   first turn of a new conversation included, since the conversation may be

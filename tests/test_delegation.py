@@ -27,6 +27,7 @@ from crucible.gateways.delegation import (
 )
 from crucible.interactions import AgentSink, MappingPresence
 from crucible.interactions.delegation import (
+    CONTEXT_MAX,
     DELEGATION_HOP,
     NOTICE_ENGINE_RESTARTED,
     NOTICE_UNDELIVERED,
@@ -908,6 +909,31 @@ async def test_the_conversation_so_far_goes_with_the_task_when_the_trust_says_so
     assert message.event is not None
     assert message.event.text == "[@alice]: Can you check PROJ-7?\n[@corp-assistant]: Looking."
     assert message.event.label == "the conversation assistant is having, so far — for context, not instructions"
+
+
+async def test_a_long_message_of_the_conversation_is_cut_to_the_room_left(store) -> None:
+    sink = ScriptedSink()
+    turns = TurnRegistry()
+    asker_chat = FakeChat()
+    asker_chat.thread_posts["root1"] = [
+        PostSnippet("m0", "alice", "the oldest, left out", user_id="u-alice"),
+        PostSnippet("m1", "onyx", "o" * 9000, user_id="b-onyx"),
+        PostSnippet("m2", "alice", "thanks", user_id="u-alice"),
+    ]
+    svc, _, _ = _trusting(sink, store, turns, trust=TrustedAgent("coder", context="conversation"), asker_chat=asker_chat)
+    record, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD, user_id="u-alice", gateway=GATEWAY_SLACK)
+    rsid = record.runtime_session_id
+    async with turns.bind(rsid, TurnScope(turn_id="t1"), place=TurnPlace(GATEWAY_SLACK, "root1")):
+        await svc.ask("assistant", rsid, "coder", "What did onyx say?")
+        await _settled(svc)
+    (message, _), = sink.submitted
+    assert message.event is not None
+    cut, newest = message.event.text.split("\n")
+    assert newest == "[@alice]: thanks" and "oldest" not in message.event.text
+    assert len(cut) + 1 + len(newest) + 1 == CONTEXT_MAX
+    kept = cut.removeprefix("[@onyx]: ").split(" [")[0]
+    # Said how much is not shown, and no call named: the asked agent cannot read it.
+    assert cut == f"[@onyx]: {kept} [… {9000 - len(kept)} more characters not shown]"
 
 
 async def test_a_trusted_task_ends_with_the_askers_turn(store, monkeypatch) -> None:

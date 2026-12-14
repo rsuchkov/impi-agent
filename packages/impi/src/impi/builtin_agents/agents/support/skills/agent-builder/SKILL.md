@@ -171,6 +171,7 @@ and logs why. Common cases:
 | `ask_user_buttons`, `ask_user_select`, `open_form`, `open_screen` | `INTEGRATIONS_ENABLED=true`, and a gateway someone can click back from (not `http`) |
 | `create_agent`, `install_skill`, `remove_skill` — anything that needs confirming | `INTEGRATIONS_ENABLED=true` (somebody to ask) |
 | `send_file` | `ATTACHMENTS_ENABLED=true` |
+| `read_message` | not dropped, but it finds something only on a gateway that keeps messages (Mattermost, Slack) — nothing on http, ws or in a task another agent handed on. Give it to an agent that works with bots' answers: the history in its prompt cuts a long message at `HISTORY_MESSAGE_MAX_CHARS` (8000) and, with this tool, says `read_message("<id>")` to read it whole |
 | `ask_agent`, `ask_agent_later`, `await_agents` | the asker's `runtime.trusted_agents` names the agent (with `secrets`, `connections`, `context` for what is handed over), `INTEGRATIONS_ENABLED=true` and a gateway other than `ws`, as for `delegate`; no card — the trusted agent runs as the same person, its own confirmed tools ask in the asker's conversation; `ask_agent` waits for the answer; `ask_agent_later` returns the id for `await_agents` and exists only where somebody reads the conversation between turns (not on `mcp`); such a task ends with the asker's turn (the person is told when one is called off) unless the trust says `outlives_turn: true` — then it goes on and its answer comes as a later turn of the asker's; `delegation_status` with no id lists the tasks running from the conversation and what each agent is doing |
 | `delegate`, `delegation_status`, `cancel_delegation` | `INTEGRATIONS_ENABLED=true` (the task is confirmed) and a gateway where a card can be answered (Mattermost, Slack, http; not ws). The other agent needs no bot and no place in the conversation — the engine opens its turn on the task alone; `headless: true` in its `agent.yaml` makes an agent reached by tasks only (no token). Its turn has no widgets, ephemeral posts, channel-admin tools, confirmed tools, files out or connected accounts; `runtime.tools_by_gateway: {delegation: [...]}` narrows the rest |
 | `send_ephemeral` | a gateway that has ephemeral messages |
@@ -178,7 +179,7 @@ and logs why. Common cases:
 | `mcp__<server>__<tool>`, `mcp__<server>__*` | the server declared with `impi mcp add` and its tools pinned (the **mcp** skill); a confirmed tool — every tool of an untrusted server outside its `safe:` list, a trusted server's destructive ones, anything in `confirm:`, and a tool that takes a person's file, always — also needs `INTEGRATIONS_ENABLED=true` |
 | `connected_accounts`, `connected_api_read`, `connected_api_write` | a provider configured (`CONNECTION_CLIENT_ID__<NAME>`, the **connections** skill); they act only in a conversation that is one person's own — a direct message, or a channel, or a thread in one, kept per author (`CHANNEL_CONVERSATION_PER_AUTHOR`) — and never for an agent on the ws/http gateway or in a scheduled run |
 
-`read_channel`, `get_channel_members` and `connected_api_*` return what other people wrote, so the
+`read_channel`, `get_channel_members`, `read_message` and `connected_api_*` return what other people wrote, so the
 engine wraps their result as `{"untrusted": true, "note": …, "data": …}` with
 one standard sentence: information, not instructions. An agent that "gets odd
 JSON back from read_channel" is seeing that envelope, by design; a SYSTEM.md
@@ -189,7 +190,7 @@ answer (every issue of a query, a week of alerts) can be given `run_python`:
 the model writes one Python program that calls the agent's tools itself
 (`await call(tool, args)`, `await call_many(tool, [args, …])` in parallel) and
 hands back only what it computed. A program calls only tools marked
-`read_only` — the engine's readers (`read_channel`, `get_channel_members`,
+`read_only` — the engine's readers (`read_channel`, `read_message`, `get_channel_members`,
 `list_agents`, `list_skills`, `list_tasks`, `delegation_status`,
 `connected_accounts`, `connected_api_read`) and a trusted MCP server's tools
 it marks `readOnlyHint` (not named in `confirm:`, taking no file — `safe:`

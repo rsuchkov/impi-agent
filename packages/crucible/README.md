@@ -50,7 +50,7 @@ An application depends only on these; concretes are swappable behind them.
 
 **Chat ports** (`crucible.ports.chat`):
 - `ChatClient` — the agent's outbound platform surface: replies, reactions,
-  backfill, files (`post_files`), and the interactive-widget verbs (post
+  backfill, one message by id (`get_post`), files (`post_files`), and the interactive-widget verbs (post
   buttons, open a modal).
 - `Gateway` — one agent's connection to one platform (`login`/`run`/`stop`).
 - `ChatAdmin` — platform-neutral channel administration used by tools.
@@ -59,6 +59,8 @@ An application depends only on these; concretes are swappable behind them.
   interaction, post, and match the callback later.
 - `FileService` — what a tool calls to send a file into the conversation the
   turn runs in; it also owns which directories an agent may read from.
+- `MessageReader` — what a tool calls to read one message of the turn's
+  conversation whole (`read_message`).
 - `MessageSink` / `Flow` — where a gateway hands an incoming message; a flow
   answers with a `TurnOutcome`, which is how the scheduler learns whether the
   turn it started actually worked.

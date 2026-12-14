@@ -6,11 +6,21 @@ from dataclasses import replace
 from typing import Any, BinaryIO, cast
 
 from mattermostautodriver import AsyncTypedDriver
+from mattermostautodriver.exceptions import (
+    InvalidOrMissingParameters,
+    NotEnoughPermissions,
+    ResourceNotFound,
+)
 
 from crucible.approvals.card import card_markdown
 from crucible.charts import replace_charts
 from crucible.gateways.mattermost.dialogs import build_dialog
-from crucible.gateways.mattermost.events import PROPS_KEY, post_time
+from crucible.gateways.mattermost.events import (
+    ATTACHMENT_POST_TYPE,
+    PROPS_KEY,
+    post_text,
+    post_time,
+)
 from crucible.interactions.callbacks import WHISPERED_KEY
 from crucible.ports.chat.admin import ChannelMember
 from crucible.ports.chat.client import WHISPER_LINK_LABEL
@@ -71,7 +81,7 @@ def chunk_text(text: str, limit: int) -> list[str]:
 def _snippet_text(post: dict) -> str:
     """A replayed post's text; a file-only post is described by its files, which
     the post metadata names (the bytes are not fetched for history)."""
-    message = post.get("message") or ""
+    message = post_text(post)
     if message:
         return message
     files = (post.get("metadata") or {}).get("files")
@@ -206,17 +216,36 @@ class MattermostChatClient:
             return []
         return await self._to_snippets(data)
 
+    async def get_post(self, ref: ConversationRef, message_id: str) -> PostSnippet | None:
+        if not message_id:
+            return None
+        try:
+            post = await self._driver.posts.get_post(message_id)
+        except (ResourceNotFound, InvalidOrMissingParameters, NotEnoughPermissions):
+            # No such post, an id that is none, or one the bot may not read.
+            return None
+        if not isinstance(post, dict) or post.get("channel_id") != ref.channel_id:
+            return None
+        root = ref.thread_root_id
+        # A thread's conversation holds the thread: its root and its replies.
+        if root and message_id != root and post.get("root_id") != root:
+            return None
+        snippets = await self._to_snippets({"posts": {message_id: post}})
+        return snippets[0] if snippets else None
+
     async def _to_snippets(self, data: dict) -> list[PostSnippet]:
         """Posts payload ({order, posts}) -> chronological snippets, no system posts.
 
-        A post with files but no text is still a message someone sent (a shared
-        photo), so it is replayed as a line naming the files rather than dropped."""
+        A post that says something only in its attachments (an integration's)
+        is replayed by what they say. A post with files but no text is still a
+        message someone sent (a shared photo), so it is replayed as a line
+        naming the files rather than dropped."""
         posts = [
             post
             for post in (data.get("posts") or {}).values()
             if isinstance(post, dict)
-            and not post.get("type")
-            and (post.get("message") or post.get("file_ids"))
+            and (post.get("type") or "") in ("", ATTACHMENT_POST_TYPE)
+            and (post_text(post) or post.get("file_ids"))
         ]
         posts.sort(key=lambda post: post.get("create_at", 0))
         return [

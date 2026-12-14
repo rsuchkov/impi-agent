@@ -348,7 +348,7 @@ Two rules to remember:
   an agent whose gateway lacks the capability simply isn't advertised to it.
   Tools that need confirming (`requires_confirmation`) are withheld when
   interactivity is off: there is nobody to ask.
-  - **`read_channel` and `get_channel_members` return other people's text**,
+  - **`read_channel`, `get_channel_members` and `read_message` return other people's text**,
     wrapped as `{"untrusted": true, "note": …, "data": …}` with one standard
     sentence telling the model it is information, not instructions. Your
     own tool declares `returns_untrusted = True` for the same treatment.
@@ -379,6 +379,17 @@ Two rules to remember:
     work for later in this conversation — a reminder, a daily digest. Creating
     one answers with the next few fire times; read them back to the person. See
     [tasks.md](tasks.md).
+  - **`read_message`** reads one message of the conversation whole, by its
+    id. The history in the prompt cuts a long message (a bot's answer of
+    many blocks) and says so: `[… N more characters — read_message("<id>")
+    reads it whole]` — that hint shows only where the turn may call this tool
+    (named in `runtime.tools`, and not narrowed away for the gateway or the
+    conversation).
+    It reads only the conversation of the turn — its thread, a direct message
+    whole, or the channel a channel conversation is with that channel's
+    threads — up to 150 000 characters; on http and ws, and in a task another
+    agent handed on, it finds nothing, and what it returns
+    is marked as other people's text. A program (`run_python`) may call it.
   - **`send_file`** posts a file back into the conversation. It reads only from
     the agent's own profile directory, its attachment directory and `/tmp`, so
     an agent that generates something must write it in one of those first.

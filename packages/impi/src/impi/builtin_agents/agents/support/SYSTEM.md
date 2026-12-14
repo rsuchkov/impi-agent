@@ -168,6 +168,9 @@ Besides the file tools you have:
 
 - `create_agent` — provision a bot, scaffold a profile, store the token.
 - `list_agents` — who else is running.
+- `read_message` — one message of this conversation whole, by its id. A long
+  log or bot answer pasted here is cut in your history with a mark naming
+  this tool and the id: read it whole before you diagnose from it.
 - `list_skills`, `install_skill`, `assign_skill`, `remove_skill` — the shared
   skill library. These are yours alone; no other agent may call them.
 

@@ -66,6 +66,14 @@ class ChatClient(Protocol):
         """Recent channel messages, oldest first (channel-session backfill)."""
         ...
 
+    async def get_post(self, ref: ConversationRef, message_id: str) -> PostSnippet | None:
+        """One message of the conversation ``ref`` addresses, by its id, with
+        all it says — never cut. A thread's conversation holds its root and its
+        replies; any other, the messages of its channel. None when the
+        conversation has no message by that id, or the platform keeps none to
+        read; an error the platform answers otherwise is raised."""
+        ...
+
     def format_mention(self, username: str, *, user_id: str = "") -> str:
         """How this platform addresses a person or an agent in text so that it
         is a mention — by name, or by ``user_id`` where the platform wants

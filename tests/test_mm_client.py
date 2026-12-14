@@ -2,6 +2,7 @@ from typing import cast
 
 import pytest
 from mattermostautodriver import AsyncTypedDriver
+from mattermostautodriver.exceptions import ResourceNotFound
 
 from crucible.gateways.mattermost.client import MattermostChatClient, chunk_text
 from crucible.gateways.mattermost.options import driver_options
@@ -299,6 +300,74 @@ async def test_a_post_with_only_files_is_replayed_as_its_files() -> None:
 
     snippets = await _client(WithFiles()).get_thread_posts(REF)
     assert [s.text for s in snippets] == ["[files: screen.png]"]
+
+
+_JIRA_POST = {
+    "id": "p2", "user_id": "u-jira", "type": "slack_attachment", "message": "", "create_at": 2,
+    "channel_id": "chan1", "root_id": "root1",
+    "props": {"attachments": [{
+        "fallback": "PROJ-7 moved to Done",
+        "title": "PROJ-7 Login fails", "title_link": "https://jira.example.com/browse/PROJ-7",
+        "text": "Status: In Review → Done",
+    }]},
+}
+
+
+class _WithPosts(_Recorder):
+    """A server holding these posts: the thread under root1, and one by id."""
+
+    def __init__(self, posts: dict[str, dict]):
+        super().__init__()
+        recorder = self
+
+        class Posts:
+            async def get_post_thread(self, root_id):
+                recorder.calls.append(("get_post_thread", {"root_id": root_id}))
+                return {"posts": posts}
+
+            async def get_post(self, post_id):
+                recorder.calls.append(("get_post", {"post_id": post_id}))
+                if post_id not in posts:
+                    raise ResourceNotFound("not found", "store.sql_post.get.app_error", "req", False)
+                return posts[post_id]
+
+        self.posts = Posts()
+
+
+async def test_a_post_of_attachments_alone_is_in_the_history_by_what_they_say() -> None:
+    posts = {
+        "root1": {"id": "root1", "user_id": "u1", "message": "is PROJ-7 done?", "create_at": 1, "channel_id": "chan1"},
+        "p2": _JIRA_POST,
+        "p3": {"id": "p3", "user_id": "u1", "type": "system_join_channel", "message": "u1 joined", "create_at": 3},
+        "p4": {"id": "p4", "user_id": "u1", "type": "slack_attachment", "message": "", "create_at": 4,
+               "props": {"attachments": [{"actions": [{"id": "a", "name": "Go"}]}]}},
+    }
+    snippets = await _client(_WithPosts(posts)).get_thread_posts(REF)
+    assert [s.message_id for s in snippets] == ["root1", "p2"]  # no system post; nothing said is nothing
+    assert snippets[1].text == (
+        "[PROJ-7 Login fails](https://jira.example.com/browse/PROJ-7)\nStatus: In Review → Done"
+    )
+
+
+async def test_get_post_reads_a_post_of_this_conversation_and_nothing_else() -> None:
+    posts = {
+        "root1": {"id": "root1", "user_id": "u1", "message": "the question", "channel_id": "chan1", "root_id": ""},
+        "p2": _JIRA_POST,
+        "other-thread": {**_JIRA_POST, "id": "other-thread", "root_id": "root9"},
+        "other-channel": {**_JIRA_POST, "id": "other-channel", "channel_id": "chan2"},
+    }
+    chat = _client(_WithPosts(posts))
+    post = await chat.get_post(REF, "p2")
+    assert post is not None and post.message_id == "p2" and "Status: In Review → Done" in post.text
+    assert (await chat.get_post(REF, "root1")) is not None  # the thread's root is the thread's
+    assert await chat.get_post(REF, "other-thread") is None
+    assert await chat.get_post(REF, "other-channel") is None
+    assert await chat.get_post(REF, "missing") is None
+    assert await chat.get_post(REF, "") is None
+    # A conversation that is the channel holds any of its posts, a thread's too.
+    channel = ConversationRef(channel_id="chan1", conversation_id="chan1", message_id="x")
+    assert await chat.get_post(channel, "other-thread") is not None
+    assert await chat.get_post(channel, "other-channel") is None
 
 
 async def test_post_files_uploads_then_posts_one_message_with_the_ids() -> None:

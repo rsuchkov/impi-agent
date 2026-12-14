@@ -94,3 +94,23 @@ def test_should_respond_rule() -> None:
 def test_a_slack_message_says_it_came_through_slack() -> None:
     msg = event_to_incoming(_msg(channel_type="im"), OWN)
     assert msg is not None and msg.gateway == "slack"
+
+
+def test_a_bots_message_says_its_blocks_and_a_persons_its_text() -> None:
+    bot = event_to_incoming(_msg(
+        user="", bot_id="BOTHER", subtype="bot_message", channel_type="channel",
+        text="Hello! Onyx has some results for you!",
+        blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": f"Ask <@{OWN}> about the *VPN*"}}],
+    ), OWN, OWN_BOT)
+    assert bot is not None
+    assert bot.text == f"Hello! Onyx has some results for you!\nAsk <@{OWN}> about the *VPN*"
+    # A mention is looked for in what was written, not in what blocks quote.
+    assert bot.mentioned is False
+    text = f"<@{OWN}> what changed?"
+    person = event_to_incoming(_msg(channel_type="channel", text=text, blocks=[{
+        "type": "rich_text",
+        "elements": [{"type": "rich_text_section", "elements": [
+            {"type": "user", "user_id": OWN}, {"type": "text", "text": " what changed?"},
+        ]}],
+    }]), OWN)
+    assert person is not None and person.text == text and person.mentioned is True

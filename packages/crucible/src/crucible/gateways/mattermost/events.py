@@ -4,7 +4,9 @@ Quirks worth knowing (covered by tests/test_mm_events.py):
 - inside a ``posted`` frame, ``data.post`` and ``data.mentions`` are
   JSON-encoded STRINGS inside the JSON frame — parse twice;
 - ``root_id`` is always the thread ROOT (Mattermost threads don't nest);
-- bot-authored posts carry ``props.from_bot = "true"`` (a string).
+- bot-authored posts carry ``props.from_bot = "true"`` (a string);
+- an integration's post (a webhook's, a plugin's) is typed ``slack_attachment``
+  and may say everything in ``props.attachments`` — ``post_text`` reads both.
 
 Conversation-key rule — the thread always wins:
 - post with root_id (channel AND DM) -> that thread's session, reply in thread;
@@ -18,6 +20,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, NamedTuple
 
+from crucible.gateways.message_parts import attachment_parts, joined_parts, payload_str
 from crucible.gateways.reactions import Reaction, emoji_name
 from crucible.ports.chat.gateway import GATEWAY_MATTERMOST
 from crucible.ports.chat.types import (
@@ -111,6 +114,31 @@ def _handle(info: dict[str, Any]) -> FileHandle:
     )
 
 
+# The type Mattermost gives a post that carries attachments (an integration's
+# — a webhook, a plugin): a message like any other, unlike a system post.
+ATTACHMENT_POST_TYPE = "slack_attachment"
+
+
+def post_text(post: dict) -> str:
+    """What a post says: its message, then what its ``props.attachments`` say
+    beyond it — an integration's post (Jira, GitLab) may be attachments
+    alone. The rule is ``joined_parts``'s; "" when it says nothing in words."""
+    if not isinstance(post, dict):
+        return ""
+    props = post.get("props")
+    attachments = props.get("attachments") if isinstance(props, dict) else None
+    parts = [
+        part
+        for attachment in (attachments if isinstance(attachments, list) else ())
+        for part in attachment_parts(attachment, link=_markdown_link)
+    ]
+    return joined_parts(payload_str(post.get("message")), parts)
+
+
+def _markdown_link(url: str, label: str) -> str:
+    return f"[{label}]({url})"
+
+
 def parse_posted(frame: dict[str, Any], own_user_id: str, *, dm_thread: bool = False) -> IncomingMessage | None:
     """Normalize one WS frame; None = not a message we could ever react to."""
     if frame.get("event") != EVENT_POSTED:
@@ -122,7 +150,9 @@ def parse_posted(frame: dict[str, Any], own_user_id: str, *, dm_thread: bool = F
         logger.warning("posted frame without a parsable post: %r", frame)
         return None
 
-    if post.get("type"):  # system_join_channel etc. — never conversational
+    # system_join_channel etc. — never conversational; an integration's post
+    # (attachments) is a message like any other.
+    if (post.get("type") or "") not in ("", ATTACHMENT_POST_TYPE):
         return None
     user_id = post.get("user_id") or ""
     if user_id == own_user_id:  # own echo
@@ -148,7 +178,7 @@ def parse_posted(frame: dict[str, Any], own_user_id: str, *, dm_thread: bool = F
             message_id=post_id,
             thread_root_id=thread_root,
         ),
-        text=post.get("message") or "",
+        text=post_text(post),
         user_id=user_id,
         username=str(data.get("sender_name") or "").lstrip("@"),
         timestamp=post_time(post),

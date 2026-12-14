@@ -221,3 +221,28 @@ def test_a_post_without_files_has_none() -> None:
 def test_a_mattermost_post_says_it_came_through_mattermost() -> None:
     msg = parse_posted(_frame(), "")
     assert msg is not None and msg.gateway == "mattermost"
+
+
+_JIRA = {"attachments": [{
+    "fallback": "PROJ-7 moved to Done", "title": "PROJ-7 Login fails",
+    "title_link": "https://jira.example.com/browse/PROJ-7", "text": "Status: In Review → Done",
+}]}
+
+
+def test_an_integrations_post_is_a_message_saying_its_attachments() -> None:
+    msg = parse_posted(_frame(message="", post_type="slack_attachment", props=_JIRA, channel_type="O", mentions=[]), ME)
+    assert msg is not None
+    assert msg.text == "[PROJ-7 Login fails](https://jira.example.com/browse/PROJ-7)\nStatus: In Review → Done"
+    # A mention is the server's word about the message, not what attachments quote.
+    assert msg.mentioned is False
+    named = parse_posted(_frame(message="@bot see this", post_type="slack_attachment", props=_JIRA, mentions=[ME]), ME)
+    assert named is not None and named.mentioned is True and named.text.startswith("@bot see this\n")
+
+
+def test_a_person_s_post_is_its_message_and_the_agents_own_cards_stay_its_own() -> None:
+    msg = parse_posted(_frame(message="  hi *there*  "), ME)
+    assert msg is not None and msg.text == "  hi *there*  "
+    # The agent's own post with attachments (a card) is still its echo.
+    assert parse_posted(_frame(message="", post_type="slack_attachment", props=_JIRA, user_id=ME), ME) is None
+    # Every other typed post is still the system's.
+    assert parse_posted(_frame(post_type="system_add_to_channel"), ME) is None

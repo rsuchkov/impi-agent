@@ -1,5 +1,6 @@
 """SlackChatClient over a fake AsyncWebClient (offline; no network)."""
 
+import pytest
 from slack_sdk.errors import SlackApiError
 
 from crucible.gateways.slack.client import WHISPER_LINK_ACTION_ID, SlackChatClient
@@ -90,6 +91,78 @@ async def test_get_thread_posts_uses_channel_and_root() -> None:
     await _sc(web).get_thread_posts(_ref(channel="C9", root="50.1"))
     kw = web.last("conversations_replies")
     assert kw["channel"] == "C9" and kw["ts"] == "50.1"
+
+
+_ONYX = {
+    "ts": "200.2", "thread_ts": "100.1", "bot_id": "BONYX", "subtype": "bot_message",
+    "text": "Hello! Onyx has some results for you!",
+    "blocks": [
+        {"type": "section", "text": {"type": "mrkdwn", "text": "The certificate is renewed in the *admin console*."}},
+        {"type": "header", "text": {"type": "plain_text", "text": "Reference Documents"}},
+        {"type": "actions", "elements": [{"type": "button", "text": {"type": "plain_text", "text": "👍"}}]},
+    ],
+}
+
+
+async def test_history_reads_a_bots_blocks_not_only_its_notification_line() -> None:
+    web = FakeWeb(
+        conversations_replies={"messages": [{"ts": "100.1", "user": "U", "text": "how do I renew the cert?"}, _ONYX]},
+        users_info={"user": {"name": "onyx", "profile": {}}},
+    )
+    posts = await _sc(web).get_thread_posts(_ref())
+    assert posts[1].text == (
+        "Hello! Onyx has some results for you!\n"
+        "The certificate is renewed in the *admin console*.\n"
+        "Reference Documents"
+    )
+
+
+async def test_a_message_of_files_alone_is_still_its_files() -> None:
+    web = FakeWeb(
+        conversations_history={"messages": [{"ts": "1", "user": "U", "text": "", "files": [{"name": "a.png"}]}]},
+        users_info={"user": {"name": "u", "profile": {}}},
+    )
+    assert [p.text for p in await _sc(web).get_recent_posts("C1")] == ["[files: a.png]"]
+
+
+async def test_get_post_reads_one_message_of_the_thread_whole() -> None:
+    web = FakeWeb(conversations_replies={"messages": [_ONYX]}, users_info={"user": {"name": "onyx", "profile": {}}})
+    post = await _sc(web).get_post(_ref(channel="C1", root="100.1"), "200.2")
+    assert post is not None and post.message_id == "200.2" and post.username == "onyx"
+    assert "admin console" in post.text
+    # Narrowed to that very ts, in the conversation's channel.
+    kw = web.last("conversations_replies")
+    assert kw == {"channel": "C1", "ts": "200.2", "oldest": "200.2", "latest": "200.2", "inclusive": True, "limit": 1}
+
+
+async def test_get_post_finds_the_root_of_the_thread_and_nothing_of_another() -> None:
+    root = {"ts": "100.1", "thread_ts": "100.1", "user": "U", "text": "the question"}
+    elsewhere = {**_ONYX, "thread_ts": "900.9"}
+    top_level = {"ts": "300.3", "user": "U", "text": "unthreaded"}
+    for message, found in ((root, True), (elsewhere, False), (top_level, False)):
+        web = FakeWeb(conversations_replies={"messages": [message]}, users_info={"user": {"name": "u", "profile": {}}})
+        post = await _sc(web).get_post(_ref(root="100.1"), message["ts"])
+        assert (post is not None) is found, message
+    # A conversation that is the channel holds any message of it.
+    web = FakeWeb(conversations_replies={"messages": [elsewhere]}, users_info={"user": {"name": "u", "profile": {}}})
+    assert await _sc(web).get_post(_ref(conv="C1", root=""), "200.2") is not None
+
+
+async def test_get_post_takes_only_the_message_with_that_ts() -> None:
+    # A thread answered without the asked ts is no answer.
+    web = FakeWeb(conversations_replies={"messages": [{"ts": "100.1", "user": "U", "text": "root"}]})
+    assert await _sc(web).get_post(_ref(), "200.2") is None
+    assert await _sc(web).get_post(_ref(conv="C1", root=""), "200.2") is None
+    assert await _sc(web).get_post(_ref(), "") is None
+
+
+async def test_get_post_of_no_such_ts_is_none_and_other_errors_are_raised() -> None:
+    web = FakeWeb()
+    web.raise_on["conversations_replies"] = SlackApiError("x", {"error": "thread_not_found"})
+    assert await _sc(web).get_post(_ref(), "1.2") is None
+    web.raise_on["conversations_replies"] = SlackApiError("x", {"error": "ratelimited"})
+    with pytest.raises(SlackApiError):
+        await _sc(web).get_post(_ref(), "1.2")
 
 
 # --- ChatAdmin port ---------------------------------------------------------

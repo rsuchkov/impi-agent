@@ -10,8 +10,10 @@ names its own tool modules. Tools depend only on ports (the interaction service)
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
+from crucible.history_budget import cut_message
 from crucible.ports.chat.files import FileError
 from crucible.ports.chat.interactions import ASK_CHANNELS, ASK_SELECT, ASK_USERS
+from crucible.ports.chat.reading import READ_MESSAGE_TOOL, MessageUnreadable
 from crucible.ports.chat.types import (
     FIELD_TYPES,
     STATIC_FIELD_TYPES,
@@ -54,6 +56,9 @@ NOBODY_TO_ASK_ERROR = (
     "nobody can answer a question in this turn, so it was not asked. Do not ask "
     "again now: say in your answer what you need to know, and finish"
 )
+# How much of one message read_message hands back: past it the text is cut,
+# the rest counted — a pasted log is not worth a model's whole context.
+READ_MESSAGE_MAX_CHARS = 150_000
 
 
 def _file_heading(preview: FilePreview) -> str:
@@ -753,3 +758,45 @@ class OpenScreen(Tool):
                 )
             raise ToolError("could not post the panel (conversation not resolved)")
         return {"opened": name}
+
+
+@tool
+class ReadMessage(Tool):
+    name: ClassVar[str] = READ_MESSAGE_TOOL
+    display_name: ClassVar[str] = "Read a message whole"
+    destructive: ClassVar[bool] = False  # reads; changes nothing
+    read_only: ClassVar[bool] = True  # a program may call it (run_python)
+    returns_untrusted: ClassVar[bool] = True  # somebody's message, verbatim
+    description: ClassVar[str] = (
+        "Read one message of THIS conversation whole, by its id: who wrote it, when, and "
+        "everything it says — a bot's blocks and attachments included. The conversation's "
+        "history cuts a long message short and ends it with the read_message call that reads "
+        "the rest; use that id. Only a message of this conversation is found: for a conversation "
+        "in a thread, that thread; for one that is a whole channel or direct message, any message "
+        "there, a reply in one of its threads too."
+    )
+    parameters: ClassVar[dict[str, Any]] = {
+        "type": "object",
+        "properties": {
+            "message_id": {"type": "string", "description": "The message's id, as the history names it"},
+        },
+        "required": ["message_id"],
+    }
+
+    def caption(self, args: Mapping[str, Any]) -> str | None:
+        return "Reading a message whole"
+
+    async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
+        message_id = _require_str(args, "message_id")
+        try:
+            post = await ctx.require_reader().read(ctx.agent_name, ctx.runtime_session_id, message_id)
+        except MessageUnreadable as exc:
+            raise ToolError(str(exc)) from exc
+        if post is None:
+            raise ToolError(f"no message {message_id} in this conversation")
+        return {
+            "message_id": post.message_id,
+            "author": post.username,
+            "at": post.timestamp.isoformat(timespec="seconds") if post.timestamp is not None else "",
+            "text": cut_message(post.text, READ_MESSAGE_MAX_CHARS),
+        }

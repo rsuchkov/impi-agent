@@ -242,6 +242,18 @@ that lost crucible's command: reinstall the engine.
   is held back on purpose — a few kilobytes of PNG can unpack to gigabytes.
   Its `[attached]` line tells the model; raise the setting only for pictures
   you trust (`docs/files.md`).
+- An agent that quotes only a bot's greeting, or says the history ends with
+  `[… N more characters not shown]`: a bot's answer is read whole from its
+  blocks and attachments, and the history is held to
+  `HISTORY_MAX_CHARS` (24 000) in all and `HISTORY_MESSAGE_MAX_CHARS` (8000)
+  per message. Give the agent `read_message` in `runtime.tools` to read a cut
+  message whole, or raise the settings (`docs/configuration.md`).
+  `read_message` answers `no message <id> in this conversation` for an id of
+  another conversation, and on http, ws or a handed-on task, where it finds
+  nothing; `reading a message of the conversation is not available in this
+  deployment` when the application wired no reader; `the chat platform would
+  not give message <id>: …` when the platform refused (the log says `read
+  message <id> for <agent> failed`).
 - A conversation that fails on **every** turn after someone sent a picture: the
   session replays its history. Reset just that conversation:
   `impi sessions delete <agent> <conversation>`.

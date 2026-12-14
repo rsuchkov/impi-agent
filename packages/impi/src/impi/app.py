@@ -76,6 +76,7 @@ from crucible.interactions.delegation import (
     TrustedLinkRegistry,
 )
 from crucible.interactions.files import ChatFileService, default_roots
+from crucible.interactions.reading import ChatMessageReader
 from crucible.interactions.screens import ScreenRegistry
 from crucible.interactions.tooltrace import sweep_traces
 from crucible.loopguard import LoopGuard
@@ -103,6 +104,7 @@ from crucible.ports.chat.gateway import (
     AgentIdentity,
 )
 from crucible.ports.chat.keying import AuthorKey, ConversationKey, PlatformKey
+from crucible.ports.chat.reading import READ_MESSAGE_TOOL
 from crucible.ports.entitlement import ProfileNarrowing
 from crucible.ports.lease import Leases
 from crucible.ports.replica import Replica, Replicas
@@ -306,6 +308,8 @@ def _build_unit(
     sinks_by_agent: dict[str, AgentSink],
     inline_image_max_bytes: int,
     inline_image_max_pixels: int,
+    history_max_chars: int,
+    history_message_max_chars: int,
     tracer: TurnTracer | None,
     turns: TurnRegistry,
     captions: CallCaptions,
@@ -335,6 +339,12 @@ def _build_unit(
         received_files_of=received_files_of,
         inline_image_max_bytes=inline_image_max_bytes,
         inline_image_max_pixels=inline_image_max_pixels,
+        history_max_chars=history_max_chars,
+        history_message_max_chars=history_message_max_chars,
+        # A cut message in the history names read_message where the turn has
+        # it: the conversation's tools as the server will serve them, asked
+        # once the turn's profile has written them.
+        can_read_messages=lambda runtime_session_id: READ_MESSAGE_TOOL in tools.conversation_tools(spec.name, runtime_session_id),
         tracer=tracer,
         turns=turns,
         captions=captions,
@@ -468,6 +478,8 @@ def _build_units(
             interactions=interactions, sinks_by_agent=sinks_by_agent,
             inline_image_max_bytes=int(settings.inline_image_max_mb * 1024 * 1024),
             inline_image_max_pixels=int(settings.inline_image_max_megapixels * 1_000_000),
+            history_max_chars=settings.history_max_chars,
+            history_message_max_chars=settings.history_message_max_chars,
             # An http caller's tool activity goes to the caller's journal, a
             # chat turn's to a widget under the reply — chosen per turn by the
             # gateway the message came through.
@@ -970,6 +982,9 @@ def build_app(settings: ImpiSettings) -> App:
         directory=registry,
         interaction_svc=interactions.interaction_svc,
         file_svc=file_svc,
+        # read_message: one message of the turn's conversation, through the
+        # agent's own client on the gateway the conversation last spoke through.
+        reader_svc=ChatMessageReader(presence, sessions),
         task_svc=task_admin,
         delegation_svc=delegation_svc,
         dotenv_path=settings.dotenv_path,

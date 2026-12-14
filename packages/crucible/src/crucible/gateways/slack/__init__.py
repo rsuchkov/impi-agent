@@ -1,6 +1,7 @@
 """Slack adapter — the only layer that knows the Slack API (slack_bolt/slack_sdk).
 
 events.py    — pure event normalization into neutral chat types
+message_text.py — a message's words: its text, blocks and legacy attachments
 rendering.py — Block Kit rendering + the widget token round-trip
 formatter.py — Markdown -> mrkdwn conversion for outgoing agent prose
 client.py    — ChatClient + ChatAdmin over the AsyncWebClient
@@ -19,6 +20,7 @@ from crucible.gateways.slack.interactions import (
     DEFAULT_COMMAND_SHORTCUT_PREFIX,
     SlackInteractions,
 )
+from crucible.gateways.slack.message_text import message_text
 
 # Appended to a Slack agent's system prompt. The gateway converts outgoing
 # Markdown to Slack's blocks itself (reply.py): prose to mrkdwn, a Markdown
@@ -45,4 +47,5 @@ __all__ = [
     "PublishHome",
     "SlackHome",
     "SlackInteractions",
+    "message_text",
 ]

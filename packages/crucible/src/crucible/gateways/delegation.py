@@ -94,6 +94,9 @@ class DelegationChatClient:
     async def get_recent_posts(self, channel_id: str, limit: int = 20) -> list[PostSnippet]:
         return []
 
+    async def get_post(self, ref: ConversationRef, message_id: str) -> PostSnippet | None:
+        return None  # a task's conversation is the task alone
+
     def format_mention(self, username: str, *, user_id: str = "") -> str:
         return f"@{username}"
 

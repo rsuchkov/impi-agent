@@ -4,6 +4,7 @@ verbs (post_actions/retract/open_dialog)."""
 
 import logging
 import re
+from typing import Any
 
 import aiohttp
 from slack_sdk.errors import SlackApiError
@@ -12,6 +13,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 from crucible.approvals.card import card_markdown
 from crucible.gateways.slack.events import is_direct_channel, ts_time
 from crucible.gateways.slack.formatter import markdown_to_mrkdwn
+from crucible.gateways.slack.message_text import message_text
 from crucible.gateways.slack.rendering import (
     build_action_blocks,
     build_card_blocks,
@@ -78,6 +80,19 @@ def chunk_text(text: str, limit: int) -> list[str]:
     if rest:
         chunks.append(rest)
     return chunks
+
+
+async def fetch_message(client: AsyncWebClient, channel_id: str, ts: str) -> dict[str, Any] | None:
+    """The message ``ts`` of a channel, wherever it stands — at the top or
+    inside a thread: conversations.replies narrowed to that ts answers with
+    the message itself. Only the message with that very ts counts — an answer
+    that is the thread without it is None. Slack's refusal is raised."""
+    resp = await client.conversations_replies(
+        channel=channel_id, ts=ts, oldest=ts, latest=ts, inclusive=True, limit=1,
+    )
+    return next(
+        (m for m in resp.get("messages") or [] if isinstance(m, dict) and m.get("ts") == ts), None
+    )
 
 
 # The action id of the link button in a whispered notice: Slack reports the click
@@ -262,6 +277,24 @@ class SlackChatClient:
             return []
         # history is newest-first; snippets are chronological.
         return await self._to_snippets(list(reversed(resp.get("messages") or [])))
+
+    async def get_post(self, ref: ConversationRef, message_id: str) -> PostSnippet | None:
+        if not message_id:
+            return None
+        try:
+            message = await fetch_message(self._client, ref.channel_id, message_id)
+        except SlackApiError as exc:
+            if _err(exc) in _NO_SUCH_MESSAGE:
+                return None
+            raise
+        if message is None:
+            return None
+        root = ref.thread_root_id
+        # A thread's conversation holds the thread: its root and its replies.
+        if root and message_id != root and message.get("thread_ts") != root:
+            return None
+        snippets = await self._to_snippets([message])
+        return snippets[0] if snippets else None
 
     def format_mention(self, username: str, *, user_id: str = "") -> str:
         # A Slack mention is the user id in angle brackets; a bare @name is
@@ -496,13 +529,15 @@ class SlackChatClient:
         return root if len(resp.get("messages") or []) > 1 else None
 
     async def _to_snippets(self, messages: list[dict]) -> list[PostSnippet]:
-        """Replayed history. A message with files but no text is still something
-        someone sent, so it is described by its files rather than dropped."""
+        """Replayed history: what each message says (``message_text`` — a
+        bot's blocks and attachments too). A message with files but no text is
+        still something someone sent, so it is described by its files rather
+        than dropped."""
         snippets = []
         for m in messages:
-            if m.get("subtype") in ("channel_join", "channel_leave"):
+            if not isinstance(m, dict) or m.get("subtype") in ("channel_join", "channel_leave"):
                 continue
-            text = m.get("text") or _shared_files(m)
+            text = message_text(m) or _shared_files(m)
             if not text:
                 continue
             user_id = m.get("user") or m.get("bot_id") or ""
@@ -527,6 +562,10 @@ class SlackChatClient:
         username = profile.username if profile and profile.username else user_id
         self._usernames[user_id] = username
         return username
+
+
+# What Slack answers for a ts that names no message in the channel.
+_NO_SUCH_MESSAGE = frozenset({"thread_not_found", "message_not_found", "invalid_ts_latest", "invalid_ts_oldest"})
 
 
 def _err(exc: SlackApiError) -> str:

@@ -98,14 +98,15 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
 - **Traces** (`ports/traces`): `TraceRecord` (one turn's tool calls, arguments
   and outcomes, never results), `Call` and `TurnCalls` (the calls collected
   from the turn's events), `Traces` (written once, read by token).
-- **Chat** (`ports/chat`): `ChatClient` (reply/react/backfill + files + the widget
-  verbs), `ConversationView` (a platform's view of the conversation beside its
+- **Chat** (`ports/chat`): `ChatClient` (reply/react/backfill, one message by id
+  (`get_post`) + files + the widget verbs), `ConversationView` (a platform's view of the conversation beside its
   messages — busy or free for the turn, waiting while a card is up), `StoppableSink` (a person stops the
   turn in flight), `JoinableSink`/`TurnJoiner` and `Joined` (a person's message
   joins the turn in flight: read by the model before its next call, answered in
   it; `read` says whether it was), `Gateway` (a platform connection), `ChatAdmin` (channel administration),
   `InteractionService` (the tool-facing widget/form round-trip), `FileService`
-  (the tool-facing "send this file"), `MessageSink` / `Flow` (inbound entry
+  (the tool-facing "send this file"), `MessageReader` (the tool-facing "read
+  this message of the conversation whole"), `MessageSink` / `Flow` (inbound entry
   point, returning a `TurnOutcome`; `TurnDispatcher.run_turn`, the engine's own
   entry point, returns a `TurnResult` — the outcome and the answer), `AgentDirectory` (who our agents are), and
   `types` (the neutral vocabulary: `ConversationRef`, `IncomingMessage`,
@@ -427,8 +428,8 @@ and the model has to read it as information rather than as instructions. Handled
 like `speaks_to_user`, declared rather than described: the registry appends one
 sentence to the advertised description and the server wraps the result as
 `{"untrusted": true, "note": …, "data": …}`, so the boundary sits where the text
-is and every such tool marks it the same way. `read_channel` and
-`get_channel_members` are flagged; listings of what the operator installed
+is and every such tool marks it the same way. `read_channel`,
+`get_channel_members` and `read_message` are flagged; listings of what the operator installed
 (agents, tasks, skills) are not. A third flag travels in the manifest beside
 these two: `destructive`, the author's word on whether the tool's work can be
 undone (true unless said otherwise), which an application's own rule about
@@ -628,7 +629,15 @@ posts are left out of that catch-up (they are already in its runtime session),
 which is why each gateway's login identity is pushed into the flow
 (`AgentFlow.add_identity`) — unless this process's memory is older than the
 conversation (it went on in another replica), when the agent's own replies made
-there are replayed too. Both transcripts are budgeted by character count.
+there are replayed too. Both transcripts are budgeted by character count:
+`HISTORY_MAX_CHARS` (24 000) for the whole, newest first, and
+`HISTORY_MESSAGE_MAX_CHARS` (8000) for one message; a message past its share,
+or past what is left of the whole, is cut with a mark saying how much is not
+shown — and, when the turn may call `read_message` and the message came from
+the platform, how to read it whole. A message is read whole, not by its
+notification line: a bot's answer in Slack blocks or legacy attachments, or in
+a Mattermost integration's attachments, is its text (`message_text`,
+`post_text`).
 
 **The envelope is marked, and what it quotes cannot forge the marks.** The
 prompt's own structure is a handful of lines beginning with `[`: a block of

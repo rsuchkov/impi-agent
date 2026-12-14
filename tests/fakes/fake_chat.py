@@ -23,6 +23,7 @@ class FakeChat:
         self.reactions: list[tuple[str, str]] = []  # ("+eyes"/"-eyes", message_id)
         self.thread_posts: dict[str, list[PostSnippet]] = {}  # root_id -> thread
         self.recent_posts: dict[str, list[PostSnippet]] = {}  # channel_id -> history
+        self.post_reads: list[tuple[ConversationRef, str]] = []  # (ref, message_id) get_post was asked
         self.posted_actions: list[tuple] = []  # (ref, text, actions, callback_url)
         self.retracted: list[tuple[str, str]] = []  # (post_id, text)
         self.deleted: list[str] = []  # posts the engine removed
@@ -58,6 +59,13 @@ class FakeChat:
 
     async def get_recent_posts(self, channel_id: str, limit: int = 20) -> list[PostSnippet]:
         return self.recent_posts.get(channel_id, [])[-limit:]
+
+    async def get_post(self, ref: ConversationRef, message_id: str) -> PostSnippet | None:
+        # The conversation's messages as the fake keeps them: a thread's under
+        # its root, any other's under its channel.
+        self.post_reads.append((ref, message_id))
+        posts = self.thread_posts.get(ref.thread_root_id, []) if ref.thread_root_id else self.recent_posts.get(ref.channel_id, [])
+        return next((p for p in posts if p.message_id == message_id), None)
 
     def format_mention(self, username: str, *, user_id: str = "") -> str:
         return f"@{username}"

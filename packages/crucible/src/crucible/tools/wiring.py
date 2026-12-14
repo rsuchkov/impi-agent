@@ -27,6 +27,7 @@ from crucible.ports.chat.directory import AgentDirectory
 from crucible.ports.chat.files import FileService
 from crucible.ports.chat.gateway import GATEWAY_DELEGATION, GATEWAY_TRUSTED_DELEGATION
 from crucible.ports.chat.interactions import InteractionService
+from crucible.ports.chat.reading import MessageReader
 from crucible.ports.connections import ConnectionAccessFactory
 from crucible.ports.conversation import ConversationResolver
 from crucible.ports.delegation import DelegationService
@@ -55,7 +56,7 @@ from crucible.tools.base import (
 )
 from crucible.tools.proofs import SessionProofBook
 from crucible.tools.registry import ToolRegistry
-from crucible.tools.runner import ToolRunner
+from crucible.tools.runner import ToolRunner, conversation_tools
 from crucible.tools.server import ToolServer
 
 logger = logging.getLogger(__name__)
@@ -341,6 +342,12 @@ class ToolWiring:
         self.allowlists[spec.name] = frozenset(advertised)
         return self.registry.write_manifest(self.manifests_dir, spec.name, advertised)
 
+    def conversation_tools(self, agent: str, runtime_session_id: str) -> frozenset[str]:
+        """The tools the conversation may call as it stands — its own set,
+        written when its turn's profile was built, or its agent's — by the
+        rule the runner serves calls by."""
+        return conversation_tools(self.allowlists, self.session_allowlists, agent, runtime_session_id)
+
     def model_proxy_route(self, connection: str, provider: str) -> dict[str, str] | None:
         """What a conversation's process is started with to call ``provider``'s
         models through the tool server's model proxy, on the person's account
@@ -383,6 +390,7 @@ class ToolWiring:
         directory: AgentDirectory,
         interaction_svc: InteractionService | None,
         file_svc: FileService | None = None,
+        reader_svc: MessageReader | None = None,
         task_svc: TaskService | None = None,
         delegation_svc: DelegationService | None = None,
         dotenv_path: str,
@@ -442,6 +450,7 @@ class ToolWiring:
             tool_configs=tool_configs,
             interaction_svc=interaction_svc,
             file_svc=file_svc,
+            reader_svc=reader_svc,
             task_svc=task_svc,
             delegation_svc=delegation_svc,
             conversation_resolver=conversation_resolver,

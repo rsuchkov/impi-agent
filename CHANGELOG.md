@@ -6,7 +6,49 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+**Breaks:**
+
+- **A `ChatClient` of an application's own answers `get_post(ref,
+  message_id)`** — one message of that conversation, or `None` — for the new
+  `read_message` tool. The engine's own clients do; one that keeps no
+  messages answers `None`.
+
+**Fixed:**
+
+- **A bot's answer is read whole, not by its notification line.** Slack
+  history, incoming events and a reaction's quote read a message's blocks
+  (`section` and its fields, `header`, `context`, `markdown`, an image's alt
+  text) and legacy attachments beside its `text` — a bot's `text` is often a
+  fallback ("Hello! … has some results for you!") while its answer is in the
+  blocks; a person's message reads as before. Mattermost does the same with
+  an integration's `props.attachments` — in the history, incoming posts and a
+  reaction's quote — and an integration's post (type `slack_attachment`) is
+  no longer left out of the history nor ignored when it comes in. `read_channel`
+  returns the whole text too. The readers are public:
+  `crucible.gateways.slack.message_text`, `crucible.gateways.mattermost.post_text`.
+- **A long message no longer empties the replayed history.** The history
+  stopped at the first message that did not fit its 6000 characters, so one
+  long bot answer left out itself and everything older. The budget is now
+  `HISTORY_MAX_CHARS` (24 000), one message is cut past
+  `HISTORY_MESSAGE_MAX_CHARS` (8000), and a message that does not fit what is
+  left is cut to fit when at least 200 characters of it do — each with a mark
+  saying how much is not shown. The asker's conversation handed to a trusted
+  agent (`context: conversation`) had the same flaw and is cut the same way.
+  An application sets both on the flow:
+  `AgentFlow(history_max_chars=…, history_message_max_chars=…)`.
+
+**Added:**
+
+- **`read_message(message_id)`**, an engine tool that reads one message of
+  the turn's conversation whole (up to 150 000 characters, marked as other
+  people's text, callable from `run_python`). A cut message in the history
+  says `read_message("<id>") reads it whole` when the turn may call the tool
+  and the message is the platform's. An application wires it with
+  `build_runner(reader_svc=ChatMessageReader(presence, sessions))` and tells
+  the flow whether a conversation's turn may call it
+  (`AgentFlow(can_read_messages=…)`, by the runtime session;
+  `ToolWiring.conversation_tools` gives the set the tool server enforces). The
+  bundled `support` agent has it: people paste long logs there.
 
 ## v0.67.0 — 2026-12-12
 

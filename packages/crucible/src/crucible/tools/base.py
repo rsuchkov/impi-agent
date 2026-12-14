@@ -18,6 +18,7 @@ from crucible.ports.chat.admin import ChatAdmin
 from crucible.ports.chat.directory import AgentDirectory
 from crucible.ports.chat.files import FileService
 from crucible.ports.chat.interactions import InteractionService
+from crucible.ports.chat.reading import MessageReader
 from crucible.ports.chat.types import CallPreview, CannotRun
 from crucible.ports.connections import ConnectionAccess
 from crucible.ports.delegation import DelegationService
@@ -139,6 +140,9 @@ class ToolContext:
     # Sending a file into the conversation this call runs in (None = the
     # deployment has attachments turned off).
     file_svc: FileService | None = None
+    # Reading one message of the conversation this call runs in (None = not
+    # wired).
+    reader_svc: MessageReader | None = None
     # Scheduling work for later (None = the deployment has the scheduler off).
     task_svc: TaskService | None = None
     # Handing a task to another agent in the conversation (None = not wired).
@@ -208,6 +212,12 @@ class ToolContext:
         if self.file_svc is None:
             raise ToolError("sending files is turned off in this deployment")
         return self.file_svc
+
+    def require_reader(self) -> MessageReader:
+        """The message-reading service, or a ToolError when none is wired."""
+        if self.reader_svc is None:
+            raise ToolError("reading a message of the conversation is not available in this deployment")
+        return self.reader_svc
 
     def require_conversation(self) -> str:
         """The conversation's key, or a ToolError when the call is not from a

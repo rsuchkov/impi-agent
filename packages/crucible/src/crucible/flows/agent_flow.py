@@ -20,6 +20,7 @@ from typing import Any, Protocol
 from crucible.answer_shape import OffSchema, shaped
 from crucible.containment import one_line, quoted, speaker
 from crucible.content_types import format_size, image_dimensions, sniff_image
+from crucible.history_budget import cut_message, fit_newest
 from crucible.ports.admission import NotAdmitted, TurnAdmission
 from crucible.ports.agent import (
     NOTICE_EMPTY_ANSWER,
@@ -55,6 +56,7 @@ from crucible.ports.chat.client import ChatClient, ConversationView, WhisperedNo
 from crucible.ports.chat.context import ContextSource, HistorySource
 from crucible.ports.chat.flow import AfterTurn, Joined, TurnOutcome, TurnStop
 from crucible.ports.chat.keying import ConversationKey, PlatformKey
+from crucible.ports.chat.reading import READ_MESSAGE_TOOL
 from crucible.ports.chat.types import (
     KIND_CHANNEL,
     KIND_THREAD,
@@ -115,7 +117,14 @@ TRUNCATED_EMPTY_MESSAGE = (
     "The model hit its length limit before it had answered, so there is nothing to show "
     "— ask again, perhaps for a shorter answer."
 )
-_MAX_BACKFILL_CHARS = 6000
+# What the history a turn is given may hold in all, in characters: the newest
+# messages that fit, the oldest of them cut to fit (crucible.history_budget).
+DEFAULT_HISTORY_MAX_CHARS = 24_000
+# What of one message the history shows: past it the message is cut, its end
+# saying how much is left — and, where the agent can, the call that reads it
+# whole.
+DEFAULT_HISTORY_MESSAGE_MAX_CHARS = 8000
+_READABLE_CUT_MARK = "[… {left} more characters — " + READ_MESSAGE_TOOL + '("{message_id}") reads it whole]'
 _CHANNEL_BACKFILL_LIMIT = 20
 # The prompt's own structure is a handful of lines beginning with `[`: a block
 # of quoted material opens with `[context <tag>: <label>]` and closes with
@@ -348,6 +357,9 @@ class AgentFlow:
         inline_image_max_bytes: int = DEFAULT_INLINE_IMAGE_MAX_BYTES,
         inline_image_max_pixels: int = DEFAULT_INLINE_IMAGE_MAX_PIXELS,
         max_inline_images: int = DEFAULT_MAX_INLINE_IMAGES,
+        history_max_chars: int = DEFAULT_HISTORY_MAX_CHARS,
+        history_message_max_chars: int = DEFAULT_HISTORY_MESSAGE_MAX_CHARS,
+        can_read_messages: Callable[[str], bool] | None = None,
         tracer: TurnTracer | None = None,
         turns: TurnBinding | None = None,
         flag_notices: Mapping[str, str] | None = None,
@@ -370,6 +382,11 @@ class AgentFlow:
     ) -> None:
         if telemetry_content not in CONTENT_LEVELS:
             raise ValueError(f"telemetry_content must be one of {', '.join(CONTENT_LEVELS)}, not {telemetry_content!r}")
+        if history_max_chars <= 0 or history_message_max_chars <= 0:
+            raise ValueError(
+                "history_max_chars and history_message_max_chars must be positive, "
+                f"not {history_max_chars} and {history_message_max_chars}"
+            )
         if (entitlements is None) != (conversation_profiles is None):
             raise ValueError(
                 "AgentFlow needs entitlements and conversation_profiles together: one "
@@ -445,6 +462,13 @@ class AgentFlow:
         self._inline_image_max_bytes = inline_image_max_bytes
         self._inline_image_max_pixels = inline_image_max_pixels
         self._max_inline_images = max_inline_images
+        self._history_max_chars = history_max_chars
+        self._history_message_max_chars = history_message_max_chars
+        # Whether a conversation's turn has the tool that reads a message
+        # whole, by its runtime session — asked once the turn's profile is
+        # built, so what its gateway, its channel and the application leave it
+        # is what counts. A cut message names the call only then. None = never.
+        self._can_read_messages = can_read_messages
 
     def add_identity(self, user_id: str) -> None:
         """This agent's own user id on one gateway, learned at that gateway's
@@ -877,14 +901,9 @@ class AgentFlow:
             memory_at = None
         else:
             since = memory_at
-        images, held_back = await self._inline_images(fresh)
-        prompt = await self._render_prompt(
-            fresh, chat, first_turn=first_turn, since=since, cut_short=record.cut_short,
-            memory_at=memory_at, held_back=held_back,
-        )
-        if record.cut_short:
-            # Said once: the next turn after this one starts clean.
-            await self._sessions.set_cut_short(self._agent_name, anchor.conversation_id, "")
+        # The turn's profile before its prompt: what the conversation may use
+        # this turn — its gateway's, its channel's, the application's narrowing
+        # — decides what the prompt may point it at.
         entitlement = await self._turn_entitlement(fresh)
         try:
             built = self._turn_profile(entitlement, record)
@@ -895,6 +914,15 @@ class AgentFlow:
             facts.notice = NOTICE_MODEL_NOT_ALLOWED
             await chat.post_notice(anchor.ref, MODEL_NOT_ALLOWED_MESSAGE, code=NOTICE_MODEL_NOT_ALLOWED)
             return TurnOutcome.ERROR
+        images, held_back = await self._inline_images(fresh)
+        prompt = await self._render_prompt(
+            fresh, chat, first_turn=first_turn, since=since, cut_short=record.cut_short,
+            memory_at=memory_at, held_back=held_back,
+            can_read_messages=self._can_read_messages is not None and self._can_read_messages(record.runtime_session_id),
+        )
+        if record.cut_short:
+            # Said once: the next turn after this one starts clean.
+            await self._sessions.set_cut_short(self._agent_name, anchor.conversation_id, "")
         profile = built.profile
         facts.model, facts.credential = built.model, built.credential
         # What the turn's model is called with rides on its scope: the tool
@@ -1119,10 +1147,11 @@ class AgentFlow:
     async def _render_prompt(
         self, msgs: list[IncomingMessage], chat: ChatClient, *, first_turn: bool,
         since: datetime | None = None, cut_short: str = "", memory_at: datetime | None = None,
-        held_back: Mapping[str, str] | None = None,
+        held_back: Mapping[str, str] | None = None, can_read_messages: bool = False,
     ) -> str:
         """Envelope: who is speaking (+ replayed history). ``held_back``: why
-        a picture of this batch was not shown, by its path.
+        a picture of this batch was not shown, by its path. ``can_read_messages``:
+        whether this turn has the tool that reads a message whole.
 
         The conversation itself lives in the runtime session, so only sender
         identity travels with each message — vital once multiple people and agents
@@ -1143,6 +1172,9 @@ class AgentFlow:
             if preamble:
                 parts.append(f"{_context_open(tag, _LABEL_PREAMBLE)}\n{quoted(preamble)}\n{_context_close(tag)}")
         snippets = await self._backfill_snippets(anchor, chat)
+        # What the platform keeps, the agent can read whole by its id; what only
+        # the application's record has, it cannot.
+        readable = {s.message_id for s in snippets} if can_read_messages else set()
         if self._history is not None and (first_turn and not snippets or memory_at is not None):
             # The platform had nothing to give back — or this process's memory of
             # the conversation is older than the conversation (``memory_at``: it
@@ -1155,7 +1187,7 @@ class AgentFlow:
         if not first_turn:
             snippets = self._since(snippets, since, memory_at=memory_at)
         if snippets:
-            transcript = self._render_transcript(snippets, exclude=batch_ids)
+            transcript = self._render_transcript(snippets, exclude=batch_ids, readable=readable)
             if transcript:
                 label = _LABEL_FIRST_TURN if first_turn else _LABEL_CATCH_UP
                 parts.append(f"{_context_open(tag, label)}\n{transcript}\n{_context_close(tag)}")
@@ -1290,20 +1322,20 @@ class AgentFlow:
             )
         ]
 
-    @staticmethod
-    def _render_transcript(snippets: list[PostSnippet], *, exclude: set[str]) -> str:
-        lines = [
-            f"[@{speaker(s.username)}{f' · {_format_time(s.timestamp)}' if s.timestamp else ''}]: "
-            f"{quoted(s.text, inline=True)}"
-            for s in snippets
-            if s.message_id not in exclude
-        ]
-        # Budget from the END: the latest messages carry the most context.
-        kept: list[str] = []
-        budget = _MAX_BACKFILL_CHARS
-        for line in reversed(lines):
-            budget -= len(line) + 1
-            if budget < 0:
-                break
-            kept.append(line)
-        return "\n".join(reversed(kept))
+    def _render_transcript(self, snippets: list[PostSnippet], *, exclude: set[str], readable: set[str]) -> str:
+        """The history as prompt lines, the newest that fit the budget. A cut
+        message names the call that reads it whole when its id is in
+        ``readable``; otherwise it says only how much is not shown."""
+
+        def line(s: PostSnippet, limit: int) -> str:
+            mark = (
+                (lambda left: _READABLE_CUT_MARK.format(left=left, message_id=s.message_id))
+                if s.message_id in readable else None
+            )
+            when = f" · {_format_time(s.timestamp)}" if s.timestamp else ""
+            return f"[@{speaker(s.username)}{when}]: {quoted(cut_message(s.text, limit, mark), inline=True)}"
+
+        shown = [s for s in snippets if s.message_id not in exclude]
+        return "\n".join(
+            fit_newest(shown, line, budget=self._history_max_chars, item_max=self._history_message_max_chars)
+        )

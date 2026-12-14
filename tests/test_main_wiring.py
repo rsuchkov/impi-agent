@@ -5,20 +5,31 @@ import dataclasses
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
+import impi.app as impi_app
 from crucible.flows.coalescer import MessageCoalescer
 from crucible.flows.tracers import TracerByGateway
 from crucible.gateways import LeasedGateway
 from crucible.gateways.mattermost import MattermostChatClient, MattermostGateway
+from crucible.ports.chat.gateway import GATEWAY_MATTERMOST, GATEWAY_SLACK
+from crucible.ports.chat.types import (
+    KIND_THREAD,
+    ConversationRef,
+    IncomingMessage,
+    PostSnippet,
+)
 from crucible.process_scopes import AgentProcessScopes
 from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.runtime import PiRuntime
+from crucible.runtimes.pi.session import PiResult
 from crucible.store.sql import SqlStore, sqlite_url
 from impi.app import App, build_app
 from impi.config import ImpiSettings as Settings
 from impi.engine_tools import engine_tool_registry
 from impi.profiles import build_model_env
 from impi.runtimes import RuntimeRouter, build_pi_extensions
+from tests.fakes.fake_chat import FakeChat
 
 AGENT_YAML = """\
 name: assistant
@@ -933,6 +944,104 @@ def test_an_image_is_inlined_up_to_the_megapixels_the_setting_names(tmp_path: Pa
     app = build_app(_settings(tmp_path))
     try:
         assert app.units[0].flow._inline_image_max_pixels == 2_500_000
+    finally:
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
+
+
+def test_the_history_shows_of_a_message_what_the_setting_names(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("HISTORY_MESSAGE_MAX_CHARS", "1200")
+    app = build_app(_settings(tmp_path))
+    try:
+        assert app.units[0].flow._history_message_max_chars == 1200
+    finally:
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
+
+
+def test_the_history_holds_in_all_what_the_setting_names(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("HISTORY_MAX_CHARS", "9000")
+    app = build_app(_settings(tmp_path))
+    try:
+        flow = app.units[0].flow
+        assert flow._history_max_chars == 9000 and flow._history_message_max_chars == 8000
+    finally:
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
+
+
+@pytest.mark.parametrize("name", ["HISTORY_MESSAGE_MAX_CHARS", "HISTORY_MAX_CHARS"])
+def test_the_history_limits_are_positive(tmp_path: Path, monkeypatch, name: str) -> None:
+    monkeypatch.setenv(name, "0")
+    with pytest.raises(ValidationError):
+        _settings(tmp_path)
+
+
+class _Answering:
+    """The runtime build_app makes, answering each turn itself and keeping
+    the prompt it was given; everything else is the real one's."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+        self.prompts: list[str] = []
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+        self.prompts.append(message)
+        return PiResult(text="ok")
+
+
+def _app_answering(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_yaml: str) -> tuple[App, list[_Answering]]:
+    settings = _settings(tmp_path)
+    (Path(settings.agents_path) / "agents" / "assistant" / "agent.yaml").write_text(AGENT_YAML + runtime_yaml, encoding="utf-8")
+    built: list[_Answering] = []
+    real = impi_app.build_runtime
+
+    def answering(*args, **kwargs):
+        built.append(_Answering(real(*args, **kwargs)))
+        return built[-1]
+
+    monkeypatch.setattr(impi_app, "build_runtime", answering)
+    return build_app(settings), built
+
+
+def _thread_turn(gateway: str, root: str) -> IncomingMessage:
+    return IncomingMessage(
+        ref=ConversationRef(channel_id="ch1", conversation_id=root, message_id=f"{root}-q", thread_root_id=root),
+        text="what did the bot say?", user_id="u1", username="roman", kind=KIND_THREAD, mentioned=True, gateway=gateway,
+    )
+
+
+def test_a_cut_message_names_read_message_where_the_turn_has_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The agent has the tool; a Slack conversation of it is given only `read`.
+    app, built = _app_answering(
+        tmp_path, monkeypatch, "  tools: [read, read_message]\n  tools_by_gateway:\n    slack: [read]\n",
+    )
+    try:
+        chat = FakeChat()
+        for root in ("r-mm", "r-slack"):
+            chat.thread_posts[root] = [PostSnippet(message_id=f"{root}-long", username="onyx", text="o" * 9000)]
+        flow = app.units[0].flow
+        asyncio.run(flow.handle(_thread_turn(GATEWAY_MATTERMOST, "r-mm"), chat))
+        asyncio.run(flow.handle(_thread_turn(GATEWAY_SLACK, "r-slack"), chat))
+        on_mattermost, on_slack = built[0].prompts
+        assert '[… 1000 more characters — read_message("r-mm-long") reads it whole]' in on_mattermost
+        assert "[… 1000 more characters not shown]" in on_slack and "read_message" not in on_slack
+    finally:
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
+
+
+def test_the_tool_server_reads_a_message_through_the_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app, _ = _app_answering(tmp_path, monkeypatch, "  tools: [read_message]\n")
+    try:
+        assert app.tool_runner is not None
+        # Wired: the reader is asked, and says it has no such conversation —
+        # rather than the tool saying reading is not available here.
+        answer = asyncio.run(app.tool_runner.call("assistant", "assistant--nobody", "read_message", {"message_id": "1.2"}))
+        assert "could not be resolved" in answer.error
     finally:
         assert isinstance(app.sessions, SqlStore)
         asyncio.run(app.sessions.close())

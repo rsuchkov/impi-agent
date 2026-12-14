@@ -73,6 +73,9 @@ class WsChatClient:
     async def get_recent_posts(self, channel_id: str, limit: int = 20) -> list[PostSnippet]:
         return []
 
+    async def get_post(self, ref: ConversationRef, message_id: str) -> PostSnippet | None:
+        return None  # the service keeps its messages; the engine keeps none to read
+
     def format_mention(self, username: str, *, user_id: str = "") -> str:
         return f"@{username}"
 

@@ -212,6 +212,16 @@ async def test_a_post_without_text_is_not_quoted() -> None:
     assert dispatcher.quoted == [None] and dispatcher.calls[0][5] == "/done"
 
 
+async def test_a_reaction_on_an_integrations_post_quotes_its_attachments() -> None:
+    dispatcher = FakeDispatcher()
+    post = {
+        **_post(root_id="root1", message=""), "type": "slack_attachment",
+        "props": {"attachments": [{"fallback": "PROJ-7 done", "title": "PROJ-7", "text": "Status: Done"}]},
+    }
+    await _reactions(dispatcher, FakeDriver({"p1": post})).handle_reaction(_reaction())
+    assert dispatcher.quoted == [QuotedMessage(author="mallory", text="PROJ-7\nStatus: Done")]
+
+
 # --- the gateway hands the frame over --------------------------------------------
 
 

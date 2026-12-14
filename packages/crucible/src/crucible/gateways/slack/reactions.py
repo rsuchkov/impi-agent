@@ -22,12 +22,14 @@ from crucible.gateways.reactions import (
     quoted_message,
     reacted_by_an_agent,
 )
+from crucible.gateways.slack.client import fetch_message
 from crucible.gateways.slack.events import (
     EVENT_REACTION_ADDED,
     conversation_of,
     is_direct_channel,
     parse_reaction,
 )
+from crucible.gateways.slack.message_text import message_text
 from crucible.interactions.results import TURN_STOP_ANSWERS
 from crucible.ports.chat.client import ChatClient, WhisperedNotices
 from crucible.ports.chat.directory import AgentDirectory
@@ -95,7 +97,8 @@ class SlackReactions:
                 await self._chat.whisper_notice(where, reaction.user_id, TURN_STOP_ANSWERS[stop])
             return
         quoted = None
-        text = str(message.get("text") or "")
+        # All the message says — a bot's blocks and attachments too.
+        text = message_text(message)
         if text:
             quoted = quoted_message(
                 await self._author(message), text, self._reaction_commands.quote_limit
@@ -132,11 +135,7 @@ class SlackReactions:
         Only the message with the reacted ``ts`` counts: an answer that is the
         thread without it is no quote at all, not the parent's words."""
         try:
-            response = await self._app.client.conversations_replies(
-                channel=reaction.channel_id, ts=reaction.message_id,
-                oldest=reaction.message_id, latest=reaction.message_id,
-                inclusive=True, limit=1,
-            )
+            message = await fetch_message(self._app.client, reaction.channel_id, reaction.message_id)
         except SlackApiError as exc:
             error = str((exc.response or {}).get("error", "")) if exc.response else ""
             logger.warning(
@@ -145,7 +144,4 @@ class SlackReactions:
                 " — the app is most likely missing a *:history scope" if error == "missing_scope" else "",
             )
             return {}
-        for message in response.get("messages") or []:
-            if isinstance(message, dict) and message.get("ts") == reaction.message_id:
-                return message
-        return {}
+        return message or {}

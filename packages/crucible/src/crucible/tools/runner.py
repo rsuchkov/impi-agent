@@ -29,6 +29,7 @@ from crucible.ports.chat.admin import ChatAdmin
 from crucible.ports.chat.directory import AgentDirectory, EntitledDirectory
 from crucible.ports.chat.files import FileService
 from crucible.ports.chat.interactions import InteractionService
+from crucible.ports.chat.reading import MessageReader
 from crucible.ports.chat.types import CallPreview, CannotRun
 from crucible.ports.connections import ConnectionAccessFactory
 from crucible.ports.conversation import ConversationResolver, SessionConversation
@@ -165,6 +166,19 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def conversation_tools(
+    allowlists: Mapping[str, frozenset[str]], session_allowlists: Mapping[str, frozenset[str]],
+    agent: str, runtime_session_id: str,
+) -> frozenset[str]:
+    """The tools a conversation may call: its own set when it has one (within
+    its agent's), else its agent's. The one rule the runner serves calls by
+    and a flow asks before it points a turn at a tool."""
+    scoped = session_allowlists.get(runtime_session_id) if runtime_session_id else None
+    if scoped is not None:
+        return scoped & allowlists.get(agent, frozenset())
+    return allowlists.get(agent, frozenset())
+
+
 class ToolRunner:
     """The engine's tools over the deployment's registry and the live engine
     state a tool runs against. One for the whole engine; every door hands its
@@ -183,6 +197,7 @@ class ToolRunner:
         tool_configs: Mapping[str, Any] | None = None,  # tool name -> its config
         interaction_svc: InteractionService | None = None,
         file_svc: FileService | None = None,
+        reader_svc: MessageReader | None = None,
         task_svc: TaskService | None = None,
         delegation_svc: DelegationService | None = None,
         conversation_resolver: ConversationResolver | None = None,
@@ -218,6 +233,7 @@ class ToolRunner:
         self._tool_configs = tool_configs or {}
         self._interaction_svc = interaction_svc
         self._file_svc = file_svc
+        self._reader_svc = reader_svc
         self._task_svc = task_svc
         self._delegation_svc = delegation_svc
         # Which conversation a call runs inside, asked once per call with the
@@ -273,11 +289,7 @@ class ToolRunner:
         )
 
     def _allowed(self, agent: str, runtime_session_id: str) -> frozenset[str]:
-        """The conversation's own set when it has one, else its agent's."""
-        scoped = self._session_allowlists.get(runtime_session_id) if runtime_session_id else None
-        if scoped is not None:
-            return scoped & self._allowlists.get(agent, frozenset())
-        return self._allowlists.get(agent, frozenset())
+        return conversation_tools(self._allowlists, self._session_allowlists, agent, runtime_session_id)
 
     async def call(
         self, agent: str, runtime_session_id: str, name: str, args: Mapping[str, Any],
@@ -405,6 +417,7 @@ class ToolRunner:
             runtime_session_id=runtime_session_id,
             interaction_svc=self._interaction_svc,
             file_svc=self._file_svc,
+            reader_svc=self._reader_svc,
             task_svc=self._task_svc,
             delegation_svc=self._delegation_svc,
             channel_id=conversation.channel_id if conversation else "",

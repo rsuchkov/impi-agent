@@ -25,7 +25,7 @@ from crucible.tools.base import (
     ToolError,
 )
 from crucible.tools.registry import ToolRegistry
-from crucible.tools.runner import ToolRunner
+from crucible.tools.runner import ToolRunner, conversation_tools
 
 
 class _Directory:
@@ -138,3 +138,12 @@ async def test_every_attempt_is_told_to_the_telemetry_the_doors_refusals_too() -
 def test_the_telemetry_content_level_is_checked_at_build() -> None:
     with pytest.raises(ValueError, match="telemetry_content"):
         ToolRunner(ToolRegistry(()), directory=_Directory(), admins={}, allowlists={}, telemetry_content="all")  # type: ignore[arg-type]
+
+
+def test_a_conversations_tools_are_its_own_set_within_its_agents() -> None:
+    agents = {"assistant": frozenset({"read", "read_message"})}
+    sessions = {"assistant--narrow": frozenset({"read", "bash"})}
+    assert conversation_tools(agents, sessions, "assistant", "assistant--narrow") == frozenset({"read"})
+    assert conversation_tools(agents, sessions, "assistant", "assistant--wide") == agents["assistant"]
+    assert conversation_tools(agents, sessions, "assistant", "") == agents["assistant"]
+    assert conversation_tools(agents, sessions, "nobody", "assistant--narrow") == frozenset()
