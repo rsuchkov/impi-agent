@@ -1,9 +1,11 @@
 """The least of MCP: list and call — over HTTP and over stdio, in both eras."""
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 
 from crucible.mcp.protocol import (
@@ -253,3 +255,146 @@ async def test_a_refused_call_carries_the_status_the_server_answered() -> None:
     finally:
         await client.close()
         await locked.stop()
+
+
+def _session_era_sdk(refusal: str | None, log: list[httpx.Request], code: int = -32600) -> httpx.MockTransport:
+    """A server of the session era on a 2025 SDK: a request speaking a version
+    it does not support is an HTTP 400 with ``code`` and ``refusal`` for words
+    (None: an invalid request that says nothing of versions)."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        log.append(request)
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        message = json.loads(request.content)
+        if request.headers.get("MCP-Protocol-Version") == MODERN_VERSION:
+            error = {"code": code, "message": refusal or "Bad Request: Invalid params"}
+            return httpx.Response(400, json={"jsonrpc": "2.0", "id": None, "error": error})
+        if "id" not in message:
+            return httpx.Response(202)
+        if message["method"] == "initialize":
+            result = {"protocolVersion": LEGACY_VERSION, "capabilities": {"tools": {}}, "serverInfo": {"name": "sdk"}}
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result},
+                                  headers={"Mcp-Session-Id": "abc"})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": {"tools": [ECHO]}})
+
+    return httpx.MockTransport(handle)
+
+
+SDK_REFUSAL = (
+    "Bad Request: Unsupported MCP-Protocol-Version 2026-07-28; supported: 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25"
+)
+# The 2025 SDKs' words for the same refusal: (code, message, versions it lists).
+SDK_REFUSALS = [
+    (-32600, SDK_REFUSAL, ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")),
+    # TypeScript SDK (server/webStandardStreamableHttp.js, validateProtocolVersion).
+    (-32000, "Bad Request: Unsupported protocol version: 2026-07-28 (supported versions: 2025-11-25, 2025-06-18, 2025-03-26)",
+     ("2025-11-25", "2025-06-18", "2025-03-26")),
+    # Python SDK 1.x.
+    (-32600, "Bad Request: Unsupported protocol version: 2026-07-28. Supported versions: 2024-11-05, 2025-06-18, 2025-11-25",
+     ("2024-11-05", "2025-06-18", "2025-11-25")),
+]
+
+
+@pytest.mark.parametrize(("code", "words", "listed"), SDK_REFUSALS)
+async def test_a_2025_sdks_refusal_of_the_version_in_words_agrees_on_one_it_lists(code, words, listed) -> None:
+    log: list[httpx.Request] = []
+    client = McpClient(HttpTransport("http://sdk/mcp", http=httpx.AsyncClient(transport=_session_era_sdk(words, log, code))))
+    try:
+        assert [t.name for t in await client.list_tools()] == ["echo"]
+        assert client.version == LEGACY_VERSION and client.legacy is True
+        methods = [json.loads(r.content)["method"] for r in log]
+        assert methods == ["tools/list", "initialize", "notifications/initialized", "tools/list"]
+    finally:
+        await client.close()
+    refusal = McpError(REFUSED, words, rpc_code=code, status=400)
+    assert refusal.refused_version is True and refusal.legacy_sign is False
+    assert refusal.offered_versions == listed
+    # Not at another status, nor with another code.
+    assert McpError(REFUSED, words, rpc_code=code, status=404).refused_version is False
+    assert McpError(REFUSED, words, rpc_code=-32602, status=400).refused_version is False
+
+
+async def test_a_version_refusal_in_words_listing_none_this_client_speaks_is_said_so() -> None:
+    older = "Unsupported MCP-Protocol-Version 2026-07-28; supported: 2024-11-05, 2025-06-18"
+    client = McpClient(HttpTransport("http://sdk/mcp", http=httpx.AsyncClient(transport=_session_era_sdk(older, []))))
+    try:
+        with pytest.raises(McpError, match="2025-06-18") as caught:
+            await client.list_tools()
+        assert caught.value.code == PROTOCOL
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize(("code", "bare"), [
+    (-32600, "Bad Request: Unsupported MCP-Protocol-Version 2026-07-28"),
+    (-32000, "Bad Request: Unsupported protocol version: 2026-07-28"),
+])
+async def test_a_version_refusal_in_words_with_no_list_falls_back_to_the_handshake(code, bare) -> None:
+    log: list[httpx.Request] = []
+    client = McpClient(HttpTransport("http://sdk/mcp", http=httpx.AsyncClient(transport=_session_era_sdk(bare, log, code))))
+    try:
+        assert [t.name for t in await client.list_tools()] == ["echo"]
+        assert client.legacy is True
+        assert [json.loads(r.content)["method"] for r in log][:2] == ["tools/list", "initialize"]
+    finally:
+        await client.close()
+
+
+# How the 2025 SDKs' servers that keep sessions answer a request that opened
+# none — before they look at its version.
+SESSION_WANTED = [
+    # TypeScript SDK (validateSession), stateful.
+    (-32000, "Bad Request: Server not initialized"),
+    (-32000, "Bad Request: Mcp-Session-Id header is required"),
+    # Python SDK 1.x (StreamableHTTPServerTransport), stateful.
+    (-32600, "Bad Request: Missing session ID"),
+]
+
+
+@pytest.mark.parametrize(("code", "words"), SESSION_WANTED)
+async def test_a_server_that_asks_for_a_session_first_is_spoken_to_in_the_handshake_era(code, words) -> None:
+    log: list[httpx.Request] = []
+    client = McpClient(HttpTransport("http://sdk/mcp", http=httpx.AsyncClient(transport=_session_era_sdk(words, log, code))))
+    try:
+        assert [t.name for t in await client.list_tools()] == ["echo"]
+        assert client.version == LEGACY_VERSION and client.legacy is True
+        assert [json.loads(r.content)["method"] for r in log][:2] == ["tools/list", "initialize"]
+    finally:
+        await client.close()
+    wants = McpError(REFUSED, words, rpc_code=code, status=400)
+    assert wants.asks_for_a_session is True and wants.legacy_sign is True
+    assert wants.refused_version is False
+    # Not at another status, nor with another code.
+    assert McpError(REFUSED, words, rpc_code=code, status=404).legacy_sign is False
+    assert McpError(REFUSED, words, rpc_code=-32602, status=400).legacy_sign is False
+
+
+async def test_an_invalid_request_that_says_nothing_of_versions_is_raised_as_it_was() -> None:
+    log: list[httpx.Request] = []
+    client = McpClient(HttpTransport("http://sdk/mcp", http=httpx.AsyncClient(transport=_session_era_sdk(None, log))))
+    try:
+        with pytest.raises(McpError) as caught:
+            await client.list_tools()
+        assert (caught.value.code, caught.value.rpc_code, caught.value.status) == (REFUSED, -32600, 400)
+        assert caught.value.refused_version is False
+        assert client.legacy is False and len(log) == 1
+    finally:
+        await client.close()
+
+
+async def test_the_request_that_ends_a_session_carries_the_sessions_headers() -> None:
+    """A server that wants a credential on every request wants it on the
+    DELETE that ends the session too; without it the session stays open."""
+    log: list[httpx.Request] = []
+    transport = HttpTransport(
+        "http://sdk/mcp", {"Authorization": "Bearer person", "X-Team": "ops"},
+        http=httpx.AsyncClient(transport=_session_era_sdk(SDK_REFUSAL, log)),
+    )
+    client = McpClient(transport)
+    await client.list_tools()
+    await client.close()
+    ended = log[-1]
+    assert ended.method == "DELETE"
+    assert ended.headers["Authorization"] == "Bearer person" and ended.headers["X-Team"] == "ops"
+    assert ended.headers["Mcp-Session-Id"] == "abc" and ended.headers["MCP-Protocol-Version"] == LEGACY_VERSION

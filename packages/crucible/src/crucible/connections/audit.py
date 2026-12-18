@@ -19,6 +19,7 @@ EVENT_FORGET = "forget"
 EVENT_DISCONNECT = "disconnect"
 EVENT_MOVE = "move"  # a connection handed to another owner
 EVENT_SIGN_IN = "sign_in"  # a connect made to learn who the person is, keeping nothing
+EVENT_GRANT = "grant"  # a token handed out for no turn of its owner's (``Connections.grant(via=…)``)
 # …and how it ended.
 RESULT_OK = "ok"
 RESULT_UNAVAILABLE = "unavailable"
@@ -28,6 +29,8 @@ RESULT_REVOKE_FAILED = "revoke_failed"
 # A connect that came through no link: tokens the application obtained itself
 # (``Connections.connect_with_tokens``), named in the audit as ``via``.
 VIA_APPLICATION = "application"
+# A token an operator's command took, for no turn of the person's.
+VIA_COMMAND = "command"
 
 _PLAIN = re.compile(r"[\w.@/:+~#-]+")
 _LIMIT = 300

@@ -564,8 +564,14 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   gets the ones they use declared and the rest held back; a change restarts
   the conversation's process (its memory is on disk). What can be deferred is
   the runtime's: the engine's typed tools and MCP tools (`mcp__<server>__…`)
-  can, a runtime's built-ins (`read`, `bash`) cannot and are declared as they
-  are. A deferred tool is still the conversation's — the tool server's door is
+  can — a server's tools one by one, or all of them by the server's pattern
+  `mcp__<server>__*`, also when the agent declares the server by its pattern —
+  and a runtime's built-ins (`read`, `bash`) cannot and are declared as they
+  are. A deferred name that is no tool of the engine's or the agent's is
+  logged as a WARNING, once. A model that calls a held-back tool by its name before
+  looking it up is told, on pi, that the tool was not loaded yet and is
+  loaded now, and its next call runs it (the ACP runtimes defer nothing).
+  A deferred tool is still the conversation's — the tool server's door is
   the whole set — and `tools_by_gateway` still rules what the set is. In a
   batch of several people, what any answer defers is deferred for the turn.
   Pass `manifests_dir=` and `attachments=` to `purge_idle` (or call
@@ -1175,15 +1181,24 @@ credential, is another user's credential.
   `tools.restore(report.restored_tools)` hands back what a review pinned
   again, `tools.refresh_manifests()` when `report.refreshed` names a trusted
   server whose definitions moved (`report.connected`, `unreachable`,
-  `unpinned`, `skipped` are for the log). The same three calls apply every
-  later `CheckReport`: run `mcp.run(interval_s, apply)` as a supervised loop
-  (it rechecks on the timer and when a server says its tools changed) and
+  `unpinned`, `skipped`, `left_to_person` are for the log). The same three
+  calls apply every later `CheckReport`: run `mcp.run(interval_s, apply)` as a
+  supervised loop (it rechecks on the timer and when a server says its tools
+  changed, and applies what a person's call found on a `list_as: person`
+  server — without the loop that is never applied, and `interval_s` is also
+  the least time such a listing stays fresh) and
   call `mcp.recheck(reviewed=True)` on your reload signal, before the profiles
   are re-read — the one check that reads the snapshots from disk again. At
   stop, `await mcp.stop()`. A tool
   whose header is `${connection:<provider>}` needs `connections` on the tool
   server and acts only where the conversation is one person's own — a direct
-  message, or one kept per author (`acts_for_one_person`).
+  message, or one kept per author (`acts_for_one_person`). A `list_as: person`
+  server has no tools until it is pinned with a person's account; the library
+  logs that and leaves the command to you: grant the token
+  (`Connections.grant(owner, provider, via=crucible.connections.audit.VIA_COMMAND, purpose=…)`, audited),
+  fill the headers (`crucible.mcp.tools.connection_headers`), list
+  (`crucible.mcp.service.take_snapshot(server, values, headers=…)`) and save
+  the snapshot (`McpLibrary.save_snapshot`).
 - **Telemetry.** Every producer takes a `Telemetry` (`crucible.ports.telemetry`;
   [telemetry.md](telemetry.md)): `AgentFlow(telemetry=)`,
   `tools.build_runner(telemetry=)`, `InteractionWiring(telemetry=)`,

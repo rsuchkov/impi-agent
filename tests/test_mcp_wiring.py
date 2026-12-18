@@ -159,3 +159,84 @@ def test_refresh_manifests_rewrites_what_every_agent_is_shown(tmp_path: Path) ->
     wiring.refresh_manifests()
     manifest = json.loads(Path(env["TOOL_MANIFEST"]).read_text())
     assert next(m for m in manifest if m["name"] == "mcp__github__echo")["description"].startswith("Echoes, louder.")
+
+
+def _deferring(tmp_path: Path):
+    from crucible.conversation_profiles import EntitledProfiles
+    from crucible.mcp import McpServers
+    from crucible.ports.agent import AgentSpec
+    from crucible.runtimes.pi.profiles import (
+        build_pi_profile,
+        narrow_pi_profile,
+        with_tool_env,
+    )
+
+    library = _pinned_library(tmp_path)
+    registry = engine_tool_registry(McpServers(library, {}).registry_tools())
+    wiring = ToolWiring(
+        Settings(_env_file=None, dotenv_path="x").tools, registry=registry, data_dir=str(tmp_path / "data"),  # pyright: ignore[reportCallIssue]
+        interactivity_on=True, confirmations_on=True,
+    )
+    spec = AgentSpec(
+        name="assistant", display_name="A", role="r", description="d", profile_dir=tmp_path,
+        tools=("read", "list_agents", "mcp__github__*"),
+    )
+    wiring.enroll(spec, None, gateway="mattermost")
+    base = with_tool_env(build_pi_profile(spec), wiring.profile_env(spec))
+    return EntitledProfiles(wiring, narrow_pi_profile, spec_of=lambda _: spec), base
+
+
+def test_a_servers_tools_are_deferred_by_its_pattern_or_one_by_one(tmp_path: Path, caplog) -> None:
+    """``mcp__<server>__*`` in ``deferred`` holds back every tool of the server;
+    an exact name of a server the profile declares by pattern holds back that
+    one. The pattern stays in ``--tools`` — the runtime matches it, and the
+    bridge registers the manifest's tools — and the search tool is added."""
+    from crucible.ports.entitlement import Entitlement
+    from crucible.runtimes.pi.profiles import DEFERRED_NOTE, TOOL_SEARCH, PiProfile
+    from crucible.tool_manifests import DEFERRED_ENV
+
+    profiles, base = _deferring(tmp_path)
+    whole = profiles.build("assistant", base, Entitlement(deferred=("mcp__github__*",)), "assistant--dm1").profile
+    assert isinstance(whole, PiProfile)
+    assert whole.env[DEFERRED_ENV] == "mcp__github__echo,mcp__github__wipe"
+    assert whole.tools == ("read", "list_agents", "mcp__github__*", TOOL_SEARCH)
+    assert whole.append_system_prompt.endswith(DEFERRED_NOTE % "mcp__github__echo, mcp__github__wipe")
+    manifest = json.loads(Path(whole.env_files["TOOL_MANIFEST"]).read_text())
+    assert {"mcp__github__echo", "mcp__github__wipe"} <= {m["name"] for m in manifest}
+
+    one = profiles.build("assistant", base, Entitlement(deferred=("mcp__github__wipe",)), "assistant--dm1").profile
+    assert isinstance(one, PiProfile) and one.env[DEFERRED_ENV] == "mcp__github__wipe"
+
+    caplog.set_level("WARNING", logger="crucible.conversation_profiles")
+    mixed = profiles.build(
+        "assistant", base,
+        Entitlement(deferred=("list_agents", "mcp__github__echo", "mcp__github__*", "read", "no_such_tool", "mcp__gitlab__*")),
+        "assistant--dm1",
+    ).profile
+    assert isinstance(mixed, PiProfile)
+    # In the profile's order, each once; a built-in is declared as it is.
+    assert mixed.env[DEFERRED_ENV] == "list_agents,mcp__github__echo,mcp__github__wipe"
+    assert mixed.tools.count(TOOL_SEARCH) == 1
+    warned = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warned) == 2  # a built-in the agent has is no mistake
+    assert "'no_such_tool'" in warned[0] and "'mcp__gitlab__*'" in warned[1]
+    # Said once: every turn builds the profile again.
+    profiles.build("assistant", base, Entitlement(deferred=("no_such_tool",)), "assistant--dm1")
+    assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 2
+
+
+def test_a_withdrawn_tool_is_not_held_back_by_its_servers_pattern(tmp_path: Path) -> None:
+    """A withdrawn tool is no tool the conversation can load: deferring the
+    server's pattern names only what is left, to the bridge and to the model."""
+    from crucible.ports.entitlement import Entitlement
+    from crucible.runtimes.pi.profiles import DEFERRED_NOTE, PiProfile
+    from crucible.tool_manifests import DEFERRED_ENV
+
+    profiles, base = _deferring(tmp_path)
+    profiles._tools.withdraw(["mcp__github__wipe"])
+    held = profiles.build("assistant", base, Entitlement(deferred=("mcp__github__*",)), "assistant--dm1").profile
+    assert isinstance(held, PiProfile)
+    assert held.env[DEFERRED_ENV] == "mcp__github__echo"
+    assert held.append_system_prompt.endswith(DEFERRED_NOTE % "mcp__github__echo")
+    assert "mcp__github__wipe" not in held.append_system_prompt
+

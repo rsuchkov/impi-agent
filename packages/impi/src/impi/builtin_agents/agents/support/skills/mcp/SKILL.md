@@ -25,7 +25,8 @@ impi mcp add stands --command 'uvx jira-stands-mcp' --env 'TOKEN=${MCP_STANDS_TO
 ```
 
 The command connects, lists the tools and writes `$AGENTS_PATH/_mcp/<name>.yaml`
-(how to reach the server, `trust`, `confirm`, `safe`, `description`, `timeout`) and
+(how to reach the server, `trust`, `confirm`, `safe`, `description`, `timeout`,
+`list_as`) and
 `<name>.lock.json` (the **snapshot**: every tool's definition and a digest).
 Both belong in the agents repository. The secret does not: `${MCP_…}` is read
 when the server is connected from the engine's process environment or from
@@ -39,9 +40,23 @@ container: its runtime (`uvx`, `npx`, a binary) has to be in that image, or
 `impi mcp add` fails with the OS error (`No such file or directory`) and a
 call with `<name> could not be reached`.
 
+A server that answers nothing without a person's token (`impi mcp add`
+fails with `<url>: 401`) is declared with `--list-as person` — an https
+server whose header is `${connection:<provider>}`. `add` then writes the entry
+without connecting and prints how to take the first snapshot: the operator
+connects their own account in a direct message with the agent, runs `impi mcp
+refresh <name> --as <their user id>` and restarts. Such a server's tools stand
+on that snapshot; a person's call asks the server for its tools afterwards
+(no more often than its ttl and `MCP_RECHECK_S`). A tool missing from a
+person's listing changes nothing (they may see fewer); a new or changed tool
+withdraws an untrusted server's tools until the operator re-pins with
+`refresh --as` and runs `impi reload`, and is added to a trusted server's
+snapshot. See docs/mcp.md, "A server that answers only a person".
+
 A new or removed server, a changed entry (`trust`, `confirm`, `safe`,
-`timeout`) and a tool a server gained need an engine restart (`impi restart`);
-a refreshed snapshot is read at `impi reload`.
+`timeout`, `list_as`), a server's first snapshot and a tool a server gained
+need an engine restart (`impi restart`); a refreshed snapshot is read at
+`impi reload`.
 
 ## 2. Give an agent the tools
 
@@ -73,9 +88,11 @@ many. An operator whose reads all raise cards adds `--safe 'get_*'` (or a
   (300), at once when a stdio server says its tools changed, and at `impi
   reload`; a difference **withdraws every tool of that server** from every
   agent until a person reviews the change and runs `impi mcp refresh <name>`
-  then `impi reload`. A server with no snapshot advertises nothing.
+  (`--as <user id>` for a `list_as: person` server) then `impi reload`. A
+  server with no snapshot advertises nothing.
 - `trusted` (`--trusted`): the server's definitions are taken as they come; the
-  snapshot is rewritten at start and at every recheck. For a server your own
+  snapshot is rewritten at start and at every recheck (a `list_as: person`
+  server: only grown from a person's listing, see §1). For a server your own
   team runs.
 
 A description is text the model reads as an instruction; that is why the
@@ -109,13 +126,58 @@ Startup log line: `mcp: github(12 tools, untrusted), stands(3 tools, trusted, un
   then `impi reload` (`mcp <name>: its tools match the reviewed snapshot
   again; handed back`). A server that went back to its snapshot by itself
   stays withdrawn — nobody looked — and comes back at the next `impi reload`,
-  which is the review.
+  which is the review — except a `list_as: person` server, which comes back
+  only at a reload after `impi mcp refresh <name> --as <user id>` (the same
+  tools or not).
+- `mcp <name>: a person's listing has N new or changed tool(s); N tool(s)
+  withdrawn until they are reviewed and pinned again` (ERROR) — a
+  `list_as: person` server showed a person a tool the snapshot lacks or
+  defines otherwise: review with `impi mcp show <name>`, then `impi mcp
+  refresh <name> --as <user id>` and `impi reload` (`mcp <name>: a snapshot
+  was pinned after its tools were withdrawn; handed back`). `mcp <name>: a
+  person's listing has N new or changed tool(s); pinned (trusted)` (INFO) is
+  the normal outcome for a trusted one; its new tools appear at the next
+  start. The withdrawal lives in that process: a restart (or another replica)
+  advertises the snapshot again until a person's call there lists the server
+  — re-pin and reload rather than restart.
 - `mcp <name>: no snapshot of its tools` (ERROR; `impi mcp list` says
   `UNPINNED`) — the yaml exists without its lock (hand-written, or the lock was
   deleted): `impi mcp refresh <name>` and restart (a reload instead logs `N
   new tool(s) pinned; they appear at the next start` — the registry is built at
   start). A lock deleted while the engine runs withdraws an untrusted server's
   tools at the next reload (`its snapshot is gone; N tool(s) withdrawn`).
+- `mcp <name>: no snapshot of its tools, and it lists them only on a person's
+  call (list_as: person)` (ERROR) with `take its snapshot with impi mcp
+  refresh <name> --as <user id>` — a server that answers nothing without a
+  person's token: the operator connects their own account in a direct message
+  with the agent, runs that command and restarts. `mcp <name>: listed by a
+  person's call` (INFO, once at start) is normal for such a server;
+  `mcp <name>: listing on a person's call failed: …` (WARNING) means the
+  listing after a call failed — the call itself answered, and its tools stay
+  as pinned. A server that answers `401` to everything and is not marked
+  `list_as: person` shows as `not reached` below — that is the fix.
+- `impi mcp refresh <name>` on a `list_as: person` server without `--as`
+  exits 1 with `<name> lists its tools only to a person (list_as: person): give
+  --as <user id> — …` and the owners connected there (`connected at
+  <provider>: …`, keys only) or `nobody is connected at <provider> — connect an
+  account in a direct message with the agent first`. With `--as` it answers in
+  words when it cannot: `<id> has no <provider> connection here; connected at
+  <provider>: …`, `<id> is connected at <provider> on more than one gateway: …
+  — give one of them` (pass the full `<gateway>:<user id>`), `<name> refused
+  <id>'s <provider> token (401)` (or `403`) `; the connection may have ended —
+  connect again in a direct message with the agent`, `no connection provider
+  is configured (CONNECTION_*__<NAME>)`, `<name> acts as the person at
+  <provider>, which is not a configured provider`, `connections: …` (the
+  connections settings, e.g. `CONNECTIONS_KEYS`), `<provider> did not answer
+  while the token was renewed; try again in a minute`, and `--as is for a
+  server that lists its tools only to a person (list_as: person)` on any other
+  server. Its `event=grant via=command` audit line is in its own output, not in
+  `impi logs`. `impi mcp show <name>` on such a server with no snapshot says
+  `no snapshot: run impi mcp refresh <name> --as <user id> to pin its tools`.
+- `impi mcp add … --list-as person` refuses an entry with no
+  `${connection:…}` header or not on https: `list_as: person is for an https
+  server whose headers carry a person's token (${connection:…}); without one
+  there is no person to list the tools as`.
 - `mcp <name>: not reached at startup` / `not reached` (WARNING, once; `reached
   again` at INFO when it is back) — the tools stay advertised and
   each call answers `<name> could not be reached; try again later`; check the

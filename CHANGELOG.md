@@ -6,7 +6,64 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+**Breaks:**
+
+- **`McpError.status` is set on every HTTP error answer**, with or without a
+  JSON-RPC error in it — it was set only when a bare status was all the server
+  answered. Code that read `status is not None` as "no JSON-RPC error" reads
+  `rpc_code is None` instead.
+
+**Added:**
+
+- **A server that answers only a person** (`list_as: person`, an `https`
+  server with a `${connection:…}` header; `impi mcp add … --list-as person`
+  writes the entry without connecting). Its tools stand on its snapshot, the
+  check at start says so rather than calling it unreachable, and a person's
+  call asks for its tools after it has answered — no more often than the
+  server's ttl and `MCP_RECHECK_S`, the call never waiting on it. A tool missing
+  from a person's listing changes nothing (they may see fewer); a new or
+  changed one withdraws an untrusted server's tools until they are reviewed
+  and is added to a trusted server's snapshot, which a person's listing never
+  shrinks; the withdrawal holds in the process whose call found it, until the
+  first person's call after a restart or on another replica finds it again. Without a snapshot it has no tools: `impi mcp refresh <name> --as
+  <user id>` takes one with that person's connected account (the full
+  `<gateway>:<user id>` where more than one gateway has one; without `--as` it
+  lists the owners connected there), asking only for the tools, and prints its
+  audit line (`event=grant`, `via=command`); the first snapshot needs a
+  restart, a later one a reload. A server withdrawn this way comes back at
+  the reload after a re-pin, even one that pinned the same tools. For an
+  application: `take_snapshot(…, headers=)`, `connection_headers`,
+  `Connections.grant(via=, purpose=)`, `CheckReport.left_to_person`, and
+  `mcp.run` applying what a person's call found.
+- **A server's tools can be held back by its pattern.**
+  `Entitlement(deferred=…)` takes `mcp__<server>__*`, and a single tool of a
+  server the agent declares by its pattern; a deferred name that is no tool of
+  the engine's or the agent's is logged as a WARNING, once, instead of being
+  dropped in silence.
+
+**Fixed:**
+
+- **An MCP server that refuses the protocol version in words** — a `400` with
+  `-32600` or `-32000` saying the protocol version is unsupported, as servers
+  built on the official SDKs answer — is spoken to in the newest version both
+  sides share among those it lists, or in the handshake era when it lists
+  none, rather than failing every listing and call
+  (`McpError.refused_version`, `offered_versions`).
+- **An MCP server that keeps sessions is spoken to again.** A server built on
+  the official TypeScript or Python SDK with sessions answers a modern request
+  with a `400` asking for a session (`Server not initialized`, `Mcp-Session-Id
+  header is required`, `Missing session ID`) before it looks at the version;
+  the engine took that for a refusal and failed every listing and call, and now
+  falls back to the handshake (`McpError.asks_for_a_session`, part of
+  `legacy_sign`).
+- **Closing an MCP session sends the session's own headers** — a server that
+  wants its credential on every request no longer answers the `DELETE` with a
+  `401` and keeps the session open.
+- **On pi, a model that calls a held-back tool by name before looking it up**
+  is told the tool was not loaded yet and is loaded now, and its next call
+  runs it (once per name in a run: a miss after that stays not found), where
+  it got `Tool … not found` and had to search first; the line
+  naming what can be loaded says to load one by its exact name.
 
 ## v0.68.0 — 2026-12-14
 

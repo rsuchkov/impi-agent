@@ -350,7 +350,14 @@ entry names (a deployment credential from the `MCP_` family — the only family
 an entry may name — or the token of the person whose turn it is), the content
 of a file the person attached in the conversation when the server's pinned
 schema declares an argument as content (`contentEncoding: base64`) and a
-person confirmed the card, and back, the server's answer. Nothing else: the
+person confirmed the card, and back, the server's answer. A person's token
+reaches a server in two more ways, both for listing alone (`initialize` and
+`tools/list`, and the `DELETE` that closes a handshake-era session — which
+carries the session's headers on every server): the connection
+of a person's call to a `list_as: person` server asks for its tools after the
+call has answered, and `impi mcp refresh <name> --as <user id>` takes such a
+server's snapshot with the account the operator names (audited `event=grant`,
+`via=command`). Nothing else: the
 engine asks a server for `tools/list` and `tools/call` only, and answers a
 request the server sends back with "method not found".
 

@@ -1178,6 +1178,11 @@ async def run(settings: ImpiSettings) -> None:
         # reach the manifests the same way.
         report = await app.mcp_servers.start()
         _apply_mcp_check(app.tools, report)
+        for server in app.mcp_servers.servers:
+            if server.listed_by_person and server.name in report.unpinned:
+                # The library says a person's connection takes the snapshot;
+                # the command that does it is this application's.
+                logger.error("mcp %s: take its snapshot with `impi mcp refresh %s --as <user id>`", server.name, server.name)
         logger.info(
             "mcp: %s",
             ", ".join(

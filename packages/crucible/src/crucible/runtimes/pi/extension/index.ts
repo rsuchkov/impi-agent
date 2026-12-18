@@ -17,6 +17,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { readFileSync } from "node:fs";
 
+import { NotLoadedYetAnswers, type ResultMessage } from "./deferred.ts";
 import { postJson } from "./request.ts";
 
 const TOOL_URL = process.env.TOOL_URL || "";
@@ -123,6 +124,17 @@ export default function (pi: ExtensionAPI) {
   if (held.size > 0) {
     pi.on("session_start", async () => {
       pi.setActiveTools(pi.getActiveTools().filter((n) => !held.has(n)));
+    });
+    // A held tool called before tool_search loaded it: declared now, and the
+    // model told to call again (deferred.ts).
+    const answers = new NotLoadedYetAnswers(held);
+    pi.on("agent_start", async () => answers.startRun());
+    pi.on("turn_start", async () => answers.startTurn());
+    pi.on("message_end", async (event) => {
+      const answer = answers.answer(event.message as unknown as ResultMessage, pi.getActiveTools());
+      if (answer === undefined) return undefined;
+      pi.setActiveTools(answer.active);
+      return { message: answer.message as unknown as typeof event.message };
     });
   }
 

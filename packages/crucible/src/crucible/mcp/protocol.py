@@ -8,9 +8,12 @@ request may reach any instance of a server. The earlier ones (2025-11-25 and
 before) open a session with an ``initialize`` handshake. The client speaks the
 current era first and finds out which one the server is: a modern server
 answers, or refuses with a modern error (an unsupported version names the ones
-it supports and the client retries with one of them); anything else — a 400
-with no modern error body on HTTP, a failed ``server/discover`` probe on stdio —
-is a legacy server, and the client falls back to the handshake for it. The
+it supports and the client retries with one of them). A 2025 SDK server's 400
+refusing the version in words (-32600 or -32000) is read the same way — agreed
+from the versions it lists, or the handshake when it lists none. A 400 with no
+JSON-RPC error body or one asking for a session on HTTP, a failed
+``server/discover`` probe on stdio, is a legacy server, and the client falls
+back to the handshake for it. The
 era, once found, is kept for the server.
 
 Nothing else the protocol lets a server do reaches the engine: a request the
@@ -27,6 +30,7 @@ import base64
 import json
 import logging
 import os
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -53,6 +57,27 @@ ERROR_HEADER_MISMATCH = -32020
 ERROR_MISSING_CAPABILITY = -32021
 ERROR_UNSUPPORTED_VERSION = -32022
 MODERN_ERROR_CODES = frozenset({ERROR_HEADER_MISMATCH, ERROR_MISSING_CAPABILITY, ERROR_UNSUPPORTED_VERSION})
+# How a server of the session era built on the 2025 SDKs refuses the version a
+# request speaks: an HTTP 400 with an invalid-request or a generic server error
+# whose message says so and lists the versions it supports — "Unsupported
+# MCP-Protocol-Version 2026-07-28; supported: 2024-11-05, …", "Bad Request:
+# Unsupported protocol version: 2026-07-28 (supported versions: …)", "…
+# Supported versions: …".
+ERROR_INVALID_REQUEST = -32600
+ERROR_SERVER = -32000  # the JSON-RPC range's generic server error
+SDK_BAD_REQUEST_CODES = frozenset({ERROR_INVALID_REQUEST, ERROR_SERVER})
+VERSION_REFUSAL_TEXT = re.compile(r"unsupported\s+(?:mcp[-\s])?protocol[-\s]version", re.IGNORECASE)
+SUPPORTED_LIST_TEXT = re.compile(r"\bsupported(?:\s+versions)?\s*:(.*)", re.IGNORECASE | re.DOTALL)
+VERSION_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}")
+# How such a server that keeps sessions meets a request with none, before it
+# looks at the version: the TypeScript SDK's "Bad Request: Server not
+# initialized" / "Bad Request: Mcp-Session-Id header is required" (-32000), the
+# Python SDK's "Bad Request: Missing session ID" (-32600). Its era is the
+# handshake's.
+SESSION_WANTED_TEXT = re.compile(
+    r"server\s+not\s+initiali[sz]ed|mcp-session-id\s+header\s+is\s+required|missing\s+session\s+id",
+    re.IGNORECASE,
+)
 RESULT_COMPLETE = "complete"
 RESULT_INPUT_REQUIRED = "input_required"
 # An answer past this is a stranger's text nobody asked for in that quantity.
@@ -83,7 +108,9 @@ class McpError(Exception):
         self.code = code
         self.rpc_code = rpc_code  # the JSON-RPC error code, when the server answered one
         self.data = data
-        self.status = status  # the HTTP status, when that is all the server answered
+        # The HTTP status of every HTTP error answer, a JSON-RPC error in its
+        # body or not (None off HTTP, and on a success).
+        self.status = status
         # Whether the request reached the server before this failed. A request
         # that never left may be sent again; one that did may have run, and is not.
         self.sent = sent
@@ -91,8 +118,48 @@ class McpError(Exception):
     @property
     def legacy_sign(self) -> bool:
         """Whether this is how a legacy HTTP server meets a modern request: a
-        client error status with no JSON-RPC error in its body."""
-        return self.status in (400, 404, 405) and self.rpc_code is None
+        client error status with no JSON-RPC error in its body, or a 2025 SDK
+        server's 400 asking for the session a modern request does not open."""
+        return (self.status in (400, 404, 405) and self.rpc_code is None) or self.asks_for_a_session
+
+    @property
+    def asks_for_a_session(self) -> bool:
+        """Whether a server of the session era answered that it wants a session
+        (or an ``initialize``) first: an HTTP 400 with an invalid-request or
+        server error saying so."""
+        return (
+            self.status == 400 and self.rpc_code in SDK_BAD_REQUEST_CODES
+            and SESSION_WANTED_TEXT.search(str(self)) is not None
+        )
+
+    @property
+    def refused_version(self) -> bool:
+        """Whether the server refused the protocol version the request spoke:
+        the modern error for it, or the 2025 SDKs' HTTP 400 that says so in
+        words."""
+        return self.rpc_code == ERROR_UNSUPPORTED_VERSION or self.version_refused_in_words
+
+    @property
+    def version_refused_in_words(self) -> bool:
+        """Whether this is the 2025 SDKs' refusal of the request's version: an
+        HTTP 400 with an invalid-request or server error saying so."""
+        return (
+            self.status == 400 and self.rpc_code in SDK_BAD_REQUEST_CODES
+            and VERSION_REFUSAL_TEXT.search(str(self)) is not None
+        )
+
+    @property
+    def offered_versions(self) -> tuple[str, ...]:
+        """The versions a refusal of the request's version says the server
+        supports: the modern error's ``data.supported``, else the list after
+        "supported:" in its message. Empty when it names none."""
+        supported = self.data.get("supported") if isinstance(self.data, Mapping) else None
+        if isinstance(supported, list):
+            return tuple(v for v in supported if isinstance(v, str))
+        if self.rpc_code == ERROR_UNSUPPORTED_VERSION:
+            return ()
+        listed = SUPPORTED_LIST_TEXT.search(str(self))
+        return tuple(VERSION_TEXT.findall(listed.group(1))) if listed else ()
 
 
 @dataclass(frozen=True)
@@ -178,13 +245,13 @@ class Transport(Protocol):
     async def close(self) -> None: ...
 
 
-def _answer_of(message: Mapping[str, Any]) -> Any:
+def _answer_of(message: Mapping[str, Any], *, status: int | None = None) -> Any:
     if "error" in message:
         error = message["error"] or {}
         code = error.get("code")
         raise McpError(
             REFUSED, f"{error.get('message', 'error')} ({code if code is not None else '?'})",
-            rpc_code=code if isinstance(code, int) else None, data=error.get("data"),
+            rpc_code=code if isinstance(code, int) else None, data=error.get("data"), status=status,
         )
     return message.get("result")
 
@@ -222,6 +289,7 @@ class HttpTransport:
         )
         self._next_id = 0
         self.session_id = ""  # a legacy server's, once it gave one
+        self._session_version = ""  # the version the session's requests speak
         self.on_notification: Callable[[str], None] | None = None  # never called: a POST carries no unasked message
 
     async def request(
@@ -268,10 +336,11 @@ class HttpTransport:
             # that error is the answer. A bare status is the status.
             error = _rpc_error_in(response)
             if error is not None:
-                _answer_of(error)
+                _answer_of(error, status=response.status_code)
             raise McpError(PROTOCOL, f"{self._url}: {response.status_code}", status=response.status_code)
         if session := response.headers.get(SESSION_HEADER):
             self.session_id = session
+            self._session_version = version
         if expect is None or response.status_code == 202 or not response.content:
             return None
         if len(response.content) > MAX_ANSWER_BYTES:
@@ -289,8 +358,14 @@ class HttpTransport:
 
     async def close(self) -> None:
         if self.session_id:
+            # The headers the session's requests carried: a server that wants a
+            # credential for every request wants it for the one that ends the
+            # session too.
+            headers = {**self._headers, SESSION_HEADER: self.session_id}
+            if self._session_version:
+                headers[PROTOCOL_VERSION_HEADER] = self._session_version
             try:
-                await self._http.delete(self._url, headers={SESSION_HEADER: self.session_id})
+                await self._http.delete(self._url, headers=headers)
             except httpx.HTTPError:
                 pass
             self.session_id = ""
@@ -530,7 +605,12 @@ class McpClient:
                 method, {**params, "_meta": request_meta(self.version)}, version=self.version
             )
         except McpError as exc:
-            if exc.rpc_code == ERROR_UNSUPPORTED_VERSION:
+            if exc.version_refused_in_words and not exc.offered_versions:
+                # Refused in words with no list to agree on: the session era.
+                logger.info("mcp: the server refused %s without naming one; speaking %s", self.version, LEGACY_VERSION)
+                self.version = LEGACY_VERSION
+                return await self._legacy_call(method, params)
+            if exc.refused_version:
                 self.version = self._agree(exc)
                 if self.legacy:
                     return await self._legacy_call(method, params)
@@ -538,7 +618,7 @@ class McpClient:
                     method, {**params, "_meta": request_meta(self.version)}, version=self.version
                 )
             elif exc.legacy_sign:
-                # An HTTP 4xx with no modern error in it: a legacy server.
+                # An HTTP 4xx with no JSON-RPC error, or one asking for a session: a legacy server.
                 logger.info("mcp: the server answered a modern request with %s; speaking %s", exc, LEGACY_VERSION)
                 self.version = LEGACY_VERSION
                 return await self._legacy_call(method, params)
@@ -547,8 +627,7 @@ class McpClient:
         return self._complete(result, method)
 
     def _agree(self, exc: McpError) -> str:
-        supported = (exc.data or {}).get("supported") if isinstance(exc.data, Mapping) else None
-        offered = [v for v in (supported or ()) if isinstance(v, str)]
+        offered = exc.offered_versions
         for version in PROTOCOL_VERSIONS:
             if version in offered:
                 return version

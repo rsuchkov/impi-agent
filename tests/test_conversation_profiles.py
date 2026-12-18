@@ -470,3 +470,13 @@ def test_without_the_model_proxy_a_model_on_the_persons_account_does_not_run(tmp
         "assistant", base, Entitlement(model="openai/gpt-5-mini"), "assistant--dm1",
     )
     assert isinstance(own.profile, PiProfile) and MODEL_PROXY_ENV not in own.profile.env
+
+
+def test_the_deferred_note_says_to_load_a_tool_by_its_exact_name_before_calling_it() -> None:
+    """A call to a deferred tool made before tool_search loaded it is answered
+    "not found" by the runtime; the note says the order."""
+    from crucible.runtimes.pi.profiles import DEFERRED_NOTE
+
+    note = DEFERRED_NOTE % "open_form, mcp__docs__search"
+    assert note.startswith("Some tools are not declared until you load them: open_form, mcp__docs__search.")
+    assert "Before calling one of them, load it: call tool_search with its exact name" in note

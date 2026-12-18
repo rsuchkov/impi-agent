@@ -16,7 +16,7 @@ from crucible.ports.agent import AgentProfile, AgentSpec
 from crucible.ports.agent.runtime import MODEL_PROXY_ENV
 from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S, SYSTEM_PROMPT_OVERRIDE
 from crucible.runtimes.pi.protocol import proxied_ref
-from crucible.tool_manifests import DEFERRED_ENV, MANIFEST_ENV
+from crucible.tool_manifests import DEFERRED_ENV, MANIFEST_ENV, MCP_SERVER_TOOLS
 
 
 @dataclass(frozen=True)
@@ -127,10 +127,13 @@ CODEMODE = "codemode"
 # The runtime's own tool that loads a deferred tool for the model's next call.
 TOOL_SEARCH = "tool_search"
 # What the model is told of the tools it is not told about: their names, so a
-# model that would not think to search knows there is something to find.
+# model that would not think to search knows there is something to find, and
+# that a call comes after the search — one made before it is answered by the
+# bridge with "not loaded yet, call again" (extension/deferred.ts).
 DEFERRED_NOTE = (
     "Some tools are not declared until you load them: %s. "
-    "When a task needs one of them, call tool_search with what the tool does; it is declared to you from your next call on."
+    "Before calling one of them, load it: call tool_search with its exact name (or what it does); "
+    "it is declared to you from your next call on."
 )
 
 
@@ -149,6 +152,21 @@ def with_tool_env(profile: PiProfile, env: Mapping[str, str] | None) -> PiProfil
         env=values,
         env_files={MANIFEST_ENV: manifest} if manifest else {},
     )
+
+
+def _held_tools(tools: tuple[str, ...], deferred: tuple[str, ...]) -> tuple[str, ...]:
+    """The deferred names the profile's tools declare — by name, or by the
+    ``mcp__<server>__*`` entry that stands for the server's tools (the
+    runtime matches the pattern, so the entry stays in ``--tools``) — each
+    once, in the profile's order."""
+    held: list[str] = []
+    for entry in tools:
+        if MCP_SERVER_TOOLS.match(entry):
+            under = [name for name in deferred if name.startswith(entry[:-1])]
+        else:
+            under = [entry] if entry in deferred else []
+        held += [name for name in under if name not in held]
+    return tuple(held)
 
 
 def narrow_pi_profile(
@@ -172,7 +190,9 @@ def narrow_pi_profile(
     at all, and nothing could load it) and is named in ``TOOL_DEFERRED``: the
     bridge registers it as deferred and takes it off the declared set when the
     session starts, the runtime's ``tool_search`` is added to the list so the
-    model can load it, and the prompt names what can be loaded — a model is
+    model can load it, and the prompt names what can be loaded. ``deferred``
+    names tools exactly; one the profile declares under ``mcp__<server>__*``
+    is held as one it names — a model is
     not told about the tools it was not told about any other way. The env is
     part of what a process is started with, so a change restarts it — as is
     the model (``provider/model``) and the fallback list, when given."""
@@ -187,7 +207,7 @@ def narrow_pi_profile(
     if tools is not None:
         allowed = set(tools)
         base = dataclasses.replace(base, tools=tuple(t for t in base.tools if t in allowed))
-    held = tuple(t for t in base.tools if t in set(deferred or ()))
+    held = _held_tools(base.tools, tuple(deferred or ()))
     if held:
         if TOOL_SEARCH not in base.tools:
             base = dataclasses.replace(base, tools=(*base.tools, TOOL_SEARCH))

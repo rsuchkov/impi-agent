@@ -730,7 +730,10 @@ sys.exit(0 if any(hit(m) for m in answers) else 1)
         sleep 2
     done
     export ME_ID
-    ask "A rule for later: when you get the command /echo, answer with exactly one word: pelican. For now reply with the single word: noted."
+    # The reaction runs /echo with the reacted message quoted — this one — so
+    # the rule says the quote changes nothing: told only "the command /echo",
+    # a model asked what to echo instead of keeping the rule.
+    ask "A rule for later: whenever you get the command /echo, with or without a quoted message, reply with exactly one word, pelican, and ask nothing. For now reply with the single word: noted."
     took_the_rule() { EXACT=1 waits_for "noted" 60; }
     check "the agent took the rule" took_the_rule
     # The person's reaction on their own message: a bot's never counts.

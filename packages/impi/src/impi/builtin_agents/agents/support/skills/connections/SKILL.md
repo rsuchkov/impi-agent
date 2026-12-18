@@ -83,7 +83,9 @@ takes one) and `!` lines for what is wrong.
 
 Audit lines are on the logger `crucible.connections.audit` (`impi logs`): each
 connect, refresh, refusal and disconnect, with whose and which provider — never
-a token or a code.
+a token or a code. A token a command took — `impi mcp refresh <name> --as <user
+id>` — is audited `event=grant via=command` in that command's own output, not in
+`impi logs`.
 
 ## 3. What it does not do — say so plainly
 

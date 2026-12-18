@@ -13,12 +13,13 @@ import argparse
 import asyncio
 import base64
 import getpass
+import logging
 import os
 import secrets
 import shlex
 import shutil
 import sys
-from datetime import datetime, timezone
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
@@ -27,12 +28,18 @@ from pydantic import ValidationError
 from crucible import sessions_cli
 from crucible.config import RUNTIME_CLAUDE, RUNTIME_KINDS
 from crucible.confinement import NET_ABI, landlock_abi
+from crucible.connections import (
+    Connections,
+    ConnectionsError,
+    NotConnected,
+    ProviderUnavailable,
+)
+from crucible.connections.audit import AUDIT_LOGGER, VIA_COMMAND
 from crucible.mcp import (
     CALL_TIMEOUT_S,
     MCP_DIR,
     TRUST_TRUSTED,
     TRUST_UNTRUSTED,
-    McpClient,
     McpConfigError,
     McpError,
     McpLibrary,
@@ -43,9 +50,11 @@ from crucible.mcp import (
     mcp_tool_name,
     requires_confirmation,
     server_from_yaml,
-    with_values,
 )
-from crucible.mcp.service import default_transport, without_connection_headers
+from crucible.mcp.library import LIST_AS_VALUES
+from crucible.mcp.protocol import REFUSED
+from crucible.mcp.service import default_transport, take_snapshot
+from crucible.mcp.tools import connection_headers
 from crucible.ports.agent import AgentSpec
 from crucible.ports.tasks import TaskError
 from crucible.process_scopes import AgentProcessScopes
@@ -71,6 +80,7 @@ from crucible.store.base import SchemaRevisions, Store
 from impi import provisioning as prov
 from impi.agent_containers import RenderError, sync
 from impi.config import ImpiSettings, load_settings
+from impi.connections import build_connections, user_of
 from impi.deployment_report import (
     agents_dir_extensions,
     confinement_report,
@@ -738,15 +748,112 @@ def _pairs(entries: list[str], what: str) -> dict[str, str]:
 
 async def _pin_server(library: McpLibrary, server: McpServer) -> Snapshot:
     """Connect, list the tools, and write the snapshot the engine will advertise."""
-    client = McpClient(default_transport(without_connection_headers(with_values(server, _settings().mcp_values()))))
+    snapshot = await take_snapshot(server, _settings().mcp_values(), transport_factory=default_transport)
+    library.save_snapshot(snapshot)
+    return snapshot
+
+
+class _CurrentStderr(logging.StreamHandler):
+    """A handler on whatever ``sys.stderr`` is when a line is written."""
+
+    @property
+    def stream(self):
+        return sys.stderr
+
+    @stream.setter
+    def stream(self, _value) -> None:
+        pass
+
+
+def _audit_to_stderr() -> None:
+    """The connections audit on stderr, for a command that uses a person's
+    connection: the CLI configures no logging, and an audit line written
+    nowhere is no audit. Once, however often it is asked."""
+    audit = logging.getLogger(AUDIT_LOGGER)
+    audit.setLevel(logging.INFO)
+    if not any(isinstance(handler, _CurrentStderr) for handler in audit.handlers):
+        audit.addHandler(_CurrentStderr())
+
+
+class _RefreshRefused(Exception):
+    """A refresh with a person's connection that cannot go ahead, in words."""
+
+
+def _refresh_as_hint(server: str) -> str:
+    return f"impi mcp refresh {server} --as <user id>"
+
+
+async def _owner_at(connections_svc: Connections, provider: str, wanted: str) -> str:
+    """The connection owner ``wanted`` names at ``provider``: an owner key as
+    the store keeps it (``<gateway>:<user id>``), or a bare user id when one
+    connection at the provider is that user's."""
+    owners = [account.owner for account in await connections_svc.accounts_at(provider)]
+    if wanted in owners:
+        return wanted
+    if ":" not in wanted:
+        matches = [owner for owner in owners if user_of(owner) == wanted]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise _RefreshRefused(f"{wanted} is connected at {provider} on more than one gateway: {', '.join(matches)} — give one of them")
+    raise _RefreshRefused(f"{wanted} has no {provider} connection here; connected at {provider}: {', '.join(owners) or 'nobody'}")
+
+
+async def _pin_server_as(store: Store, library: McpLibrary, server: McpServer, wanted: str | None) -> Snapshot:
+    """Pin a server that lists its tools only to a person, over ``wanted``'s
+    stored connection: the token comes through the connections service as a
+    call's does (refreshed, and the rotated one written back, by the service
+    alone), the grant is audited as the command's, and the server is asked
+    for nothing but its tools."""
+    settings = _settings()
+    _audit_to_stderr()
     try:
-        tools = await client.list_tools()
-        snapshot = Snapshot.taken(
-            server.name, tools, datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            client.server_info,
+        accounts = build_connections(settings, store, {}, lambda _agent: None)
+    except (ValueError, RuntimeError) as exc:
+        raise _RefreshRefused(f"connections: {exc}") from exc
+    providers = server.connection_providers()
+    if accounts is None:
+        raise _RefreshRefused(f"no connection provider is configured (CONNECTION_*__<NAME>); {server.name} needs {', '.join(providers)}")
+    connections_svc = accounts.service
+    unknown = [p for p in providers if p not in connections_svc.providers]
+    if unknown:
+        raise _RefreshRefused(f"{server.name} acts as the person at {', '.join(unknown)}, which is not a configured provider")
+    if wanted is None:
+        lines = []
+        for provider in providers:
+            owners = [account.owner for account in await connections_svc.accounts_at(provider)]
+            lines.append(
+                f"connected at {provider}: {', '.join(owners)}" if owners
+                else f"nobody is connected at {provider} — connect an account in a direct message with the agent first"
+            )
+        raise _RefreshRefused(
+            f"{server.name} lists its tools only to a person (list_as: person): give --as <user id> — "
+            "the person whose connection lists them\n" + "\n".join(lines)
         )
-    finally:
-        await client.close()
+    grants = {}
+    for provider in providers:
+        owner = await _owner_at(connections_svc, provider, wanted)
+        try:
+            grants[provider] = await connections_svc.grant(
+                owner, provider, via=VIA_COMMAND, purpose=f"snapshot of MCP server {server.name}",
+            )
+        except NotConnected as exc:
+            raise _RefreshRefused(f"{owner} has no {provider} connection here") from exc
+        except ProviderUnavailable as exc:
+            raise _RefreshRefused(f"{provider} did not answer while the token was renewed; try again in a minute") from exc
+        except ConnectionsError as exc:
+            raise _RefreshRefused(f"{provider}: {exc}") from exc
+    try:
+        snapshot = await take_snapshot(
+            server, settings.mcp_values(), headers=connection_headers(server, grants), transport_factory=default_transport,
+        )
+    except McpError as exc:
+        if exc.code == REFUSED and exc.status in (401, 403):
+            raise _RefreshRefused(
+                f"{server.name} refused {wanted}'s {', '.join(providers)} token ({exc.status}); "
+                "the connection may have ended — connect again in a direct message with the agent"
+            ) from exc
+        raise
     library.save_snapshot(snapshot)
     return snapshot
 
@@ -808,7 +915,8 @@ def _cmd_mcp_show(args: argparse.Namespace) -> int:
     if server.safe:
         print(f"  safe: {', '.join(server.safe)}")
     if snapshot is None:
-        print("  no snapshot: run `impi mcp refresh` to pin its tools")
+        command = _refresh_as_hint(server.name) if server.listed_by_person else "impi mcp refresh"
+        print(f"  no snapshot: run `{command}` to pin its tools")
         return 0
     print(f"  {len(snapshot.tools)} tools pinned {snapshot.taken_at} ({snapshot.digest[:12]})")
     _print_tools(server, snapshot)
@@ -834,8 +942,28 @@ def _cmd_mcp_add(args: argparse.Namespace) -> int:
                 "trust": TRUST_TRUSTED if args.trusted else TRUST_UNTRUSTED,
                 "confirm": args.confirm, "safe": args.safe, "description": args.description,
                 **({"timeout": args.timeout} if args.timeout is not None else {}),
+                **({"list_as": args.list_as} if args.list_as else {}),
             },
         )
+        if server.listed_by_person:
+            # Nothing to connect with yet: the snapshot is a person's to take.
+            path = library.write(server)
+            kept = library.snapshot(server.name)
+            if kept is not None:
+                # --force over a server already pinned: its snapshot stands, and
+                # the engine advertises it, until a person's re-pin replaces it.
+                print(
+                    f"declared {server.name} ({server.trust}) in {path}; it lists its tools only to a person — "
+                    f"its earlier snapshot ({len(kept.tools)} tools, {kept.taken_at}) is kept until "
+                    f"`{_refresh_as_hint(server.name)}` replaces it; restart the engine for the new entry"
+                )
+                return 0
+            print(
+                f"declared {server.name} ({server.trust}) in {path}; it lists its tools only to a person, so "
+                f"nothing is pinned yet — take its snapshot with `{_refresh_as_hint(server.name)}`, then "
+                "restart the engine: its tools appear at the first start after the first snapshot"
+            )
+            return 0
         snapshot = asyncio.run(_pin_server(library, server))
     except (McpConfigError, McpError) as exc:
         _fail(str(exc))
@@ -854,9 +982,22 @@ def _cmd_mcp_refresh(args: argparse.Namespace) -> int:
     if server is None:
         _fail(f"no MCP server {args.name!r} under {library.root}")
         return 2
+    wanted = getattr(args, "as_owner", None)
+    if wanted is not None and not server.listed_by_person:
+        _fail(
+            f"--as is for a server that lists its tools only to a person (list_as: person); {server.name} "
+            "is listed with its own headers — refresh it without --as"
+        )
+        return 2
     before = library.snapshot(server.name)
     try:
-        snapshot = asyncio.run(_pin_server(library, server))
+        if server.listed_by_person:
+            snapshot = _with_store(lambda store: _pin_server_as(store, library, server, wanted))
+        else:
+            snapshot = asyncio.run(_pin_server(library, server))
+    except _RefreshRefused as exc:
+        _fail(str(exc))
+        return 1
     except (McpConfigError, McpError) as exc:
         _fail(str(exc))
         return 1
@@ -1069,7 +1210,7 @@ def _admin(store):
     )
 
 
-def _with_store(work) -> int:
+def _with_store[T](work: Callable[[Store], Awaitable[T]]) -> T:
     """Open the engine's inventory, do one thing, close it. The CLI runs in its
     own container: it may read and edit rows, but it never fires a run — it has
     no gateways to answer through.
@@ -1078,7 +1219,7 @@ def _with_store(work) -> int:
     the port. A command that reached for a concrete class instead would open a
     SQLite file on a deployment that keeps its inventory elsewhere, and report
     an empty stand with a zero exit code."""
-    async def run() -> int:
+    async def run() -> T:
         store = _store()
         try:
             return await work(store)
@@ -1517,6 +1658,12 @@ def _build_parser() -> argparse.ArgumentParser:
         cmd.add_argument("--agents-dir", help="profiles directory (default: AGENTS_PATH)")
         if name != "list":
             cmd.add_argument("name", help="server name (lowercase letters, digits, _ -)")
+        if name == "refresh":
+            cmd.add_argument(
+                "--as", dest="as_owner", metavar="USER_ID",
+                help="for a server that lists its tools only to a person (list_as: person): the person "
+                "whose stored connection lists them — a user id, or <gateway>:<user id>",
+            )
         if name == "add":
             cmd.add_argument("--url", help="streamable HTTP endpoint")
             cmd.add_argument(
@@ -1547,6 +1694,11 @@ def _build_parser() -> argparse.ArgumentParser:
             cmd.add_argument(
                 "--timeout", type=float, metavar="SECONDS",
                 help=f"how long one call to this server may take (default {CALL_TIMEOUT_S:.0f})",
+            )
+            cmd.add_argument(
+                "--list-as", choices=LIST_AS_VALUES,
+                help="the server lists its tools only to a person (an https server whose --header carries "
+                "${connection:<provider>}): declared without a snapshot, which `refresh --as` takes",
             )
             cmd.add_argument("--force", action="store_true", help="replace a server of that name")
         cmd.set_defaults(func=handler)

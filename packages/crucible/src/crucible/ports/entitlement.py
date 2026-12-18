@@ -45,7 +45,9 @@ class Entitlement:
     not told about until it asks — their declarations are left out of every
     request, and the runtime's own search tool loads one when the model looks
     for what it does. For a conversation with many tools and a model with a
-    small window; ``None`` or empty declares everything, as always. Which
+    small window; ``None`` or empty declares everything, as always;
+    ``mcp__<server>__*`` stands for the server's tools, and a name that is no
+    tool of the engine's or the agent's is said in the log. Which
     tools can be deferred is the runtime's: the engine's typed tools and MCP
     tools can, a runtime's built-ins cannot, and a built-in named here is
     declared as it is. ``agents``: the names of the agents this conversation
@@ -181,7 +183,8 @@ class ProfileNarrowing(Protocol):
     agent's profile, the tool names the conversation may use (None = all of
     the agent's), the instructions to append, the tool env the conversation's
     process gets (its manifest among it; None when tools are off) and the
-    names whose declaration is deferred (None = none), the ``provider/model``
+    names whose declaration is deferred (None = none; exact names, a server's
+    pattern already spelled out), the ``provider/model``
     the conversation runs on (None = the profile's own) and the models to
     fall back to (None = the profile's own), give back the profile for its
     process. Each runtime driver has one; the neutral

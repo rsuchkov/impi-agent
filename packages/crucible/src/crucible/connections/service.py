@@ -55,6 +55,7 @@ from crucible.connections.audit import (
     EVENT_CONNECT_START,
     EVENT_DISCONNECT,
     EVENT_FORGET,
+    EVENT_GRANT,
     EVENT_MOVE,
     EVENT_REFRESH,
     EVENT_SIGN_IN,
@@ -546,17 +547,28 @@ class Connections:
                 renewed += 1
         return renewed
 
-    async def grant(self, owner: str, provider: str) -> TokenGrant:
+    async def grant(self, owner: str, provider: str, *, via: str = "", purpose: str = "") -> TokenGrant:
         """The token to act as ``owner`` at ``provider`` with — refreshed first
-        when it is about to end. ``NotConnected`` when there is none to give."""
+        when it is about to end. ``NotConnected`` when there is none to give.
+        ``via`` names a grant taken for no turn of the owner's — an operator's
+        command (``VIA_COMMAND``) — and puts it in the audit with ``purpose``,
+        what it was taken for; a tool's grant in the person's own turn is the
+        person acting, and is not."""
         try:
             record, access = await self._load(owner, provider)
             if not self._fresh(record):
                 record = await self._refresh(owner, provider)
                 access = self._sealer.open(record.access_sealed) or ""
         except NotConnected:
+            if via:
+                self._audit.record(EVENT_GRANT, RESULT_NOT_CONNECTED, owner=owner, provider=provider, via=via, purpose=purpose)
             self._tell(provider, "grant", RESULT_NOT_CONNECTED)
             raise
+        if via:
+            self._audit.record(
+                EVENT_GRANT, RESULT_OK, owner=owner, provider=provider, account=record.account_username,
+                via=via, purpose=purpose,
+            )
         self._tell(provider, "grant", RESULT_OK)
         return TokenGrant(
             provider=provider, token=AccessToken(access), account=_account(record),

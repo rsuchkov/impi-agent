@@ -9,6 +9,11 @@ filled from the mapping the application hands over — the engine's own
 environment, where the ``MCP_`` family lives — and ``${connection:<provider>}``
 in a header is left for the call, when it becomes the token of the person
 whose turn it is.
+
+A server that lists its tools only to a person — one whose headers carry a
+person's token and that answers nobody without one — says ``list_as: person``:
+it is never listed over the engine's standing connection, its tools stand on
+the snapshot, and a person's call compares them (``McpServers.call``).
 """
 
 import json
@@ -29,6 +34,11 @@ SNAPSHOT_FILE_SUFFIX = ".lock.json"
 TRUST_UNTRUSTED = "untrusted"  # definitions pinned; a server that changed them is not advertised
 TRUST_TRUSTED = "trusted"  # the server's word is taken; the snapshot follows it
 TRUST_LEVELS = (TRUST_UNTRUSTED, TRUST_TRUSTED)
+# ``list_as``: who the server's tools are listed as. Left out, the engine lists
+# them over its standing connection, with the server's own headers; ``person``
+# lists them on a person's call, with that person's token.
+LIST_AS_PERSON = "person"
+LIST_AS_VALUES = (LIST_AS_PERSON,)
 # The one family of the engine's environment a server entry may name.
 VALUES_FAMILY = "MCP_"
 # Where a header asks for the person's own token at a connected provider.
@@ -56,10 +66,16 @@ class McpServer:
     safe: tuple[str, ...] = ()  # tool-name patterns the operator reviewed and lets run unconfirmed
     description: str = ""
     timeout_s: float = CALL_TIMEOUT_S  # how long one call to this server may take
+    list_as: str = ""  # "" = the engine's standing connection; LIST_AS_PERSON = a person's call
 
     @property
     def is_http(self) -> bool:
         return bool(self.url)
+
+    @property
+    def listed_by_person(self) -> bool:
+        """Whether the server's tools are listed only on a person's call."""
+        return self.list_as == LIST_AS_PERSON
 
     @property
     def trusted(self) -> bool:
@@ -97,7 +113,23 @@ class McpServer:
             data["description"] = self.description
         if self.timeout_s != CALL_TIMEOUT_S:
             data["timeout"] = self.timeout_s
+        if self.list_as:
+            data["list_as"] = self.list_as
         return data
+
+
+def check_list_as(list_as: str, url: str, headers: Mapping[str, str]) -> None:
+    """Raise ``McpConfigError`` unless ``list_as`` is left out, or is
+    ``person`` on an https server whose headers carry a person's token."""
+    if not list_as:
+        return
+    if list_as not in LIST_AS_VALUES:
+        raise McpConfigError(f"list_as must be {' or '.join(LIST_AS_VALUES)}, or left out")
+    if not url.startswith("https://") or not any(CONNECTION_REF.match(v) for v in headers.values()):
+        raise McpConfigError(
+            f"list_as: {LIST_AS_PERSON} is for an https server whose headers carry a person's token "
+            "(${connection:…}); without one there is no person to list the tools as"
+        )
 
 
 def server_from_yaml(name: str, data: Mapping[str, Any], *, source: str = "") -> McpServer:
@@ -136,11 +168,18 @@ def server_from_yaml(name: str, data: Mapping[str, Any], *, source: str = "") ->
     timeout = data.get("timeout", CALL_TIMEOUT_S)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise McpConfigError(f"{where}: timeout must be a number of seconds above zero")
+    list_as = data.get("list_as") or ""
+    if not isinstance(list_as, str):
+        raise McpConfigError(f"{where}: list_as must be {' or '.join(LIST_AS_VALUES)}, or left out")
+    try:
+        check_list_as(list_as, url, headers)
+    except McpConfigError as exc:
+        raise McpConfigError(f"{where}: {exc}") from exc
     return McpServer(
         name=name, url=url, headers=headers, command=command, args=strings("args"),
         env=mapping("env"), cwd=str(data.get("cwd") or ""), trust=trust,
         confirm=strings("confirm"), safe=strings("safe"),
-        description=str(data.get("description") or ""), timeout_s=float(timeout),
+        description=str(data.get("description") or ""), timeout_s=float(timeout), list_as=str(list_as),
     )
 
 
@@ -197,6 +236,13 @@ class McpLibrary:
         return self._read(path) if path.is_file() else None
 
     def write(self, server: McpServer) -> Path:
+        """Write the server's entry. One the engine would refuse to read — a
+        person's token over http, ``list_as: person`` with no token to list
+        with — is refused here instead (``McpConfigError``). The entry is
+        checked as the file will be read, not as constructed: an
+        ``McpServer`` is also the value a call fills headers into, so it does
+        not check itself."""
+        server_from_yaml(server.name, server.to_yaml())
         self.root.mkdir(parents=True, exist_ok=True)
         path = self._server_path(server.name)
         path.write_text(yaml.safe_dump(server.to_yaml(), sort_keys=False, allow_unicode=True), encoding="utf-8")

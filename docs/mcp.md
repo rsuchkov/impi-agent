@@ -36,6 +36,7 @@ confirm: [delete_*, merge_*]
 safe: [get_*, list_*, search_*]
 description: GitHub issues and pull requests
 timeout: 60        # seconds one call may take; 60 when omitted
+# list_as: person  # a server that answers only a person's token (below)
 ```
 
 and `_mcp/github.lock.json` — the snapshot: every tool's name, title,
@@ -63,10 +64,12 @@ runs on.
 
 `impi mcp list` shows every server, its trust and how many tools are pinned;
 `impi mcp show <name>` the tools; `impi mcp refresh <name>` connects again and
-pins the tools as they are now; `impi mcp remove <name>` forgets the server.
+pins the tools as they are now (with `--as <user id>` for a `list_as: person`
+server, below); `impi mcp remove <name>` forgets the server.
 A refreshed snapshot is read at `impi reload`; a new or removed server, a
-changed entry (`trust`, `confirm`, `safe`, `timeout`) and a tool a server
-gained need an engine restart (the servers and the registry are read at start).
+changed entry (`trust`, `confirm`, `safe`, `timeout`, `list_as`), a server's
+first snapshot and a tool a server gained need an engine restart (the servers
+and the registry are read at start).
 
 ## Give an agent the tools
 
@@ -90,13 +93,14 @@ Every server has a trust level, `untrusted` unless `--trusted` was given:
   tools and compares the digest — at start and again in the life of the
   process (below); a server whose tools differ has **all of them withdrawn**
   from every agent (the log says so, with `ERROR`), until someone reviews the
-  change, runs `impi mcp refresh` and then `impi reload`, which hands them
-  back. A server back to its snapshot on its own stays withdrawn: nobody
-  looked. A server nobody pinned (`_mcp/<name>.yaml` without its lock)
-  advertises nothing.
+  change, runs `impi mcp refresh` (`--as <user id>` for a `list_as: person`
+  server) and then `impi reload`, which hands them back. A server back to its
+  snapshot on its own stays withdrawn: nobody looked (a `list_as: person`
+  server comes back only at the reload after a re-pin). A server nobody pinned
+  (`_mcp/<name>.yaml` without its lock) advertises nothing.
 - **trusted** — the server's word is taken: a changed definition rewrites the
-  snapshot and the tools follow it, at start and at every recheck. For a
-  server your own team runs.
+  snapshot and the tools follow it, at start and at every recheck (a
+  `list_as: person` server: see below). For a server your own team runs.
 
 The check runs again every `MCP_RECHECK_S` seconds (300; 0 for no timer), not
 more often than a server's own `ttlMs` on its listing allows; at once when a
@@ -174,12 +178,66 @@ person's token is fetched for each call and sent on a connection of that call
 alone — the server's standing connection, the one that lists its tools, never
 carries it — and a person who has not connected their account is told so by
 the tool, in words the model repeats (how to connect, never a request for a
-token). A `401` on a call that carried the person's token ends their
+token). A `list_as: person` server is the exception the next section
+describes: it is listed on the connection of a person's call. A `401` on a call that carried the person's token ends their
 connection, as it does for the connection tools: the engine forgets it and the
 model asks them to connect again (a server whose own `${MCP_…}` credential
 expired answers the same status, and from the status alone the two cannot be
 told apart); a `403` is the server's refusal of a live token and changes nothing.
 The model never sees the token.
+
+### A server that answers only a person
+
+Some servers answer nothing without a person's token — not `tools/list`, not
+`initialize`: the standing connection gets a `401`, and the engine would call
+the server unreachable for good, never check its snapshot and never take one.
+Declare such a server `list_as: person` — an `https` server with a
+`${connection:…}` header:
+
+```
+impi mcp add tracker --url https://mcp.tracker.example/mcp --header 'Authorization=${connection:tracker}' --list-as person
+```
+
+`add` writes the entry without connecting (there is nobody to connect as) and
+says how to take the first snapshot; an entry written by hand does the same
+with `list_as: person` in `_mcp/<name>.yaml`. Then:
+
+- **It needs a snapshot to have tools.** Without one it advertises nothing,
+  and the log says how to take one:
+
+  ```
+  impi mcp refresh <name> --as <user id>
+  ```
+
+  `--as` names whose connected account the snapshot is taken with — yours:
+  connect your account in a direct message with the agent first. The id is the
+  platform's user id; where more than one gateway has a connection at that
+  provider for it, give the owner key as the connections keep it,
+  `<gateway>:<user id>`. `refresh` without `--as` lists the owners connected
+  there (keys only, no names). The command asks the server only for its tools
+  — `initialize` and `tools/list`, never a call — over a connection with that
+  person's token, renewed and written back the way a call renews it, and
+  prints the audit line in its own output (`event=grant`, `via=command`, the
+  server named in `purpose`). A `401` there is reported and forgets nothing.
+  The first snapshot needs an engine restart (the registry is built at start);
+  a later one, `impi reload`.
+- **Its tools stand on its snapshot.** The check at start says so (`listed by
+  a person's call`) rather than calling it unreachable, and later checks leave
+  it alone.
+- **A person's call checks it.** When the listing is older than the server's
+  ttl (and than `MCP_RECHECK_S`), the connection that carried a person's call
+  asks for `tools/list` after the call has answered; the call never waits on
+  it, and a listing that fails is logged and not tried again before the next
+  period. A person may see fewer tools than the snapshot holds, so a tool
+  missing from their listing changes nothing; a new tool or a changed
+  definition does: an untrusted server's tools are withdrawn until they are
+  reviewed (`refresh --as`, then `impi reload`), a trusted server's snapshot
+  takes the new definitions beside the ones it had — a person's listing never
+  shrinks it. `refresh --as` pins the listing as it is. The withdrawal holds
+  in the process whose call found it: a restart, or another replica, stands
+  on the snapshot again until a person's call there lists the server (the
+  first one is due at once) — so after a withdrawal, re-pin and reload rather
+  than restart.
 
 ## A person's file as an argument
 
@@ -240,10 +298,17 @@ The engine speaks the current revision of the protocol, **2026-07-28**
 capabilities in `_meta`, and on HTTP the `MCP-Protocol-Version`, `Mcp-Method`
 and `Mcp-Name` headers), and falls back to the handshake era (**2025-11-25**,
 `initialize` and a session) when a server turns out to be of it: on HTTP a
-modern request answered with a 400, 404 or 405 that carries no modern error, on stdio a
+modern request answered with a 400, 404 or 405 that carries no modern error
+(or a 400 asking for the session such a server keeps — `Server not
+initialized`, `Mcp-Session-Id header is required`, `Missing session ID`, as
+the official SDKs' servers with sessions answer), on stdio a
 `server/discover` probe the server does not answer. A modern server that
 names other supported versions (`-32022`) is spoken to in the newest one both
-sides share; one that shares none is reported.
+sides share; one that shares none is reported. A server that refuses the
+version in words instead — a `400` with `-32600` or `-32000` saying the
+protocol version is unsupported, as servers built on the official SDKs answer
+— is read the same way: the newest version both sides share among those it
+lists is agreed on, and with no list the engine falls back to the handshake.
 
 ## What is not supported
 

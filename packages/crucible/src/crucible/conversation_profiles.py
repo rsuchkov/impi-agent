@@ -27,6 +27,7 @@ would ask the person for a yes — composed in front of the application's source
 as the gateway source's ``inner``.
 """
 
+import logging
 from collections.abc import Callable, Collection
 from dataclasses import replace
 
@@ -55,6 +56,8 @@ from crucible.ports.turn import (
 from crucible.tools.registry import ToolRegistry
 from crucible.tools.wiring import ToolWiring, declared
 
+logger = logging.getLogger(__name__)
+
 
 class EntitledProfiles:
     """``ConversationProfiles`` over the application's ``ToolWiring`` and its
@@ -70,6 +73,7 @@ class EntitledProfiles:
         # it lists and the tools it keeps from a conversation on a person's
         # own account. Without it an entitlement naming a model is refused.
         self._spec_of = spec_of
+        self._warned_deferred: set[tuple[str, str]] = set()  # (agent, entry) said once in the log
 
     def build(
         self, agent: str, profile: AgentProfile, entitlement: Entitlement, runtime_session_id: str
@@ -89,14 +93,7 @@ class EntitledProfiles:
             if route is None:
                 raise ModelNotAllowed(agent, option.ref, "the model proxy is off (MODEL_PROXY_ENABLED), and a person's account is called through it alone")
             env = {**(env or {}), **route}
-        # Only a tool the manifest advertises can be held back — the runtime's
-        # built-ins are not in it and are declared as they are; the driver is
-        # told nothing of a name it would only tell the model a falsehood about.
-        registry = self._tools.registry
-        deferred = (
-            tuple(n for n in entitlement.deferred if registry is not None and registry.get(n) is not None)
-            if entitlement.deferred else None
-        )
+        deferred = self._deferred(agent, spec, entitlement.deferred, runtime_session_id) if entitlement.deferred else None
         fallback: Collection[str] | None = entitlement.fallback_models
         if fallback is None and entitlement.model is not None and credential_kind(option.credential) != CREDENTIAL_PLATFORM:
             # A model on a person's account falls back to nothing by itself:
@@ -107,6 +104,35 @@ class EntitledProfiles:
             model=entitlement.model, fallback_models=fallback,
         )
         return ConversationProfile(narrowed, model=option.ref, credential=option.credential)
+
+    def _deferred(
+        self, agent: str, spec: AgentSpec | None, names: Collection[str], runtime_session_id: str
+    ) -> tuple[str, ...]:
+        """The tools to hold back, by exact name: ``mcp__<server>__*`` stands
+        for the server's tools, as in a profile. Only a tool the conversation's
+        manifest advertises can be held back — the runtime's built-ins are not
+        in it and are declared as they are, and a withdrawn tool or one the
+        conversation may not call is not in it either; the driver is told
+        nothing of a name it would only tell the model a falsehood about. A name that is no tool at all —
+        not the engine's, not the agent's — is a mistake in the application's
+        answer, and is said in the log, once per agent."""
+        registry = self._tools.registry
+        if registry is None:
+            return ()
+        known = set(declared(registry, spec.tools)) if spec is not None else set()
+        callable_here = self._tools.conversation_tools(agent, runtime_session_id)
+        held: list[str] = []
+        for entry in names:
+            spelled = declared(registry, (entry,))
+            found = [n for n in spelled if registry.get(n) is not None]
+            if not found and not set(spelled) & known and (agent, entry) not in self._warned_deferred:
+                self._warned_deferred.add((agent, entry))
+                logger.warning(
+                    "agent %s: the entitlement defers %r, which names no tool the engine or the agent has; "
+                    "nothing is held back for it", agent, entry,
+                )
+            held += [n for n in found if n in callable_here and n not in held]
+        return tuple(held)
 
     @staticmethod
     def _model_option(agent: str, spec: AgentSpec | None, entitlement: Entitlement) -> ModelOption:

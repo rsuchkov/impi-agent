@@ -437,7 +437,7 @@ whose turn it is ([connections.md](connections.md)).
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MCP_RECHECK_S` | `300` | how often (s) every server's tools are compared with its snapshot again; `0` = only on `impi reload` and when a server says they changed |
+| `MCP_RECHECK_S` | `300` | how often (s) every server's tools are compared with its snapshot again; `0` = only on `impi reload` and when a server says they changed. A `list_as: person` server is not asked here: a person's call asks it, no more often than this and its ttl (with `0` and no ttl from the server, after every person's call, one listing at a time) |
 | `MCP_<ANYTHING>` | — | whatever a server entry's `${…}` names; by convention `MCP_<SERVER>_TOKEN` (the engine's own `MCP_RECHECK_S` is in the family too, and an entry naming it gets its value) |
 
 ## Interactivity (widget/form callbacks)

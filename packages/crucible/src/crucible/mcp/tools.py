@@ -289,7 +289,7 @@ class McpTool:
             except ConnectionsError as exc:
                 raise _Declined("not_connected", str(exc)) from exc
             grants.append(grant)
-            headers[key] = f"Bearer {grant.token.reveal()}"
+            headers[key] = _bearer(grant)
         return headers, tuple(grants)
 
     async def describe(self, ctx: ToolContext, args: dict[str, Any]) -> CallPreview | CannotRun | None:
@@ -397,6 +397,21 @@ class _Ended(Exception):
         self.error = error
         self.outcome = outcome
         self.file_bytes = file_bytes
+
+
+def connection_headers(server: McpServer, grants: Mapping[str, TokenGrant]) -> dict[str, str]:
+    """The headers that carry a person's tokens, as a call of theirs sends
+    them: each ``${connection:<provider>}`` header of the server's, filled
+    from ``grants`` by provider."""
+    return {
+        key: _bearer(grants[match.group(1)])
+        for key, value in server.headers.items()
+        if (match := CONNECTION_REF.match(value)) is not None
+    }
+
+
+def _bearer(grant: TokenGrant) -> str:
+    return f"Bearer {grant.token.reveal()}"
 
 
 def file_arguments(definition: ToolDefinition) -> tuple[str, ...]:

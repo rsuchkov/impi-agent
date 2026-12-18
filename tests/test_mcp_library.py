@@ -112,3 +112,33 @@ def test_a_snapshot_is_judged_by_its_tools_not_by_the_digest_written_beside_them
     assert back is not None
     assert back.digest != data["digest"]  # the stale field is not believed
     assert back.digest != digest([ECHO, WIPE])  # the live server no longer matches the file
+
+
+def test_list_as_person_is_for_an_http_server_with_a_persons_token_and_survives_a_write(tmp_path: Path) -> None:
+    entry = {"url": "https://gl.example/mcp", "headers": {"Authorization": "${connection:gitlab}"}, "list_as": "person"}
+    server = server_from_yaml("gl", entry)
+    assert server.listed_by_person and server.to_yaml()["list_as"] == "person"
+    assert not server_from_yaml("gl", {"url": "https://x"}).listed_by_person
+    assert "list_as" not in server_from_yaml("gl", {"url": "https://x"}).to_yaml()  # the default is not written
+    library = McpLibrary(tmp_path / "_mcp")
+    library.write(server)
+    assert library.get("gl") == server
+    for bad, why in (
+        ({"url": "https://x", "headers": {"Authorization": "Bearer ${MCP_T}"}, "list_as": "person"}, "person's token"),
+        ({"command": "uvx", "env": {"T": "${connection:gitlab}"}, "list_as": "person"}, "person's token"),
+        ({**entry, "list_as": "engine"}, "list_as must be person"),
+    ):
+        with pytest.raises(McpConfigError, match=why):
+            server_from_yaml("gl", bad)
+
+
+def test_the_library_writes_no_entry_it_would_refuse_to_read(tmp_path: Path) -> None:
+    """An ``McpServer`` built in code is checked as the file will be read."""
+    library = McpLibrary(tmp_path / "_mcp")
+    for server, why in (
+        (McpServer("gl", url="http://x/mcp", headers={"Authorization": "${connection:gitlab}"}, list_as="person"), "only over https"),
+        (McpServer("gl", url="https://x/mcp", list_as="person"), "person's token"),
+    ):
+        with pytest.raises(McpConfigError, match=why):
+            library.write(server)
+    assert library.list() == []

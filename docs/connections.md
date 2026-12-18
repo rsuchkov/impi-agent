@@ -188,7 +188,9 @@ application vouches for whose the tokens are; the engine still asks the
 provider whom they belong to (`identify`) and refuses ones it does not know
 (`credential_rejected`), and the rest is a connect's: the `AccountPolicy`,
 the `ConnectionOwner`, the grant it replaces revoked, the `on_connected` hook,
-the audit — whose line says `via=application`. The provider must be one the
+the audit — whose line says `via=application` (a token taken by an operator's
+command for an MCP server's snapshot says `event=grant via=command`, see
+[mcp.md](mcp.md)). The provider must be one the
 application configured; tokens it did not issue to that provider's client
 will not renew, and the connection ends when they run out. The tokens are
 handed over, not shared: the engine renews them, and where the provider
