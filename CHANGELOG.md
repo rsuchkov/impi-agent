@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.69.0 — 2026-12-18
+
 **Breaks:**
 
 - **`McpError.status` is set on every HTTP error answer**, with or without a
