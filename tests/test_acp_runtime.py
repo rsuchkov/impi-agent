@@ -109,7 +109,7 @@ def _profile(tmp_path: Path, **kwargs: Any) -> AcpProfile:
     skill.mkdir(parents=True, exist_ok=True)
     (skill / "SKILL.md").write_text("---\nname: greeting\n---\nSay hi.\n", encoding="utf-8")
     fields: dict[str, Any] = dict(
-        name="assistant", config_dir=config_dir, adapter="claude", timeout=10.0,
+        name="assistant", config_dir=config_dir, adapter="claude", provider="anthropic", timeout=10.0,
         tools=("read", "bash", "whoami"), skills=(str(skill),), model="sonnet", thinking="high",
         append_system_prompt="Answer briefly.",
     )
@@ -634,6 +634,18 @@ async def test_text_before_a_tool_call_is_progress_not_the_answer(tmp_path: Path
     assert result.text == "It is you." and result.tool_calls == ["whoami"] and result.usage is None
     assert [e.text for e in events if isinstance(e, TextProgress)] == ["Let me check."]
 
+
+
+async def test_a_call_that_arrives_already_failed_ends_where_it_began(tmp_path: Path) -> None:
+    """A tool server that failed to start is announced as a call already
+    over: it must not stay open as a step that never finishes."""
+    from crucible.runtimes.acp.events import PromptTurn
+
+    events: list[Any] = []
+    turn = PromptTurn(ClaudeAdapter(), events.append)
+    await turn.take({"sessionUpdate": "tool_call", "toolCallId": "m1", "title": "engine: startup", "status": "failed"})
+    assert [type(e) for e in events] == [ToolStarted, ToolFinished]
+    assert events[-1].is_error and not turn.tool_running
 
 
 async def test_a_shared_pool_is_the_applications_to_start_and_close(tmp_path: Path) -> None:

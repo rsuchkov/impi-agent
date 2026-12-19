@@ -47,6 +47,25 @@ EventCallback = Callable[[AgentEvent], Awaitable[None] | None]
 
 
 @dataclass(frozen=True)
+class Deltas:
+    """What a turn asks its runtime to send as it is written, besides the
+    finished text: the text in pieces (``text``, as ``TextDelta``) and the
+    model's reasoning in pieces (``thoughts``, as ``ThoughtDelta``). Asked by
+    whoever watches the turn live, and only then: asked nothing, a runtime
+    sends no delta at all."""
+
+    text: bool = False
+    thoughts: bool = False
+
+    def __bool__(self) -> bool:
+        return self.text or self.thoughts
+
+
+# A turn that asks for no delta — every turn nobody watches live.
+NO_DELTAS = Deltas()
+
+
+@dataclass(frozen=True)
 class TokenUsage:
     """What a turn cost at the model, as the runtime reported it: tokens by
     kind and the runtime's own estimate of the price, in US dollars — an
@@ -136,6 +155,8 @@ class AgentRuntime(Protocol):
     the same session gets the callback it passed, not the first one's. Tool
     activity arrives as the neutral ``ToolStarted``/``ToolFinished`` events;
     the rest is the runtime's own vocabulary and promises only a ``type``.
+    ``deltas`` says which pieces of the turn's writing go to ``on_event`` as
+    they come (``TextDelta``, ``ThoughtDelta``); with nothing asked, none do.
     """
 
     async def run_stateful(
@@ -147,6 +168,7 @@ class AgentRuntime(Protocol):
         on_event: EventCallback | None = None,
         cwd: str | None = None,
         images: Sequence[PromptImage] = (),
+        deltas: Deltas = NO_DELTAS,
     ) -> AgentResult: ...
 
     async def run_stateless(

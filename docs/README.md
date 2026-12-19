@@ -62,7 +62,9 @@ people. Keep them accurate to the code.
   setup (Mattermost / Slack), and the pattern for private, deterministic
   results (a handler beside the agent).
 - **[ws-gateway.md](ws-gateway.md)** — the WebSocket gateway for your own client
-  services: the frame protocol, conversation isolation, a minimal client.
+  services: the frame protocol (a reply per turn, or protocol 2: the turn
+  followed whole, deltas, catch-up, live cards), the working folder,
+  conversation isolation, a minimal client.
 - **[http-gateway.md](http-gateway.md)** — the request/turn HTTP API for programs
   that cannot hold a socket: turns, journals, busy, idempotent submits, cards.
 - **[mcp-gateway.md](mcp-gateway.md)** — the engine as an MCP server for an
@@ -75,8 +77,8 @@ people. Keep them accurate to the code.
   the one-line installer, what it puts where, and the `impi` wrapper.
 - **[runtime-notes.md](runtime-notes.md)** — what the engine passes to each
   runtime and the behaviours it relies on: `pi` (provider/model resolution,
-  tools, skills) and Claude Code through its ACP adapter (the session, the
-  agent's home, signing in).
+  tools, skills), and Claude Code and Codex through their ACP adapters (the
+  session, the agent's home, signing in).
 - **[troubleshooting.md](troubleshooting.md)** — common issues and how to diagnose
   them (logs, reload, session cleanup, callback networking).
 - **[building-an-app.md](building-an-app.md)** — for developers: the composition

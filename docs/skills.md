@@ -113,7 +113,9 @@ requires_tools: [read, bash]
 ```
 
 Any skill that runs scripts needs `read` + `bash` in the **agent's**
-`runtime.tools` allowlist. Assigning tells you when they're missing — without
+`runtime.tools` allowlist — on `pi` and `claude`. On `codex` neither is needed
+(both are refused there): Codex hands the model the skill, and its scripts
+have no shell. Assigning tells you when they're missing — without
 that check a skill installs cleanly and then quietly does nothing.
 
 ## Where a skill keeps things

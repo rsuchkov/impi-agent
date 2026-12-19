@@ -9,8 +9,15 @@ cross in a shape every runtime has to fill the same way.
 
 Arguments travel; results deliberately do not. A result is the one place a
 value the agent was granted could surface, and nothing built on these events is
-allowed to see it. The model's reasoning does not travel either: a progress
-remark is text the model wrote for the person, a thought is not.
+allowed to see it.
+
+The text as the model writes it (``TextDelta``) and its reasoning as it thinks
+(``ThoughtDelta``) cross only when the turn asked for them
+(``ports.agent.runtime.Deltas``): a runtime the turn asked nothing of sends
+neither. A delta is for the one who asked — a person watching the answer
+being written — and goes nowhere else: not into a chat, a journal, a trace or
+the telemetry. A progress remark is text the model wrote for the person; a
+thought is not, which is why it crosses only on that ask.
 """
 
 from dataclasses import dataclass, field
@@ -25,6 +32,8 @@ CALL_AWAITING = "call_awaiting"
 MODEL_CALL_ENDED = "model_call_ended"
 MESSAGE_READ = "message_read"
 ANSWERED = "answered"
+TEXT_DELTA = "text_delta"
+THOUGHT_DELTA = "thought_delta"
 
 
 @dataclass(frozen=True)
@@ -114,3 +123,30 @@ class CallAwaiting:
 
     tool: str
     type: str = field(default=CALL_AWAITING, init=False)
+
+
+@dataclass(frozen=True)
+class TextDelta:
+    """A piece of text the model has just written, sent only when the turn
+    asked for text deltas. ``message_id`` names the stretch of text it belongs
+    to: one per stretch the model writes between its calls — a call ends one,
+    and the text after it is a new one — chosen by the driver. The pieces of a
+    stretch joined are what the model wrote; the finished text still travels
+    as it always has (``TextProgress``, ``Answered``, the result)."""
+
+    message_id: str
+    text: str
+    type: str = field(default=TEXT_DELTA, init=False)
+
+
+@dataclass(frozen=True)
+class ThoughtDelta:
+    """A piece of the model's reasoning as it thinks, sent only when the turn
+    asked for thought deltas — and only by a runtime whose model shows its
+    reasoning. ``message_id`` as for ``TextDelta``: one per stretch of
+    reasoning between calls. Nothing keeps it: the one who asked sees it, no
+    record holds it."""
+
+    message_id: str
+    text: str
+    type: str = field(default=THOUGHT_DELTA, init=False)

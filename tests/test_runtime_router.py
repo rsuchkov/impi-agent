@@ -347,7 +347,7 @@ def test_signing_in_runs_the_clis_login_in_the_agents_home_and_nowhere_else(tmp_
     adapter = _staged(tmp_path, monkeypatch)
     monkeypatch.setenv("LLM_API_KEY", "sk-deployment")
     settings = _settings(tmp_path, claude_acp_bin=str(adapter))
-    argv, env, home = login_command(settings, "coder")
+    argv, env, home = login_command(settings, "coder", "claude")
     assert argv == [str(adapter.parent.parent / "@anthropic-ai" / "claude-agent-sdk-linux-x64" / "claude"), "auth", "login"]
     assert home == settings.resolved_homes_dir / "coder" / "claude" and home.is_dir() and (home.stat().st_mode & 0o777) == 0o700
     assert env["CLAUDE_CONFIG_DIR"] == str(home) and env["DISABLE_TELEMETRY"] == "1"
@@ -411,3 +411,169 @@ async def test_outside_the_engine_a_removed_agents_conversations_are_forgotten(
     assert not gone.exists()
     with pytest.raises(PiHostError, match="not reachable"):
         await forget("assistant", "assistant--c1")
+
+
+# --- an agent on codex -----------------------------------------------------------------
+
+SCRIBE_YAML = """\
+name: scribe
+role: scribe
+runtime:
+  kind: codex
+  model: gpt-6-luna
+  system_prompt: append
+  tools: [edit, list_agents]
+"""
+
+
+async def test_three_runtimes_behind_one_router_each_agent_on_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from crucible.runtimes.acp import CodexAdapter
+
+    monkeypatch.setenv("AGENTS_MM_TOKEN__CODER", "coder-token")
+    monkeypatch.setenv("AGENTS_MM_TOKEN__SCRIBE", "scribe-token")
+    app = build_app(_settings(tmp_path, {"assistant": ASSISTANT_YAML, "coder": CODER_YAML, "scribe": SCRIBE_YAML}))
+    try:
+        assert isinstance(app.runtime, RuntimeRouter)
+        units = {unit.spec.name: unit for unit in app.units}
+        assert set(units) == {"assistant", "coder", "scribe"}
+        scribe, coder = units["scribe"].flow.profile, units["coder"].flow.profile
+        assert isinstance(scribe, AcpProfile) and (scribe.adapter, scribe.provider, scribe.model) == ("codex", "openai", "gpt-6-luna")
+        assert isinstance(coder, AcpProfile) and (coder.adapter, coder.provider) == ("claude", "anthropic")
+        # Its own driver, over the same pool, asked about its conversations by its profile.
+        codex_driver, claude_driver = app.runtime.driver_for("scribe"), app.runtime.driver_for("coder")
+        assert isinstance(codex_driver, AcpRuntime) and isinstance(codex_driver._adapter, CodexAdapter)
+        assert isinstance(claude_driver, AcpRuntime) and codex_driver is not claude_driver
+        assert codex_driver._pool is claude_driver._pool
+        assert app.runtime.runtime_of_profile(scribe) == "codex" and app.runtime.runtime_of_profile(coder) == "claude"
+        assert codex_driver._adapter.program == app.settings.codex_acp_bin
+        # The door on the profile, its variables out of the process, as for claude.
+        assert scribe.tool_door is not None and not {"TOOL_TOKEN", "TOOL_URL", "TOOL_MANIFEST"} & set(scribe.env)
+        on_model = app.runtime.narrow(scribe, tools=None, instructions="", env=None, model="openai/gpt-6.3-astra")
+        assert isinstance(on_model, AcpProfile) and on_model.model == "gpt-6.3-astra"
+        with pytest.raises(ModelNotAllowed, match="calls openai alone"):
+            app.runtime.narrow(scribe, tools=None, instructions="", env=None, model="anthropic/opus")
+    finally:
+        await _close(app)
+
+
+async def test_a_codex_agent_asking_for_what_codex_has_not_is_not_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("AGENTS_MM_TOKEN__SCRIBE", "scribe-token")
+    broken = SCRIBE_YAML.replace("  system_prompt: append\n", "").replace("[edit, list_agents]", "[read, edit]")
+    app = build_app(_settings(tmp_path, {"assistant": ASSISTANT_YAML, "scribe": broken}))
+    try:
+        assert [unit.spec.name for unit in app.units] == ["assistant"]
+        assert "agent scribe is not started: agent scribe: runtime.tools 'read' has no tool on this runtime" in caplog.text
+        assert "runtime.system_prompt 'override' is not available on this runtime" in caplog.text
+    finally:
+        await _close(app)
+
+
+def test_a_codex_agent_with_a_container_of_its_own_is_not_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("AGENTS_MM_TOKEN__SCRIBE", "scribe-token")
+    monkeypatch.setenv("AGENTS_HOST_TOKEN__SCRIBE", "host-token")
+    app = build_app(_settings(tmp_path, {"assistant": ASSISTANT_YAML, "scribe": SCRIBE_YAML}, agent_hosts_enabled=True))
+    try:
+        assert [unit.spec.name for unit in app.units] == ["assistant"]
+        assert "agent scribe is not started: it runs on codex, which cannot run in a container of its own yet" in caplog.text
+    finally:
+        asyncio.run(_close(app))
+
+
+async def test_outside_the_engine_a_codex_conversation_is_forgotten_on_its_adapter(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, {"scribe": SCRIBE_YAML})
+    specs = {spec.name: spec for spec in _specs(settings)}
+    forget = memory_forgetter(settings, spec_of=specs.get)
+    note = settings.resolved_session_dir / "scribe" / "scribe--c1"
+    note.mkdir(parents=True)
+    (note / "leftover.jsonl").write_text("{}")
+    await forget("scribe", "scribe--c1")
+    assert not note.exists()
+    assert runtime_lookup(specs.get)("scribe") == "codex"
+
+
+def _staged_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from tests.test_acp_driver import FAKE_CODEX_CLI, _staged_codex
+
+    root = _staged_codex(tmp_path / "stage-codex", monkeypatch, cli=FAKE_CODEX_CLI)
+    return root / ".bin" / "codex-acp"
+
+
+def test_the_report_says_how_each_codex_agent_gets_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from impi.runtimes import codex_report
+
+    adapter = _staged_codex(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGENTS_LLM_API_KEY__KEYED", "sk-keyed")
+    agents = {"assistant": ASSISTANT_YAML, "scribe": SCRIBE_YAML, "keyed": SCRIBE_YAML.replace("scribe", "keyed")}
+    settings = _settings(tmp_path, agents, codex_acp_bin=str(adapter))
+    specs = {spec.name: spec for spec in _specs(settings)}
+    lines, warnings = codex_report(settings, list(specs.values()), join_running_turns=False)
+    assert lines == [f"runtime codex: {adapter} 2.16.1; keyed: an API key"]
+    assert warnings == [
+        "scribe is not signed in — run: impi runtime login scribe (or hand it a key: LLM_API_KEY, or AGENTS_LLM_API_KEY__SCRIBE)",
+    ]
+    (settings.resolved_homes_dir / "scribe" / "codex" / "auth.json").write_text("chatgpt")
+    lines, warnings = codex_report(settings, list(specs.values()), join_running_turns=True)
+    assert lines[0] == f"runtime codex: {adapter} 2.16.1; keyed: an API key; scribe: a ChatGPT sign-in"
+    assert lines[1].startswith("JOIN_RUNNING_TURNS: a message during a codex agent's turn")
+    assert len(warnings) == 1 and warnings[0].startswith("signed in with a personal ChatGPT account") and warnings[0].endswith(": scribe")
+    assert codex_report(settings, [specs["assistant"]], join_running_turns=True) == ([], [])
+    # A sign-in beside a key: codex takes the sign-in, so the key is said to be idle.
+    (settings.resolved_homes_dir / "keyed" / "codex").mkdir(parents=True, exist_ok=True)
+    (settings.resolved_homes_dir / "keyed" / "codex" / "auth.json").write_text("chatgpt")
+    _, warnings = codex_report(settings, [specs["keyed"]], join_running_turns=False)
+    assert warnings[0] == (
+        "keyed has both a ChatGPT sign-in and a key: codex uses the sign-in and never the key — remove one of the two"
+    )
+    # A key it stored earlier, none handed now: it goes at the next start.
+    (settings.resolved_homes_dir / "scribe" / "codex" / "auth.json").write_text("key")
+    _, warnings = codex_report(settings, [specs["scribe"]], join_running_turns=False)
+    assert warnings == [
+        "scribe holds a key it signed in with earlier, but none is handed to it now: the stored key is dropped at "
+        "its next start — hand it a key (LLM_API_KEY, or AGENTS_LLM_API_KEY__SCRIBE) or run: impi runtime login scribe",
+    ]
+    gone = settings.model_copy(update={"codex_acp_bin": "no-such-adapter"})
+    assert codex_report(gone, list(specs.values()), join_running_turns=False) == (
+        [], ["runtime codex: no-such-adapter is not installed, or not on PATH (CODEX_ACP_BIN) — keyed, scribe will not answer"],
+    )
+
+
+def test_signing_a_codex_agent_in_runs_codexs_login_in_its_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from impi.runtimes import login_command
+
+    adapter = _staged_codex(tmp_path, monkeypatch)
+    settings = _settings(tmp_path, codex_acp_bin=str(adapter))
+    cli = str(adapter.parent.parent / "@openai" / "codex" / "bin" / "codex.js")
+    for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("sys.platform", "linux")
+    argv, env, home = login_command(settings, "scribe", "codex")
+    # No browser opens from a container: a code to type at OpenAI's page.
+    assert argv == [cli, "login", "--device-auth"]
+    assert home == settings.resolved_homes_dir / "scribe" / "codex" and (home.stat().st_mode & 0o777) == 0o700
+    assert env["CODEX_HOME"] == str(home) and env["PATH"]
+    monkeypatch.setenv("DISPLAY", ":0")
+    assert login_command(settings, "scribe", "codex")[0] == [cli, "login"]
+    with pytest.raises(ValueError, match="not signed in by itself"):
+        login_command(settings, "assistant", "pi")
+
+
+def test_a_fresh_codex_profile_is_one_codex_runs(tmp_path: Path) -> None:
+    """`impi agent add --runtime codex` scaffolds what codex takes: no file
+    reading or shell, SYSTEM.md after Codex's own prompt — the profile builds."""
+    from crucible.profiles import FsProfileStore
+    from crucible.runtimes.acp import CodexAdapter, build_acp_profile
+    from impi.provisioning import write_agent_profile
+    from impi.runtimes import profile_scaffold
+
+    agents = tmp_path / "agents-dir"
+    write_agent_profile(agents, name="scribe", role="scribe", runtime="codex", scaffold=profile_scaffold("codex"))
+    write_agent_profile(agents, name="coder", role="coder", runtime="claude", scaffold=profile_scaffold("claude"))
+    store = FsProfileStore(str(agents), library=None, runtimes=("pi", "claude", "codex"))
+    scribe, coder = store.get("scribe"), store.get("coder")
+    assert (scribe.runtime, scribe.tools, scribe.system_prompt_mode) == ("codex", ("write",), "append")
+    assert build_acp_profile(scribe, adapter=CodexAdapter()).tools == ("write",)
+    assert (coder.tools, coder.system_prompt_mode) == (("read", "write", "bash"), "override")

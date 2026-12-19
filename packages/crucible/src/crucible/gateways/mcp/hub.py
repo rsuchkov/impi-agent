@@ -47,14 +47,14 @@ from typing import Any
 
 from aiohttp import web
 
-from crucible.gateways.http.journal import (
+from crucible.gateways.http.turns import HttpTurns, Turn, TurnInProgress
+from crucible.gateways.journal import (
     EV_PROGRESS,
     EV_TOOL_AWAITING,
     EV_TOOL_STARTED,
     STATUS_AWAITING_INPUT,
     answer_of,
 )
-from crucible.gateways.http.turns import HttpTurns, Turn, TurnInProgress
 from crucible.gateways.mcp.auth import (
     KEY_SEP,
     Authorization,
@@ -107,6 +107,7 @@ from crucible.ports.mcp_turns import (
 )
 from crucible.ports.replica import Replica, Replicas
 from crucible.ports.turn import TurnScope
+from crucible.server_port import bound_port
 
 logger = logging.getLogger(__name__)
 
@@ -317,8 +318,14 @@ class McpHub:
         await web.TCPSite(self._runner, self._host, self._port).start()
         logger.info(
             "mcp gateway on http://%s:%d%s (%d agent(s), %d tool(s))",
-            self._host, self._port, MCP_PATH, len(self._agents), len(self._tools),
+            self._host, self.port, MCP_PATH, len(self._agents), len(self._tools),
         )
+
+    @property
+    def port(self) -> int:
+        """The port the gateway listens on — the one the system chose, after
+        ``start``, when it was built with 0."""
+        return bound_port(self._runner, self._port)
 
     async def stop(self) -> None:
         # A turn cut by the engine stopping is not a client's cancel: its

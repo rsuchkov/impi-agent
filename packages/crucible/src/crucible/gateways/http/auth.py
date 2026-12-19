@@ -50,13 +50,16 @@ class Caller:
     reach each other's turns however they number things. ``agents`` is the
     allowlist of agents this caller may address (None = all on this gateway).
     ``turn`` is what belongs to this request's turn alone (a credential sent
-    with it), for the tools the turn calls; the application builds it."""
+    with it), for the tools the turn calls; the application builds it.
+    ``roots`` are the folders the caller may name for the agent to work in
+    (the body's ``cwd``) — none: it may name no folder."""
 
     realm: str
     user_id: str
     username: str = ""
     agents: tuple[str, ...] | None = None
     turn: TurnScope | None = None
+    roots: tuple[str, ...] = ()
 
     @property
     def owner(self) -> str:
@@ -82,8 +85,13 @@ class TokenCallers:
     frontend. A deployment where the caller must prove the user's identity
     itself (a session cookie, a signed token) writes its own authenticator."""
 
-    def __init__(self, callers: Mapping[str, tuple[str, tuple[str, ...] | None]]) -> None:
+    def __init__(
+        self, callers: Mapping[str, tuple[str, tuple[str, ...] | None]],
+        *, roots: Mapping[str, tuple[str, ...]] | None = None,
+    ) -> None:
         self._callers = [(token, (name, allow)) for name, (token, allow) in callers.items() if token]
+        # name -> the folders that program may name for the agent to work in.
+        self._roots = dict(roots or {})
 
     def _lookup(self, presented: str) -> tuple[str, tuple[str, ...] | None] | None:
         return find_by_secret(self._callers, presented)
@@ -96,4 +104,4 @@ class TokenCallers:
         realm, allow = entry
         user_id = request.headers.get(USER_HEADER, "").strip() or "user"
         username = request.headers.get(USERNAME_HEADER, "").strip() or user_id
-        return Caller(realm=realm, user_id=user_id, username=username, agents=allow)
+        return Caller(realm=realm, user_id=user_id, username=username, agents=allow, roots=self._roots.get(realm, ()))

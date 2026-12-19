@@ -158,7 +158,7 @@ impi — manage your impi deployment
   impi escape AGENT [-- "prompt"]   that agent's pi on this host, your hands on the keys
   impi login               interactive pi model login inside the container
   impi login --copy-auth [FILE]   import pi credentials (default ~/.pi/agent/auth.json)
-  impi runtime login AGENT sign a claude agent in (Claude subscription or Console), inside the container
+  impi runtime login AGENT sign a claude or codex agent in (Claude subscription or Console; ChatGPT), inside the container
   impi update [--yes]      update to the newest release tag and rebuild
   impi doctor              basic health checks (and your compose overlays)
   impi uninstall           stop and remove containers (keeps your data)
@@ -414,9 +414,9 @@ cmd_login() {
 }
 
 # `impi runtime login AGENT`: the agent's runtime signs in by itself — Claude
-# Code's own login flow, in the agent's home on the data volume. It prints a
-# URL for a browser on this host and waits for the code, so it needs the
-# terminal and nothing of the network.
+# Code's or Codex's own login flow, in the agent's home on the data volume. It
+# prints a URL for a browser on this host and waits for the code (Codex: a
+# code to type at that URL), so it needs the terminal and no port of this host.
 cmd_runtime() {
     [ $# -ge 1 ] || die "usage: impi runtime login AGENT"
     compose run --rm impi impi runtime "$@"

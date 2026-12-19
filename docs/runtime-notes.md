@@ -3,11 +3,13 @@
 The engine drives a runtime per agent (`runtime.kind` in `agent.yaml`,
 [creating-agents.md](creating-agents.md#which-runtime)): the
 [`pi`](https://github.com/earendil-works/pi) coding agent, the default, and
-Claude Code through its ACP adapter. This file records what the engine passes
-to each and the behaviours it relies on. The `pi` sections are verified
-against `pi` 1.1.0 (the version `deploy/pi/package.json` pins); the
-[Claude Code section](#claude-code-acp) against `@agentclientprotocol/claude-agent-acp`
-0.115.0 (`deploy/acp/package.json`).
+Claude Code and OpenAI's Codex through their ACP adapters. This file records
+what the engine passes to each and the behaviours it relies on. The `pi`
+sections are verified against `pi` 1.1.0 (the version `deploy/pi/package.json`
+pins); the [Claude Code section](#claude-code-acp) against
+`@agentclientprotocol/claude-agent-acp` 0.115.0, the [Codex section](#codex-acp)
+against `@agentclientprotocol/codex-acp` 2.16.1 with the Codex CLI 0.178.0
+(`deploy/acp/package.json`).
 
 ## The argv the engine builds
 
@@ -386,7 +388,14 @@ random port — which confinement refuses, rightly.) Permission: the adapter run
 its `default` mode, which asks the client about every tool use that is not
 read-only, and the engine answers from the allowlist — allowed once for the
 session, or refused — so the model is never asked a permission question and
-never answers one itself.
+never answers one itself. A request asked on a session Claude Code started
+under the conversation's (a subagent's) is answered from the same allowlist.
+Whatever the allowlist says, a tool use is refused when a file it reports it
+touches is in the runtime's home, or when it is a write that reports no file
+(`… would write without saying where; refused`). The check reads the paths a
+tool use reports — the `Edit` and `Write` tools report theirs — so an agent
+allowed `bash` can still write in the home from its shell, inside its
+confinement.
 
 **Model and effort.** `runtime.model` is handed as the session's model option
 (omit it for the adapter's default); `runtime.thinking` becomes Claude Code's
@@ -433,3 +442,182 @@ reachable, so nothing ran…"), and the start-up report says `<agent> is not
 signed in — run: impi runtime login <agent>`. A `claude` agent's process sends nothing home:
 `DISABLE_TELEMETRY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` are set in
 its environment and in the image.
+
+## Codex (ACP)
+
+An agent with `runtime.kind: codex` runs on OpenAI's Codex, through the ACP
+adapter `codex-acp` (npm `@agentclientprotocol/codex-acp` 2.16.1; the engine
+image installs it under `/opt/acp` from the same lock as Claude's and puts it
+on `PATH`; `CODEX_ACP_BIN` names another). The adapter starts Codex's app
+server and speaks ACP on its stdio; Codex itself is the Codex CLI
+(`@openai/codex` 0.178.0), a native binary in a platform package (linux x64
+and arm64 in the image), so no Codex installation is needed. It is bumped as
+Claude's is. The driver is the same as Claude's (`crucible/runtimes/acp`,
+adapter `adapters/codex`), and so is most of what the engine does around a
+turn: one process per live conversation in the shared pool, the limits, the
+envelope, the session the engine keeps beside the conversation's memory and
+resumes, a prompt starting with `/` refused, forgetting through the adapter.
+A message joined to a running turn joins it only where the adapter takes
+steering; otherwise it waits for the next turn (with `JOIN_RUNNING_TURNS`
+the start-up report says so). What differs:
+
+**The system prompt.** Codex takes `SYSTEM.md` after its own prompt only:
+a `codex` profile says `runtime.system_prompt: append`, and `override` is
+refused at start (`runtime.system_prompt 'override' is not available on this
+runtime: Codex takes SYSTEM.md after its own prompt only (set system_prompt:
+append)`). `impi agent add --runtime codex` and the `create_agent` tool write
+it so.
+
+**Tools.** With the shell off, Codex has one built-in that touches files —
+its patch tool (`apply_patch`), which creates, changes and deletes them —
+and its web search:
+
+| in `tools` | Codex |
+|---|---|
+| `edit`, `write` | `apply_patch` (one tool for both) |
+| `web_search` | Codex's web search — run at OpenAI's side, on only when named |
+| `read`, `bash`, `grep`, `find`, `ls`, `web_fetch`, `ask_user_confirm` | refused at start |
+
+Codex reads, lists and searches files through its shell, which the engine
+keeps off, so those words have no tool here: `runtime.tools 'read' has no
+tool on this runtime: Codex reads and searches files through its shell,
+which the engine keeps off (its built-ins here: edit, write, web_search)`.
+`web_fetch` has none either — `Codex has no tool that fetches a page; its web
+search (web_search) reaches the web at OpenAI's side` — nor
+`ask_user_confirm`: Codex's own question tool is not mapped to it, and the
+forms it puts are declined (a form is put to the person only for a call of a
+tool the allowlist names).
+The engine's typed tools reach Codex as the MCP server at the tool server,
+as on `claude` — `POST /mcp`, MCP revision 2026-07-28, which Codex speaks
+with its `mcp_2026_07_28` feature on. Codex's code mode (`exec`) is still
+there, and calls only the tools that are left.
+
+**What Codex runs with.** Its settings reach it as one JSON object in its
+environment (`CODEX_CONFIG`), merged over whatever a session would read
+otherwise: the shell, unified exec, sleep, the browser, computer use, apps,
+image generation, `view_image`, hooks, plugins and tool suggestions are off;
+web search is `disabled` unless the profile names `web_search`; a project's
+`AGENTS.md` is not read (`project_doc_max_bytes = 0`); Codex's bundled skills
+are off. The session runs in mode `read-only`, which asks the engine about
+every write: the engine answers from the allowlist, so `runtime.tools` is the
+one gate, as on `claude`. `NO_BROWSER=1` is set: nothing in an agent's
+process opens a browser to sign in.
+
+**Subagents are not gated.** Codex starts subagents of its own for a task
+(`collaboration.*`) and has no switch to keep it from doing so. A
+subagent's write is asked about like any other and answered from the same
+allowlist — the process is the conversation's, whoever in it asks. A
+refused write of a subagent does not end the turn, and the parent may wait on
+its subagent for a while (about two minutes) before it goes on.
+
+**A refused write ends the turn.** Codex's adapter answers a refused write
+by giving the turn up. The engine then ends every call still open as failed
+(the refused one among them, a failed step in the trace), and the person
+reads what the model had written, then `I stopped here: "Edit files" is not
+something this agent is allowed to do.` — the request in Codex's own words.
+The turn's outcome is `replied`; the log says `agent <name>: the runtime gave
+the turn up after a refused tool use (Edit files)`. Name `edit` or `write`
+in `tools` for an agent that is to change files.
+
+**The agent's home.** The adapter runs with `CODEX_HOME` at
+`{DATA_DIR}/homes/<agent>/codex/` (0700): the sign-in, Codex's state
+databases and the transcripts. As on `claude`, every conversation of the
+agent runs in that one home, so the boundary is the agent
+([security.md](security.md)). `~/.codex` is never read or copied.
+
+**Nothing of Codex's own is read.** Before every start of a process the
+engine removes from the home what Codex would read there as its own:
+`config.toml` (whose `notify` runs a program after every turn, and which may
+start MCP servers or name other model providers), the `.env` Codex loads
+beside it (another endpoint, another key), `AGENTS.md`,
+`AGENTS.override.md`, `hooks.json`, `skills/`, and a key Codex stored when it
+signed in with one (below). The home is the process's to write, so whatever
+such a file holds may be the model's planting. The agent's skills reach
+Codex as the skills of a directory the session is opened with
+(`additionalDirectories`): `{DATA_DIR}/homes/<agent>/codex-skills/`, with a
+link per skill in `runtime.skills` under `.agents/skills/` and nothing else,
+rebuilt at every start — readable to a confined process, not writable.
+Codex's `HOME` is that same home, so it finds none of the engine's user's
+own skills (`~/.agents/skills`); `.agents/` is removed from the home before
+every start too.
+
+**A project's skills come along.** Codex also takes the skills of the folder
+a session works in — `.agents/skills/` and `.codex/skills/` from the folder
+up to the project's root — and no setting of Codex's turns that off. A
+folder a client names (`cwd`, within the roots the operator gave the service)
+is such a folder: the model sees the names and descriptions of the project's
+skills, and Codex puts a skill's text into the turn when a message names it
+as `$<skill>`. The project's `AGENTS.md` and its `.codex/config.toml` are not
+applied. Give a client roots only over folders whose contents you would hand
+the agent anyway — it reads and edits their files.
+
+**No write into the runtime's home.** On every runtime on an ACP adapter
+(`claude` too), a tool use that would write a file in the runtime's own home
+is refused whatever the allowlist says: the log says `agent <name>: tool
+apply_patch would write into the runtime's own home; refused`. A write that
+names no file is refused too (`… would write without saying where`). The rule
+holds for the tool uses that report the paths they touch — Codex's patch
+tool, Claude Code's `Edit` and `Write`; a `claude` agent allowed `bash` can
+still write there from its shell, inside its confinement.
+
+**Model and effort.** Codex calls OpenAI alone: `runtime.model` is an
+OpenAI model's name (omit it for the adapter's default), `runtime.provider`
+is left out or says `openai`, and a model a conversation is entitled to is
+`openai/<model>`. `runtime.thinking` becomes Codex's reasoning effort (`low`,
+`medium`, `high`, `xhigh`, `max`); the rest is refused as on `claude`:
+`thinking: off` or `minimal`, `loop_guard`, `fallback_models`, `models`,
+`budget.tokens_per_turn`, another provider (`runtime.provider 'X': this
+runtime calls openai alone (leave it out, or name it)`). Like a `claude`
+agent, a `codex` agent cannot run in a container of its own yet.
+
+**Deltas.** For a ws service that asked for them, the text as it is written
+(`agent_message_chunk`) and the reasoning (`agent_thought_chunk`) go out as
+deltas; Codex on a ChatGPT account may send no reasoning at all.
+
+**Notifications the engine does not handle.** Codex's adapter sends some
+of its own (`quota/status_update`, say). They are dropped quietly, at debug
+level, where the protocol library logged each as an error with a traceback.
+A call Codex announces as already failed — its MCP client failing to start,
+say — ends where it began, instead of staying open in the trace.
+
+### Signing in to Codex
+
+A `codex` agent gets to the model one of two ways, and the start-up report
+(`runtime codex: codex-acp <version>; <agent>: a ChatGPT sign-in`, or
+`<agent>: an API key`) and `impi health` say which each agent has:
+
+- **A ChatGPT sign-in in its home** — `impi runtime login <agent>` runs
+  Codex's own `codex login` with `CODEX_HOME` at that agent's home, with you
+  at the terminal. Where no browser opens — in a container, or on a host with
+  neither `DISPLAY` nor `WAYLAND_DISPLAY` that is not macOS — it adds
+  `--device-auth`: open the URL it prints and type the code it shows (ChatGPT
+  may need device-code login turned on in the account's security settings).
+  The login lands in `{DATA_DIR}/homes/<agent>/codex/` and reaches no other
+  agent. A personal ChatGPT account answers as the person who signed in,
+  under that account's terms rather than an API agreement; the report warns
+  once (`signed in with a personal ChatGPT account, …`).
+- **A key** — `LLM_API_KEY` (or `AGENTS_LLM_API_KEY__<AGENT>`), which the
+  adapter reads as `OPENAI_API_KEY`; `LLM_BASE_URL` as `OPENAI_BASE_URL`.
+
+**With both, Codex uses the sign-in** and never the key — the opposite of
+Claude Code, which uses the key over a sign-in. The report and `impi health`
+warn: `<agent> has both a ChatGPT sign-in and a key: codex uses the sign-in
+and never the key — remove one of the two`.
+
+**A key Codex stored is dropped.** Signed in with a key once, Codex stores it
+in its home (`auth.json`, `auth_mode: apikey`) and from then on prefers the
+stored key to the one in its environment — so a key changed or withdrawn
+would never reach it. Before every start the engine removes that file when
+its `auth_mode` says `apikey` (only that field is read); a ChatGPT sign-in is
+never touched. A stored key with none handed now is warned about: `<agent>
+holds a key it signed in with earlier, but none is handed to it now: the
+stored key is dropped at its next start — hand it a key (LLM_API_KEY, or
+AGENTS_LLM_API_KEY__<AGENT>) or run: impi runtime login <agent>`.
+
+With neither, the agent is up and every turn fails: the log says `agent
+<name> is not logged in on its runtime: log its account in, or hand it a key`,
+the person reads the runtime-unavailable notice, and the report says `<agent>
+is not signed in — run: impi runtime login <agent> (or hand it a key:
+LLM_API_KEY, or AGENTS_LLM_API_KEY__<AGENT>)`. A missing adapter is `runtime
+codex: codex-acp is not installed, or not on PATH (CODEX_ACP_BIN) — <agents>
+will not answer`.

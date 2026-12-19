@@ -13,7 +13,7 @@ import pytest
 from crucible.approvals import APPROVAL_KEY, ApprovalOutcome
 from crucible.attachments import AttachmentStore
 from crucible.gateways.http import HttpChatClient, HttpHub, HttpTurns, TokenCallers
-from crucible.gateways.http.journal import (
+from crucible.gateways.journal import (
     STATUS_AWAITING_INPUT,
     STATUS_DONE,
     STATUS_FAILED,
@@ -1282,7 +1282,7 @@ async def test_a_truncated_turn_finishes_done_and_says_so() -> None:
 
 
 def test_a_cards_fields_say_which_are_passages_on_the_wire() -> None:
-    from crucible.gateways.http.client import wire_card
+    from crucible.gateways.journal import wire_card
     from crucible.ports.chat.types import ApprovalCard, PreviewRow
 
     wire = wire_card(ApprovalCard(agent="a", headline="h", fields=(PreviewRow("Comment", "x", passage=True), PreviewRow("Issue", "y"))))

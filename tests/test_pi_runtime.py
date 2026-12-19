@@ -54,7 +54,7 @@ class FakeSession:
 
     async def prompt(
         self, message: str, *, limits: TurnLimits, images: Sequence[PromptImage] = (),
-        on_event: object = None,
+        on_event: object = None, deltas: object = None,
     ) -> PiResult:
         self.calls.append(("prompt", message))
         self.images = list(images)
@@ -193,7 +193,7 @@ async def test_per_session_lock_serializes_turns() -> None:
     class SlowSession(FakeSession):
         async def prompt(
             self, message: str, *, limits: TurnLimits, images: Sequence[PromptImage] = (),
-            on_event: object = None,
+            on_event: object = None, deltas: object = None,
         ) -> PiResult:
             order.append(f"start:{message}")
             await asyncio.sleep(0.02)

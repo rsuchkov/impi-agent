@@ -22,11 +22,30 @@ asks for.
                               header, options, multiSelect; ``tool``: the
                               call's tool, null for a form of no call;
                               ``flag``: a yes/no field beside); says what came
+    codex edit <path>      -> a patch as Codex's adapter reports one: the call
+                              (kind edit, its files), then a permission naming
+                              it by id and kind; allowed, writes the file;
+                              refused, ends the prompt as cancelled, as Codex's
+                              adapter answers a refused write
+    codex edit-unnamed     -> the same patch naming no file it touches (no
+                              locations on the call or the permission)
+    codex engine <name>    -> a call of the engine's tool as Codex's adapter
+                              reports one (titled "engine: <name>"), then a
+                              permission naming it by id alone
+    codex child edit <path> [wait] -> a subagent's write: a permission asked on
+                              a session of its own; the turn goes on either
+                              way (with ``wait``: until it is cancelled)
+    codex nested edit <path> [wait] -> the same asked on the conversation's own
+                              session, as Codex's adapter asks a client that
+                              takes no subagent sessions
+    codex quota            -> a notification of the adapter's own
+                              (quota/status_update), then an echo
 
 Knobs, from the environment the driver hands the process (``extra_env`` in a
 test): FAKE_ACP_LOG (where every request is noted, one JSON object a line),
 FAKE_ACP_STEERING, FAKE_ACP_NO_MCP, FAKE_ACP_NO_SYSTEM_PROMPT,
-FAKE_ACP_UNAUTHENTICATED, FAKE_ACP_RESUME_FAILS.
+FAKE_ACP_UNAUTHENTICATED, FAKE_ACP_SESSION_UNAUTHENTICATED (a session refused
+for want of a login, as Codex's adapter refuses one), FAKE_ACP_RESUME_FAILS.
 """
 
 import asyncio
@@ -59,6 +78,7 @@ from acp.schema import (
     SessionResumeCapabilities,
     SessionSystemPromptCapabilities,
     TextContentBlock,
+    ToolCallLocation,
     ToolCallProgress,
     ToolCallStart,
     ToolCallUpdate,
@@ -71,12 +91,14 @@ STEERING = os.environ.get("FAKE_ACP_STEERING") == "1"
 NO_MCP = os.environ.get("FAKE_ACP_NO_MCP") == "1"
 NO_SYSTEM_PROMPT = os.environ.get("FAKE_ACP_NO_SYSTEM_PROMPT") == "1"
 UNAUTHENTICATED = os.environ.get("FAKE_ACP_UNAUTHENTICATED") == "1"
+SESSION_UNAUTHENTICATED = os.environ.get("FAKE_ACP_SESSION_UNAUTHENTICATED") == "1"
 RESUME_FAILS = os.environ.get("FAKE_ACP_RESUME_FAILS") == "1"
 MCP_VERSION = "2026-07-28"
 VERSION_META = "io.modelcontextprotocol/protocolVersion"
 NOTED_ENV = (
     "CLAUDE_CONFIG_DIR", "DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ENABLE_CLAUDEAI_MCP_SERVERS",
     "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "FAKE_GRANT", "NOT_GRANTED",
+    "CODEX_HOME", "CODEX_CONFIG", "INITIAL_AGENT_MODE", "NO_BROWSER", "OPENAI_API_KEY", "DEFAULT_AUTH_REQUEST",
 )
 
 
@@ -137,10 +159,12 @@ class FakeAgent:
     # The SDK spreads a request's _meta into a handler's keywords, so the
     # extra keywords here are the _meta the client sent, key for key.
     async def new_session(self, cwd: str, mcp_servers: Any = None, additional_directories: Any = None, system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> NewSessionResponse:
+        if SESSION_UNAUTHENTICATED:
+            raise RequestError.auth_required()
         session_id = f"fake-{secrets.token_hex(3)}"
         note(
             "new_session", sessionId=session_id, cwd=cwd, mcpServers=dump(mcp_servers), systemPrompt=dump(system_prompt),
-            configOptions=dump(config_options), meta=kwargs or None,
+            configOptions=dump(config_options), meta=kwargs or None, additionalDirectories=additional_directories,
         )
         self._open(session_id, mcp_servers)
         return NewSessionResponse(session_id=session_id)
@@ -222,6 +246,8 @@ class FakeAgent:
             os._exit(3)
         if text.startswith("ask "):
             return await self._ask(session_id, json.loads(text[len("ask "):]))
+        if text.startswith("codex "):
+            return await self._codex(session_id, text[len("codex "):].strip())
         if text == "steer-quiet":
             await self._say(session_id, "Once upon", message_id="msg-1")
             try:
@@ -295,6 +321,67 @@ class FakeAgent:
             await self._conn.session_update(session_id=session_id, update=ToolCallProgress(tool_call_id=call_id, status="completed"))
         await self._say(session_id, "answered: " + json.dumps(response, sort_keys=True))
         return self._end()
+
+    async def _codex(self, session_id: str, command: str) -> PromptResponse:
+        options = [
+            PermissionOption(option_id="allow_once", name="Yes, proceed", kind="allow_once"),
+            PermissionOption(option_id="allow_for_session", name="Yes, and don't ask again", kind="allow_always"),
+            PermissionOption(option_id="cancel", name="No, and tell Codex what to do differently", kind="reject_once"),
+        ]
+
+        async def ask(on_session: str, call: ToolCallUpdate) -> bool:
+            outcome = dump((await self._conn.request_permission(session_id=on_session, tool_call=call, options=options)).outcome)
+            note("permission", sessionId=on_session, toolCallId=call.tool_call_id, outcome=outcome)
+            return outcome.get("outcome") == "selected" and str(outcome.get("optionId", "")).startswith("allow")
+
+        verb, _, rest = command.partition(" ")
+        if verb == "quota":
+            await self._conn._conn.send_notification("quota/status_update", {"used": 1})
+            await self._say(session_id, "quota told")
+            return self._end()
+        if verb == "edit-unnamed":
+            await self._conn.session_update(session_id=session_id, update=ToolCallStart(
+                tool_call_id="exec-u", title="Editing files", kind="edit", status="in_progress",
+            ))
+            if not await ask(session_id, ToolCallUpdate(tool_call_id="exec-u", kind="edit", status="pending", title="Edit files")):
+                return PromptResponse(stop_reason="cancelled")
+            await self._say(session_id, "edited somewhere")
+            return self._end()
+        if verb == "edit":
+            path = rest
+            locations = [ToolCallLocation(path=path)]
+            await self._conn.session_update(session_id=session_id, update=ToolCallStart(
+                tool_call_id="exec-e", title="Editing files", kind="edit", status="in_progress", locations=locations,
+            ))
+            if not await ask(session_id, ToolCallUpdate(tool_call_id="exec-e", kind="edit", status="pending", title="Edit files", locations=locations)):
+                return PromptResponse(stop_reason="cancelled")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("edited\n")
+            await self._conn.session_update(session_id=session_id, update=ToolCallProgress(tool_call_id="exec-e", status="completed"))
+            await self._say(session_id, f"edited {path}")
+            return self._end()
+        if verb == "engine":
+            await self._conn.session_update(session_id=session_id, update=ToolCallStart(
+                tool_call_id="exec-m", title=f"engine: {rest}", kind="execute", status="in_progress",
+                raw_input={"server": "engine", "tool": rest, "arguments": {}},
+            ))
+            allowed = await ask(session_id, ToolCallUpdate(tool_call_id="exec-m", kind="execute", status="pending"))
+            await self._conn.session_update(session_id=session_id, update=ToolCallProgress(
+                tool_call_id="exec-m", status="completed" if allowed else "failed",
+            ))
+            await self._say(session_id, "engine call allowed" if allowed else "user cancelled MCP tool call")
+            return self._end()
+        if verb in ("child", "nested"):
+            path, _, then = rest.partition(" ")[2].partition(" ")
+            allowed = await ask("child-1" if verb == "child" else session_id, ToolCallUpdate(
+                tool_call_id="exec-c", kind="edit", status="pending", title="Edit files", locations=[ToolCallLocation(path=path)],
+            ))
+            await self._say(session_id, f"child: {'allowed' if allowed else 'refused'}")
+            if then == "wait":
+                await self._sessions[session_id]["cancelled"].wait()
+                return PromptResponse(stop_reason="cancelled")
+            return self._end()
+        raise RequestError.invalid_params({"command": command})
 
     async def _run_builtin(self, session_id: str, name: str) -> PromptResponse:
         response = await self._conn.request_permission(

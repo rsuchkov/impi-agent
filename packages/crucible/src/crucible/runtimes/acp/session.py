@@ -17,6 +17,7 @@ environment.
 
 import asyncio
 import base64
+import dataclasses
 import json
 import logging
 from collections.abc import Mapping, Sequence
@@ -49,7 +50,8 @@ from acp.schema import (
 
 from crucible.confinement import ProcessScope
 from crucible.ports.agent.envelope import ENVELOPE_NOTE
-from crucible.ports.agent.runtime import EventCallback, PromptImage
+from crucible.ports.agent.events import ToolFinished
+from crucible.ports.agent.runtime import NO_DELTAS, Deltas, EventCallback, PromptImage
 from crucible.ports.agent.spec import SYSTEM_PROMPT_FILE
 from crucible.ports.agent.ui import UiBridge, UiOutcome
 from crucible.private_files import private_dir, write_private
@@ -62,7 +64,13 @@ from crucible.runtimes.acp.errors import (
     AcpTimeout,
     AcpUnavailable,
 )
-from crucible.runtimes.acp.events import AcpResult, PromptTurn
+from crucible.runtimes.acp.events import (
+    STOP_CANCELLED,
+    UPDATE_TOOL_CALL,
+    UPDATE_TOOL_CALL_UPDATE,
+    AcpResult,
+    PromptTurn,
+)
 from crucible.runtimes.acp.forms import form_questions
 from crucible.runtimes.acp.permissions import choose_permission, tool_name
 from crucible.runtimes.acp.profiles import AcpProfile
@@ -95,11 +103,60 @@ UNVERSIONED = "0"
 # answer when their ``_meta.steering.supported`` says so (standardisation pending).
 STEERING_METHOD = "session/steering"
 STEERING_INJECTED = "injected"
-# The adapter's code for a prompt it cannot run for want of a login.
+# The adapter's code for a session or a prompt it cannot run for want of a
+# login, and what the engine says of it.
 AUTH_REQUIRED_CODE = -32000
+NOT_LOGGED_IN = "agent {agent} is not logged in on its runtime: log its account in, or hand it a key"
 # How long a cancelled prompt is given to come back before the session is
 # given up on as unusable.
 CANCEL_SETTLE_S = 5.0
+# What the person reads when the runtime gave a turn up because the engine
+# refused one of its tool uses: the request in the runtime's own words.
+REFUSED_NOTE = 'I stopped here: "{title}" is not something this agent is allowed to do.'
+# The protocol's kinds of a tool call that change files: one that names no
+# file it touches cannot be checked against the runtime's home.
+WRITE_KINDS = ("edit", "delete", "move")
+# JSON-RPC's code for a method nobody handles.
+ERROR_METHOD_NOT_FOUND = -32601
+
+
+# The SDK's logger, and the function on it that runs a notification's handler:
+# what tells its record of a notification nobody handles from every other.
+SDK_CONNECTION_LOGGER = "acp.connection"
+_SDK_NOTIFICATION_RUNNER = "_run_notification"
+
+
+class _UnhandledNotificationFilter(logging.Filter):
+    """A notification of the runtime's own that the engine has no handler for
+    (a quota update, say) is one JSON-RPC lets a client ignore; the SDK logs
+    each as an error with a traceback, every turn. Those records go — told by
+    where they were logged (the SDK's notification runner) and what failed
+    (a method-not-found ``RequestError``), not by the message's words — and
+    the method is noted at debug instead. Every other record passes."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        failure = record.exc_info[1] if record.exc_info else None
+        if (
+            record.funcName == _SDK_NOTIFICATION_RUNNER
+            and isinstance(failure, RequestError)
+            and failure.code == ERROR_METHOD_NOT_FOUND
+        ):
+            logger.debug("a notification with no handler here, ignored: %s", record.args)
+            return False
+        return True
+
+
+def quiet_unhandled_notifications() -> None:
+    """Drop the SDK's error records of notifications the engine has no handler
+    for (``_UnhandledNotificationFilter``) — installed once on its logger, by
+    the first runtime built, however many are."""
+    sdk = logging.getLogger(SDK_CONNECTION_LOGGER)
+    if not any(isinstance(installed, _UnhandledNotificationFilter) for installed in sdk.filters):
+        sdk.addFilter(_UnhandledNotificationFilter())
+
+
+class _UnsafeWrite(Exception):
+    """A tool use refused whatever the allowlist says: why, in a phrase."""
 
 
 def system_prompt_text(profile: AcpProfile) -> str:
@@ -125,6 +182,7 @@ class AcpSession:
         adapter: Adapter,
         session_id: str,
         memory_dir: Path | None,
+        home: Path | None = None,
         cwd: Path,
         skills_kit: Path | None = None,
         process_scope: ProcessScope | None = None,
@@ -143,6 +201,9 @@ class AcpSession:
         # the tool service is told the call is for.
         self._session_id = session_id
         self._memory_dir = memory_dir
+        # The runtime's own home: no tool use may write there, whatever the
+        # allowlist says — what the runtime reads of its own lives there.
+        self._home = home.resolve() if home is not None else None
         self._cwd = cwd
         self.process_scope = process_scope
         self._version = version
@@ -172,6 +233,17 @@ class AcpSession:
         # The connection ended under us: the process is gone.
         self._dead = False
         self.auth_state = ""
+        # Every tool call the process reported during the turn, by its id, as
+        # it started and was updated — of the conversation's session and of
+        # any the runtime started under it (its subagents): a permission
+        # request may name its call by the id alone.
+        self._calls: dict[str, dict[str, Any]] = {}
+        # The title of a tool use the engine refused on the conversation's
+        # session during the turn, and whether the engine asked to cancel the
+        # turn: a turn the runtime ends as cancelled after the first and
+        # without the second was given up because of the refusal.
+        self._refused = ""
+        self._cancel_requested = False
 
     # -- RuntimeSession ---------------------------------------------------------
 
@@ -286,20 +358,21 @@ class AcpSession:
         # the whole of it lands under a key of that name, and the adapter,
         # finding no options it knows, runs with every default.
         meta = self._adapter.session_meta(sorted(self._allowed), self._skills_kit)
+        directories = self._adapter.additional_directories(self._skills_kit) or None
         remembered = self._remembered()
         if remembered:
             try:
                 if session_caps.get("resume") is not None:
                     await conn.resume_session(
                         session_id=remembered, cwd=str(self._cwd), mcp_servers=servers,
-                        system_prompt=prompt, config_options=options, **meta,
+                        additional_directories=directories, system_prompt=prompt, config_options=options, **meta,
                     )
                 elif caps.get("loadSession"):
                     # The history comes back as updates; no turn is in flight,
                     # so they are read as what they are — a replay.
                     await conn.load_session(
                         cwd=str(self._cwd), session_id=remembered, mcp_servers=servers,
-                        system_prompt=prompt, config_options=options, **meta,
+                        additional_directories=directories, system_prompt=prompt, config_options=options, **meta,
                     )
                 else:
                     raise RequestError.method_not_found("session/resume")
@@ -312,16 +385,22 @@ class AcpSession:
         if not self._acp_session_id:
             try:
                 made = await conn.new_session(
-                    cwd=str(self._cwd), mcp_servers=servers, system_prompt=prompt, config_options=options, **meta,
+                    cwd=str(self._cwd), mcp_servers=servers, additional_directories=directories,
+                    system_prompt=prompt, config_options=options, **meta,
                 )
             except RequestError as exc:
+                if exc.code == AUTH_REQUIRED_CODE:
+                    # Asked when the session opens by an adapter that checks
+                    # the login then (Codex's), rather than at the prompt.
+                    logger.warning("agent %s: the adapter requires authentication: %s", self._profile.name, exc)
+                    raise AcpUnavailable(NOT_LOGGED_IN.format(agent=self._profile.name)) from exc
                 raise AcpUnavailable(f"agent {self._profile.name}: the adapter refused a session: {exc}") from exc
             self._acp_session_id = made.session_id
             self._remember()
 
     async def prompt(
         self, message: str, *, limits: TurnLimits, images: Sequence[PromptImage] = (),
-        on_event: EventCallback | None = None,
+        on_event: EventCallback | None = None, deltas: Deltas = NO_DELTAS,
     ) -> AcpResult:
         if self._closed:
             raise AcpProcessError("Session is closed")
@@ -334,8 +413,11 @@ class AcpSession:
                 f"agent {self._profile.name}: a prompt starting with '/' would be the program's own command, "
                 "not a message to the model; refused"
             )
-        turn = PromptTurn(self._adapter, on_event)
+        turn = PromptTurn(self._adapter, on_event, deltas=deltas)
         self._turn = turn
+        self._calls.clear()
+        self._refused = ""
+        self._cancel_requested = False
         # This turn's accounting starts now. A wait already open (a gate
         # holding from just before the turn began) keeps holding.
         self._clock.begin_turn()
@@ -376,17 +458,31 @@ class AcpSession:
     # -- the adapter's questions ---------------------------------------------------
 
     async def permission(self, session_id: str, tool_call: Any, options: Sequence[Any]) -> RequestPermissionResponse:
-        call = tool_call.model_dump(exclude_none=True, by_alias=True)
+        """Whether a tool use may run, from the allowlist. A request may name
+        its call by id alone: what the call is, is what it said when it
+        started. One asked on a session the runtime started under the
+        conversation's — a subagent's — is answered from the same allowlist:
+        the process is the conversation's, whoever in it asks."""
+        asked = tool_call.model_dump(exclude_none=True, by_alias=True)
+        call = {**self._calls.get(str(asked.get("toolCallId") or ""), {}), **asked}
         offered = [option.model_dump(exclude_none=True, by_alias=True) for option in options]
         name = tool_name(call, self._adapter)
-        if session_id != self._acp_session_id:
-            logger.warning("agent %s: a permission asked for another session (%s); denied", self._profile.name, session_id)
-            return RequestPermissionResponse(outcome=DeniedOutcome())
-        chosen = choose_permission(call, offered, allowed=self._allowed, adapter=self._adapter)
+        own = session_id == self._acp_session_id
+        if not own:
+            logger.info("agent %s: a permission asked on a session under this one (%s)", self._profile.name, session_id)
+        allowed = self._allowed
+        try:
+            self._check_write_target(call)
+        except _UnsafeWrite as unsafe:
+            logger.warning("agent %s: tool %s %s; refused", self._profile.name, name, unsafe)
+            allowed = frozenset()
+        chosen = choose_permission(call, offered, allowed=allowed, adapter=self._adapter)
+        kind = next((option.get("kind") for option in offered if option.get("optionId") == chosen), "")
+        if own and (chosen is None or str(kind).startswith("reject")):
+            self._refused = str(call.get("title") or name)
         if chosen is None:
             logger.warning("agent %s: tool %s: no option to answer with; denied", self._profile.name, name)
             return RequestPermissionResponse(outcome=DeniedOutcome())
-        kind = next((option.get("kind") for option in offered if option.get("optionId") == chosen), "")
         logger.info("agent %s: tool %s: %s", self._profile.name, name, kind)
         return RequestPermissionResponse(outcome=AllowedOutcome(option_id=chosen))
 
@@ -428,11 +524,32 @@ class AcpSession:
         logger.info("agent %s: tool %s: answered", self._profile.name, started[0])
         return AcceptElicitationResponse(action="accept", content=content)
 
+    def _check_write_target(self, call: Mapping[str, Any]) -> None:
+        """Raise ``_UnsafeWrite`` for a call refused whatever the allowlist
+        says: a file it names (its ``locations``, a relative one taken from
+        the session's cwd) is in the runtime's home — or it is a write (its
+        kind says so) that names no file, so where it writes cannot be told."""
+        if self._home is None:
+            return
+        locations = call.get("locations")
+        named = [location.get("path") for location in locations if isinstance(location, Mapping)] if isinstance(locations, list) else []
+        paths = [path for path in named if isinstance(path, str) and path]
+        if any((self._cwd / path).resolve().is_relative_to(self._home) for path in paths):
+            raise _UnsafeWrite("would write into the runtime's own home")
+        if not paths and call.get("kind") in WRITE_KINDS:
+            raise _UnsafeWrite("would write without saying where")
+
     async def update(self, session_id: str, update: Any) -> None:
         turn = self._turn
-        if turn is None or session_id != self._acp_session_id:
+        if turn is None:
             return  # a replay on load, or something between turns
-        await turn.take(update.model_dump(exclude_none=True, by_alias=True))
+        dumped = update.model_dump(exclude_none=True, by_alias=True)
+        call_id = str(dumped.get("toolCallId") or "")
+        if call_id and dumped.get("sessionUpdate") in (UPDATE_TOOL_CALL, UPDATE_TOOL_CALL_UPDATE):
+            self._calls[call_id] = {**self._calls.get(call_id, {}), **dumped}
+        if session_id != self._acp_session_id:
+            return  # a subagent's: its calls are known, its turn is not this one
+        await turn.take(dumped)
 
     # -- internals ----------------------------------------------------------------
 
@@ -452,9 +569,7 @@ class AcpSession:
                     "agent %s: the adapter requires authentication: %s%s",
                     self._profile.name, exc, f" (reason: {reason})" if reason else "",
                 )
-                failure: Exception = AcpUnavailable(
-                    f"agent {self._profile.name} is not logged in on its runtime: log its account in, or hand it a key"
-                )
+                failure: Exception = AcpUnavailable(NOT_LOGGED_IN.format(agent=self._profile.name))
             else:
                 failure = AcpError(f"the adapter refused the prompt: {exc}")
         except ConnectionError as exc:
@@ -464,8 +579,9 @@ class AcpSession:
         except Exception as exc:  # noqa: BLE001 - whatever the connection raised, the turn ends with it
             failure = AcpProcessError(f"the prompt failed: {exc!r}")
         else:
+            result = await self._with_refusal_said(turn, turn.finish(response.model_dump(exclude_none=True, by_alias=True)))
             if not turn.future.done():
-                turn.future.set_result(turn.finish(response.model_dump(exclude_none=True, by_alias=True)))
+                turn.future.set_result(result)
             return
         if not turn.future.done():
             turn.future.set_exception(failure)
@@ -484,7 +600,25 @@ class AcpSession:
         if not await self._settled(turn, CANCEL_SETTLE_S):
             self._poisoned = True
 
+    async def _with_refusal_said(self, turn: PromptTurn, result: AcpResult) -> AcpResult:
+        """A turn the runtime ended as cancelled after the engine refused one of
+        its tool uses, with nobody here having asked it to stop, was given up
+        because of the refusal (Codex's adapter answers a refused write so):
+        the person reads which request it was, in the runtime's own words,
+        after whatever the model wrote, and every call still open ends failed
+        — the refused one among them. Any other result is as it came."""
+        if result.stop_reason != STOP_CANCELLED or self._cancel_requested or not self._refused:
+            return result
+        now = asyncio.get_running_loop().time()
+        for call_id, (tool, began) in list(turn.tool_started.items()):
+            del turn.tool_started[call_id]
+            await turn.notify(ToolFinished(call_id=call_id, tool=tool, is_error=True, duration_s=now - began))
+        logger.info("agent %s: the runtime gave the turn up after a refused tool use (%s)", self._profile.name, self._refused)
+        note = REFUSED_NOTE.format(title=self._refused)
+        return dataclasses.replace(result, text="\n\n".join(part for part in (result.text, note) if part))
+
     async def _request_cancel(self) -> None:
+        self._cancel_requested = True
         if self._conn is None:
             return
         try:

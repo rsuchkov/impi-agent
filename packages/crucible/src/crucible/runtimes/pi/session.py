@@ -16,11 +16,14 @@ from crucible.ports.agent.events import (
     ToolStarted,
 )
 from crucible.ports.agent.runtime import (
+    NO_DELTAS,
     AgentEvent,
+    Deltas,
     PromptImage,
     TokenUsage,
 )
 from crucible.ports.agent.ui import UiBridge, UiOutcome, UiRequest
+from crucible.runtimes.common.deltas import DeltaStretches
 from crucible.runtimes.common.limits import (
     ActiveClock,
     TurnLimits,
@@ -79,8 +82,13 @@ class _Turn:
     """Mutable accumulator for one in-flight prompt turn — and what the shared
     limits loop reads of it (``TurnProgress``)."""
 
-    def __init__(self, command_id: str, on_event: EventCallback | None = None) -> None:
+    def __init__(
+        self, command_id: str, on_event: EventCallback | None = None, *, deltas: Deltas = NO_DELTAS,
+    ) -> None:
         self.command_id = command_id
+        # Which pieces go out as they come, under the stretch they belong to
+        # (a new answer of the model's, a call or a message read ends both).
+        self.stretches = DeltaStretches(deltas)
         self.future: asyncio.Future[PiResult] = asyncio.get_running_loop().create_future()
         self.text_parts: list[str] = []
         # What the model said and then went on from, one remark per batch of
@@ -202,10 +210,10 @@ class PiRpcSession:
 
     async def prompt(
         self, message: str, *, limits: TurnLimits, images: Sequence[PromptImage] = (),
-        on_event: EventCallback | None = None,
+        on_event: EventCallback | None = None, deltas: Deltas = NO_DELTAS,
     ) -> PiResult:
         return await self._run_turn(
-            protocol.encode_prompt, message, limits=limits, images=images, on_event=on_event,
+            protocol.encode_prompt, message, limits=limits, images=images, on_event=on_event, deltas=deltas,
         )
 
     async def follow_up(
@@ -277,6 +285,7 @@ class PiRpcSession:
         limits: TurnLimits,
         images: Sequence[PromptImage] = (),
         on_event: EventCallback | None = None,
+        deltas: Deltas = NO_DELTAS,
     ) -> PiResult:
         if self._closed:
             raise PiProcessError("Session is closed")
@@ -289,7 +298,7 @@ class PiRpcSession:
         if self._reader_task is None:
             self.start()
         command_id = protocol.new_command_id()
-        turn = _Turn(command_id, on_event)
+        turn = _Turn(command_id, on_event, deltas=deltas)
         self._turn = turn
         # This turn's accounting starts now. A wait already open (a gate holding
         # from just before the turn began) keeps holding — it just counts from here.
@@ -402,6 +411,7 @@ class PiRpcSession:
             turn.last_event_at = asyncio.get_running_loop().time()
         if turn is not None and event.type == protocol.EV_TURN_START:
             turn.answer_started = asyncio.get_running_loop().time()
+            turn.stretches.end()
         if turn is not None and (read := protocol.user_message_text(event)) is not None and read in turn.steers:
             # The loop picked up a message put to the turn: what the model had
             # written before it is its answer to what came before, and the turn
@@ -415,12 +425,17 @@ class PiRpcSession:
                 turn.answered_before = True
                 await self._notify(Answered(written))
             turn.wrapped_up = False
+            turn.stretches.end()
             await self._notify(MessageRead(read))
         if turn is not None and event.type == protocol.EV_TURN_END:
             turn.tokens_used += _tokens_of_message(event.raw.get("message"))
             answered = _model_call_ended(turn, event.raw.get("message"))
             if answered is not None:
                 await self._notify(answered)
+        if turn is not None and turn.stretches.asked:
+            await self._send_delta(turn, event)
+        if turn is not None and event.type == protocol.EV_TOOL_EXECUTION_START:
+            turn.stretches.end()
         if turn is not None and event.type == protocol.EV_TOOL_EXECUTION_START and turn.text_parts:
             # Text written before a call is a remark on the way, not the answer:
             # it crosses the port as progress, ahead of the call it preceded.
@@ -626,6 +641,13 @@ class PiRpcSession:
             is_error=protocol.tool_is_error(event),
             duration_s=0.0 if began is None else now - began,
         )
+
+    async def _send_delta(self, turn: _Turn, event: PiEvent) -> None:
+        """A piece of text or of thinking, out as it comes — when the turn
+        asked for that kind — under the id of the stretch it belongs to."""
+        delta = turn.stretches.text(protocol.text_delta(event) or "") or turn.stretches.thought(protocol.thinking_delta(event) or "")
+        if delta is not None:
+            await self._notify(delta)
 
     async def _notify(self, event: AgentEvent) -> None:
         # The turn's own listener first; the session-wide one is an observer

@@ -19,6 +19,8 @@ from acp.schema import HttpHeader, HttpMcpServer
 from crucible.ports.agent import AgentProfile
 from crucible.ports.agent.confinement import ProcessScopes
 from crucible.ports.agent.runtime import (
+    NO_DELTAS,
+    Deltas,
     EventCallback,
     PromptImage,
     RuntimeStats,
@@ -34,7 +36,11 @@ from crucible.runtimes.acp.profiles import (
     require_acp_profile,
     spawn_fingerprint,
 )
-from crucible.runtimes.acp.session import SESSION_MAP_FILE, AcpSession
+from crucible.runtimes.acp.session import (
+    SESSION_MAP_FILE,
+    AcpSession,
+    quiet_unhandled_notifications,
+)
 from crucible.runtimes.common.environment import process_environment
 from crucible.runtimes.common.homes import runtime_home, skills_kit
 from crucible.runtimes.common.limits import TurnLimits
@@ -89,6 +95,7 @@ class AcpRuntime:
         if not session_dir or not homes_dir:
             raise ValueError("AcpRuntime needs session_dir (where it notes each conversation's session) and homes_dir (the adapters' homes)")
         self._adapter = adapter
+        quiet_unhandled_notifications()
         # Resolved here, as pi's host resolves its own: the adapter's process
         # runs in the agent's directory, not the engine's, and a relative
         # DATA_DIR would hand it a home of its own making there — without
@@ -140,13 +147,16 @@ class AcpRuntime:
         on_event: EventCallback | None = None,
         cwd: str | None = None,
         images: Sequence[PromptImage] = (),
+        deltas: Deltas = NO_DELTAS,
     ) -> AcpResult:
         acp_profile = require_acp_profile(profile)
         session_id = safe_session_id(session_id)
         self._profiles[acp_profile.name] = acp_profile
 
         async def turn(session: AcpSession) -> AcpResult:
-            return await session.prompt(message, limits=_limits(acp_profile), images=images, on_event=on_event)
+            return await session.prompt(
+                message, limits=_limits(acp_profile), images=images, on_event=on_event, deltas=deltas,
+            )
 
         result = await self._pool.run(
             acp_profile.name, session_id,
@@ -259,15 +269,17 @@ class AcpRuntime:
 
     def _known_profile(self, agent: str) -> AcpProfile | None:
         """The application's profile for an agent that has not run here —
-        None when it has none, or the profile is another driver's."""
+        None when it has none, or the profile is another driver's or another
+        adapter's."""
         if self._profile_of is None:
             return None
         profile = self._profile_of(agent)
-        return profile if isinstance(profile, AcpProfile) else None
+        return profile if isinstance(profile, AcpProfile) and profile.adapter == self._adapter.kind else None
 
     async def _spawn_session(self, profile: AcpProfile, session_id: str | None, cwd: str | None) -> AcpSession:
         safe_id = safe_session_id(session_id) if session_id else None
         home = runtime_home(self._homes_dir, profile.name, self._adapter.kind)
+        self._adapter.clear_home(home)
         # The agent's skills, as a kit of the runtime's own: the engine's
         # directory beside the home, which the process reads and cannot write.
         kit: Path | None = None
@@ -277,8 +289,9 @@ class AcpRuntime:
         # Shared env, then this agent's own: what the engine grants, under the
         # engine's names and the adapter's.
         granted = {**self._extra_env, **profile.env}
+        builtins = self._adapter.builtin_tools(profile.tools, skills=bool(profile.skills))
         env = process_environment(
-            env={**granted, **self._adapter.environment(home, granted)},
+            env={**granted, **self._adapter.environment(home, granted, builtins)},
             inherit=(*self._inherit, *profile.inherit), inherit_all=profile.inherit_all,
         )
         memory_dir = conversation_memory_dir(self._session_dir, profile.name, safe_id) if safe_id else None
@@ -325,7 +338,7 @@ class AcpRuntime:
             )
         session = AcpSession(
             process, profile=profile, adapter=self._adapter, session_id=safe_id or "",
-            memory_dir=memory_dir, cwd=working_dir, skills_kit=kit, process_scope=scope, version=self._version,
+            memory_dir=memory_dir, home=home, cwd=working_dir, skills_kit=kit, process_scope=scope, version=self._version,
             engine_server=engine_server, proof_session_id=proof_id, ui_bridge=self._ui,
         )
         try:

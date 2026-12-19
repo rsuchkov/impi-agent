@@ -134,6 +134,48 @@ account it runs on and get the address. The start-up report warns about it;
 an agent other people talk to is better on a key
 (`AGENTS_LLM_API_KEY__<AGENT>`), which carries no person.
 
+An agent on `codex` reaches the door the same way as one on `claude`, and
+holds the same two things beyond it: the sign-in in its home
+(`{DATA_DIR}/homes/<agent>/codex/`, its `CODEX_HOME`, 0700) or the key the
+engine hands it (as `OPENAI_API_KEY`). Every conversation of the agent runs
+in that home, so the boundary is the agent, as on `claude`. What Codex could
+do past the engine's gate is switched off in the settings it is started with
+— its shell, unified exec, the browser, computer use, apps, image tools,
+`view_image`, hooks, plugins, tool suggestions; web search unless the profile
+names it — and a project's `AGENTS.md` and Codex's bundled skills are not
+read. The session runs in Codex's `read-only` mode, which asks the engine
+about every write; the engine answers from the allowlist. One thing has no
+switch: Codex's own subagents. They run, but a subagent's write is asked
+about like any other and answered from the same allowlist.
+
+Codex reads settings of its own from its home, and the home is the
+process's to write: a `config.toml` there could carry `notify` — a program
+run after every turn — MCP servers, or another model provider. So before
+every start of a process the engine removes `config.toml`, the `.env` Codex
+loads beside it, `AGENTS.md`, `AGENTS.override.md`, `hooks.json` and
+`skills/` and `.agents/` from the home, and its `HOME` is that home, so the
+engine's user's own skills never reach it; the agent's
+skills reach Codex from a kit the engine lays out beside the home
+(`{DATA_DIR}/homes/<agent>/codex-skills/`), which a confined process reads and
+cannot write. The same reasoning gives a rule for every runtime on an ACP
+adapter, `claude` included: no tool use may write into the runtime's own
+home, whatever the allowlist says (the log: `tool … would write into the
+runtime's own home; refused`), and a write that names no file is refused
+(`… would write without saying where`). The rule holds for the tool uses that
+report the paths they touch — Codex's patch tool, Claude Code's `Edit` and
+`Write`: a `claude` agent allowed `bash` can still write there from its
+shell, inside its confinement.
+
+A key Codex once signed in with is stored in its home (`auth.json` with
+`auth_mode: apikey`) and from then on preferred to the key in its
+environment, so a key the operator changed or withdrew would go on being
+used. The engine removes such a file before every start — only its
+`auth_mode` is read — so the key the engine hands at this start is the only
+one Codex has; a ChatGPT sign-in is never touched. With both a ChatGPT
+sign-in and a key, Codex uses the sign-in (Claude Code the opposite), and
+the start-up report warns; a personal ChatGPT account answers as the person
+who signed in, under that account's terms, which the report warns about too.
+
 ### What an agent's process can see of the tool server
 
 The tool server knows a caller by two secrets the runtime process holds — in
@@ -161,7 +203,10 @@ cannot stop a confined process truncating a file its user may write, such as
 ports named (`RUNTIME_NETWORK_PORTS`, those of the services its environment
 points it at — the tool server, the browser, the broker — and an agent's own)
 and to no other — not the deployment's database, not a hub, not the receiver —
-and binds none.
+and binds none. Of the system, a confined process reads its own directories
+(`/usr`, `/etc`, …) and, where `/etc/resolv.conf` is a link out of `/etc`
+(systemd-resolved's stub under `/run`, say), the file it links to — so a
+program that reads the resolver's configuration itself still resolves names.
 
 What remains, and what the engine does about it:
 
@@ -228,8 +273,9 @@ attachments, even of the same agent — for a deployment where one agent talks
 to many people. At `agent` an agent's conversations share its files. A skill
 that needs more declares it (`runtime.confinement_read` / `confinement_write`),
 or its agent is set to `off`. See [configuration.md](configuration.md). This
-is pi's shape; a `claude` agent's processes share its home, transcripts and
-sign-in included, at every level — the paragraph on it above, and the table.
+is pi's shape; a `claude` or `codex` agent's processes share its home,
+transcripts and sign-in included, at every level — the paragraphs on them
+above, and the table.
 
 Enforced by, when turned on: [a container per agent](agent-containers.md).
 Each agent then has its own filesystem, its own volumes, its own network with
@@ -246,7 +292,7 @@ The honest summary, for an agent that has a shell:
 | it can reach | unconfined (`off`, or no Landlock) | confined (default) | a container per agent |
 |---|---|---|---|
 | its own profile, memory, files | yes | yes — at `conversation`, its conversation's memory and files | yes, confined as well |
-| another conversation's memory, same agent | yes | no on pi; on `claude` yes — the agent's conversations share its home, where the adapter keeps every transcript | the same |
+| another conversation's memory, same agent | yes | no on pi; on `claude` and `codex` yes — the agent's conversations share its home, where the adapter keeps every transcript | the same |
 | another conversation's attachments, same agent | yes | at `agent` yes; at `conversation` no | the same |
 | a directory the agent shares (`runtime.shared_dirs`) | yes, and every other shared directory under the root | its own, at every level | its own; at `off` the whole volume |
 | another agent's profile and memory | yes | no | no |
@@ -467,6 +513,20 @@ reach the chat server. The callback listener has no token — what proves a
 request there is the single-use state it carries, issued to one person for ten
 minutes, and the page sets no cookie and sends no referrer.
 
+A program on the ws or http gateway may name the folder an agent's process
+works in (`cwd`) only inside the roots the operator gave that service or
+caller (`WS_SERVICE_ROOTS__<NAME>`, `HTTP_CALLER_ROOTS__<NAME>`; none by
+default, so none may be named). The folder must exist and is resolved, links
+included, before it is compared with the roots, so a link cannot lead out of
+them; a later message that names none is checked against the roots again.
+A confined process may write in the folder, so a root is a grant of write
+access to the agent — name one the agent is meant to change. On `codex` it
+is more: Codex also takes the skills a project keeps there (`.agents/skills/`,
+`.codex/skills/`) and has no switch to stop it, so the project's skill
+descriptions reach the model and a message naming one as `$<skill>` puts its
+text in the turn (the project's `AGENTS.md` and `.codex/config.toml` are not
+applied).
+
 Does not hold against: outbound traffic from an agent's shell. Nothing in the
 engine restricts egress. A deployment that needs to is a deployment that
 adds a proxy or a firewall around the containers (a `compose.d/` drop-in can
@@ -486,6 +546,7 @@ deployment configured; the engine makes no model calls itself.
 | tool **arguments** | nowhere beyond the engine | the inventory, as the [tool trace](tool-trace.md) | `TOOL_TRACE_RETENTION_DAYS`, 14 by default |
 | tool **results** | — | **never stored** by the engine | — |
 | telemetry (a turn ended, a tool ran, what it cost — names, ids, numbers, outcome words) | the log, and with `TELEMETRY_OTLP_ENDPOINT` the tracing collector named | the collector's | the collector's retention |
+| the text as the model writes it, and the model's reasoning (`TextDelta`, `ThoughtDelta`) | a ws service that speaks protocol 2 and was granted them — each kind only as far as the operator allows the service (`WS_SERVICE_DELTAS__<NAME>`: `text`, `thoughts`; none by default); never a chat, a journal, the tool trace, the telemetry, OTLP or the history | nowhere: not journaled, not replayed, dropped while the service is away | — |
 | telemetry **content** — what the person wrote, what the agent answered, tool arguments — only with `TELEMETRY_CONTENT=text`, scrubbed of the turn's secrets and of what looks like one (a heuristic, as the log scrub is: a secret in prose or under an innocent name passes), cut at 8000 characters; tool results and the model's thinking never as fields, though an answer may quote one | the same log and collector | the collector's | the collector's retention |
 | a scheduled task's prompt, who set it, the application's note on it (`data`) | the provider, at each run (the prompt) | the inventory | until the task is removed, or thirty days after a one-off finished |
 | an MCP client's call: what was asked of the agent (as a digest), the turn's steps, and the agent's answer to it ([mcp-gateway.md](mcp-gateway.md)) | the client's model, as the call's result | the inventory (`mcp_turns`), so any replica answers a poll or a wait | ten minutes after the turn ends |
@@ -509,8 +570,9 @@ engine use it at every start.
 | the chat platform tokens, one per agent | `conf/.env` on the host, bind-mounted into the engine, mode 600 | the engine; an unconfined agent with `read` |
 | the gateway tokens for your programs (`WS_SERVICE_TOKEN__*`, `HTTP_CALLER_TOKEN__*`) | `conf/.env`, in the clear | as above |
 | the model provider's login | `~/.impi/pi/agent/auth.json` on the host (mode 600, directory 700), mounted into the engine as pi's home and into each agent container as that one file, read-only | read: every runtime process; written: the engine (which refreshes the login) and unconfined processes |
-| a custom endpoint's key (`LLM_API_KEY`) | `conf/.env`; passed to each runtime in its environment (a `claude` agent reads it as `ANTHROPIC_API_KEY`) | every agent's runtime — or, as `AGENTS_LLM_API_KEY__<AGENT>`, that agent's alone |
+| a custom endpoint's key (`LLM_API_KEY`) | `conf/.env`; passed to each runtime in its environment (a `claude` agent reads it as `ANTHROPIC_API_KEY`, a `codex` agent as `OPENAI_API_KEY`; a key Codex stored in its home is removed before each start) | every agent's runtime — or, as `AGENTS_LLM_API_KEY__<AGENT>`, that agent's alone |
 | a `claude` agent's sign-in (a Claude subscription or Console account) | `{DATA_DIR}/homes/<agent>/claude/` on the data volume, directory 700, written by `impi runtime login <agent>`; nothing of the engine's reads it | that agent's processes; an unconfined neighbour with a shell |
+| a `codex` agent's sign-in (a ChatGPT account) | `{DATA_DIR}/homes/<agent>/codex/` on the data volume, directory 700, written by `impi runtime login <agent>`; the engine reads only `auth.json`'s `auth_mode`, to remove a stored key, and asks Codex's own `codex login status` for the start-up report | that agent's processes; an unconfined neighbour with a shell |
 | the agents' broker certificates | `~/.impi/certs`, mounted into the engine (or one each into its container) | see [secrets.md](secrets.md) |
 | the operator's broker certificate | `~/.impi/operator`, mounted into nothing an agent runs in | the operator |
 | the store's unseal key and the broker's credential | `~/.impi/ward-recovery.txt` on the host, mode 600, mounted into nothing | the operator |
@@ -621,6 +683,10 @@ Things the design does not solve, stated so nobody relies on them by accident.
   line says so.
 - **An agent at `off` is unconfined**, and so is `support` unless its profile
   says otherwise; the engine names the user's agents concerned.
+- **A `codex` agent's subagents are not switched off.** Codex starts
+  subagents of its own and has no setting to stop it; their writes are
+  answered from the agent's allowlist like the agent's own, and they run in
+  the same process and home, under the same confinement.
 - **A program's worker leans on Landlock too.** Without it, `run_python` runs
   within its interpreter's own boundary alone (the engine says so once), and
   so it does where `crucible-confined-monty` is not installed; below Landlock

@@ -145,10 +145,12 @@ from impi.runtimes import (
     build_agent_hosts,
     build_runtime,
     claude_report,
+    codex_report,
     fallback_lines,
     prepare_runtime_files,
     runtime_captions,
     runtime_lookup,
+    tools_the_runtime_lacks,
 )
 from impi.scheduling import PresenceNotifier, RuntimePromptRunner, SinkTurnDispatcher
 from impi.skill_screen import SkillScreen
@@ -346,6 +348,9 @@ def _build_unit(
         # once the turn's profile has written them.
         can_read_messages=lambda runtime_session_id: READ_MESSAGE_TOOL in tools.conversation_tools(spec.name, runtime_session_id),
         tracer=tracer,
+        # A ws service speaking protocol 2 follows its turns through the
+        # gateway's chat client, chosen by the gateway the turn came through.
+        followers={kind: handle.follower for kind, handle in handles.items() if handle.follower is not None},
         turns=turns,
         captions=captions,
         # A conversation the runtime has forgotten (sessions wiped, an operator's
@@ -486,9 +491,12 @@ def _build_units(
             # A turn on a task another agent handed on records its progress for
             # the asker to ask after; a trusting agent's task shows its steps in
             # the asker's turn too, under the asked agent's name.
+            # A ws turn is followed by its service through the chat client
+            # (protocol 2) — no widget is drawn beside it.
             tracer=TracerByGateway(
                 {
                     **({GATEWAY_HTTP: http_turns} if http_turns is not None and GATEWAY_HTTP in handles else {}),
+                    GATEWAY_WS: None,
                     GATEWAY_DELEGATION: DelegationTurnTracer(trusted, turns, delegation_progress),
                     GATEWAY_TRUSTED_DELEGATION: DelegationTurnTracer(trusted, turns, delegation_progress),
                 },
@@ -584,6 +592,7 @@ def build_app(settings: ImpiSettings) -> App:
         SkillScreen(
             library, settings.agents_path,
             command=settings.skills_command, reload=_signal_reload,
+            lacks=lambda kind: tools_the_runtime_lacks(kind or settings.default_runtime),
         )
     )
     # Registered even when scheduling is off: the screen then says so itself.
@@ -728,6 +737,11 @@ def build_app(settings: ImpiSettings) -> App:
         logger.info(claude_line)
     for claude_warning in claude_warnings:
         logger.warning(claude_warning)
+    codex_lines, codex_warnings = codex_report(settings, specs, join_running_turns=settings.join_running_turns)
+    for codex_line in codex_lines:
+        logger.info(codex_line)
+    for codex_warning in codex_warnings:
+        logger.warning(codex_warning)
     registry = RegistryService(sessions)
     # One shared guard makes the rate limit a GLOBAL per-conversation bound (a
     # cascade spans agents, i.e. gateways).
@@ -803,6 +817,11 @@ def build_app(settings: ImpiSettings) -> App:
         ws_hub = WsHub(
             settings.ws_host, settings.ws_port, ws_services,
             directory=registry, attachments=attachments, keying=_keying(settings),
+            # A service that follows its turns (protocol 2) answers cards
+            # through the dispatcher; the deltas and folders it may be granted
+            # are the operator's to say, per service.
+            dispatcher=interactions.dispatcher,
+            deltas=settings.ws_service_deltas(), roots=settings.ws_service_roots(),
         )
     # The http hub likewise: a request/turn API for programs that cannot hold a
     # socket; callers authenticate with their own tokens (HTTP_CALLER_TOKEN__*).
@@ -826,7 +845,7 @@ def build_app(settings: ImpiSettings) -> App:
             else None
         )
         http_hub = HttpHub(
-            settings.http_host, settings.http_port, TokenCallers(http_callers),
+            settings.http_host, settings.http_port, TokenCallers(http_callers, roots=settings.http_caller_roots()),
             # Cards a conversation holds outside a turn of this gateway's go in
             # the store: every replica shows them, not only the one whose turn
             # raised them.

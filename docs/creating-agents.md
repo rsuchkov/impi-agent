@@ -29,9 +29,10 @@ role: <short-role>
 description: <one line>
 runtime:
   kind: pi                # OPTIONAL — the runtime the agent runs on: pi (the default, DEFAULT_RUNTIME)
-                          # or claude (Claude Code through its ACP adapter); see "Which runtime"
+                          # claude (Claude Code) or codex (OpenAI's Codex), through their ACP
+                          # adapters; see "Which runtime"
   system_prompt: override # OPTIONAL — SYSTEM.md in place of the runtime's own system prompt (the
-                          # default), or `append`: after it (see "Which runtime")
+                          # default), or `append`: after it (codex: append only; see "Which runtime")
   provider: openai-codex  # OPTIONAL — omit to inherit the engine default (DEFAULT_PROVIDER)
   model: gpt-6.1-sol      # OPTIONAL — omit for the default; agents may run different models.
                           # A provider needs a model, here or in DEFAULT_MODEL
@@ -92,13 +93,15 @@ provider/model are resolved.
 
 ### Which runtime
 
-`runtime.kind` names the program the agent runs on. Two are here: **`pi`**,
-the default (`DEFAULT_RUNTIME` names another), and **`claude`** — Claude Code,
+`runtime.kind` names the program the agent runs on. Three are here: **`pi`**,
+the default (`DEFAULT_RUNTIME` names another); **`claude`** — Claude Code,
 through its ACP adapter (`claude-agent-acp`, which the engine image ships;
-[runtime-notes.md](runtime-notes.md#claude-code-acp)). The profile is the same
+[runtime-notes.md](runtime-notes.md#claude-code-acp)); and **`codex`** —
+OpenAI's Codex, through its ACP adapter (`codex-acp`, shipped the same way;
+[runtime-notes.md](runtime-notes.md#codex-acp)). The profile is the same
 either way — `SYSTEM.md`, `skills/`, the one `tools` allowlist, the engine's
-tools, the limits — and the engine runs agents of both kinds side by side, in
-one process. What differs:
+tools, the limits — and the engine runs agents of every kind side by side, in
+one process. What differs on `claude` (`codex` after it):
 
 - **The model.** A `claude` agent calls Anthropic alone: `runtime.model` is one
   of Claude's names — an alias (`opus`, `sonnet`) or a full model id; omit it
@@ -138,33 +141,65 @@ one process. What differs:
   or asked for with `impi escape` is refused, and `impi agent sync` leaves it
   where it is and says so.
 
+A **`codex`** agent shares all of that — its own sign-in, its home
+(`{DATA_DIR}/homes/<agent>/codex/`, its `CODEX_HOME`) shared by its
+conversations, the same refusals, no container — with its own rules
+([runtime-notes.md](runtime-notes.md#codex-acp)):
+
+- **The model** is OpenAI's: `runtime.model` one of its names (omit it for
+  the adapter's default), `runtime.provider` left out or `openai`;
+  `runtime.thinking` from `low` to `max` is Codex's reasoning effort.
+- **`runtime.system_prompt: append`** is required — Codex takes `SYSTEM.md`
+  after its own prompt only, and `override` is refused at start.
+- **Few built-ins.** Codex reads and searches files through its shell, which
+  the engine keeps off: `edit` and `write` are its patch tool, `web_search`
+  its web search, and `read`, `bash`, `grep`, `find`, `ls`, `web_fetch` and
+  `ask_user_confirm` are refused at start. The agent reads through the
+  engine's tools and its skills. A write the allowlist refuses ends the turn,
+  the person told which request it was.
+- **How it gets in.** `impi runtime login <agent>` signs it in with a ChatGPT
+  account (a code to type at OpenAI's page where no browser opens), or it
+  runs on the deployment's key (`LLM_API_KEY` /
+  `AGENTS_LLM_API_KEY__<AGENT>`, read as `OPENAI_API_KEY`). Not both: with a
+  sign-in and a key, Codex uses the sign-in and never the key — the opposite
+  of `claude` — and the start-up report warns.
+- **Subagents.** Codex starts subagents of its own, and nothing turns that
+  off; their writes are answered from the same allowlist.
+
+`impi agent add --runtime codex` and the `create_agent` tool write a `codex`
+profile with `system_prompt: append` and `tools: [write]`; a profile written
+with no runtime gets the scaffold of `DEFAULT_RUNTIME`.
+
 **Built-in tools.** `runtime.tools` names the built-ins in the engine's words;
 each runtime has its own names for them, and the adapter translates:
 
-| in `tools` | pi | Claude Code |
-|---|---|---|
-| `read` | `read` | `Read` |
-| `write` | `write` | `Write` |
-| `edit` | `edit` | `Edit` |
-| `bash` | `bash` | `Bash` |
-| `grep` | `grep` | `Grep` |
-| `find`, `ls` | `find`, `ls` | `Glob` (the one tool lists and finds) |
-| `web_search`, `web_fetch` | — (a browser is a skill, [browsing](skills.md)) | `WebSearch`, `WebFetch` |
-| `ask_user_confirm` | the engine's yes/no card | `AskUserQuestion` (a question with choices) |
+| in `tools` | pi | Claude Code | Codex |
+|---|---|---|---|
+| `read` | `read` | `Read` | — (refused) |
+| `write` | `write` | `Write` | `apply_patch` |
+| `edit` | `edit` | `Edit` | `apply_patch` (one tool for both) |
+| `bash` | `bash` | `Bash` | — (refused) |
+| `grep` | `grep` | `Grep` | — (refused) |
+| `find`, `ls` | `find`, `ls` | `Glob` (the one tool lists and finds) | — (refused) |
+| `web_search`, `web_fetch` | — (a browser is a skill, [browsing](skills.md)) | `WebSearch`, `WebFetch` | web search; `web_fetch` refused |
+| `ask_user_confirm` | the engine's yes/no card | `AskUserQuestion` (a question with choices) | — (refused) |
 
 `ask_user_confirm` asks the person mid-turn and waits for the answer: on pi a
 yes/no card; on `claude` Claude Code's own question tool, each question a card
 of its choices — on a gateway someone can click back from, either way
-([runtime-notes.md](runtime-notes.md#claude-code-acp)). A skill needs `read` and `bash` on both; on `claude` the adapter adds its
+([runtime-notes.md](runtime-notes.md#claude-code-acp)). A skill needs `read` and `bash` on `pi` and `claude`
+(on `codex` neither, as both are refused there); on `claude` the adapter adds its
 `Skill` tool when the agent has any, and the engine hands the agent's skills
 to Claude Code as a plugin of its own, under the agent's name
-(`<agent>:<skill>` to the model).
+(`<agent>:<skill>` to the model). On `codex` no built-in runs a skill: Codex
+hands the model a skill of the kit the engine lays out for it, and a skill's
+scripts have no shell to run in.
 
 **`runtime.system_prompt`** says how `SYSTEM.md` reaches the runtime:
-`override` (the default, on both runtimes) hands it as the *whole* system
+`override` (the default, on `pi` and `claude`) hands it as the *whole* system
 prompt, and `append` hands it *after* the
-runtime's own: pi's or Claude Code's built-in prompt first, the personality
-after. `append` buys the runtime's own conventions (how it uses its tools,
+runtime's own: pi's, Claude Code's or Codex's built-in prompt first, the
+personality after. Codex offers `append` alone. `append` buys the runtime's own conventions (how it uses its tools,
 its way of working in a directory) at a price the profile's author carries:
 that prompt changes with the runtime's version, so an agent whose behaviour
 you measure — an evaluation suite, a regression you compare release to
@@ -180,8 +215,8 @@ agent's own model. A spent quota or a refused key is not such a failure, and
 still ends the turn. Each model needs a login or a definition the runtime has
 where the agent runs (`impi doctor` — `impi health` in a source checkout —
 names one that does not). The deployment can set one list for every agent on
-its default runtime (`DEFAULT_FALLBACK_MODELS`; a `claude` agent has no
-fallbacks and is not handed it); `AGENTS_FALLBACK_MODELS__<AGENT>` overrides an
+its default runtime (`DEFAULT_FALLBACK_MODELS`; a `claude` or `codex` agent
+has no fallbacks and is not handed it); `AGENTS_FALLBACK_MODELS__<AGENT>` overrides an
 agent.
 
 `fallback_on` names failures the runtime would not retry but that are, to the
@@ -331,8 +366,10 @@ runtime's `tool_search` beside its list, whether or not the agent named it.
 
 Two rules to remember:
 
-- **Skills need `read` + `bash`** to function (the agent reads `SKILL.md` and runs
-  its scripts via `bash`).
+- **Skills need `read` + `bash`** to function on `pi` and `claude` (the agent
+  reads `SKILL.md` and runs its scripts via `bash`). On `codex` neither is
+  needed — both are refused there: Codex hands the model the skill, and its
+  scripts have no shell.
 - A typed tool is **dropped** (and logged) if none of the agent's gateways or
   its config provides a capability it requires — e.g. widget tools when
   interactivity is disabled, or `send_ephemeral` on a gateway that can't post
@@ -341,7 +378,10 @@ Two rules to remember:
   `not available through this gateway`.
   Capabilities per gateway: Mattermost and Slack provide channel administration
   and ephemeral messages; the ws and http gateways provide neither. Widgets
-  depend on interactivity being enabled; on ws they degrade to text, and the
+  depend on interactivity being enabled; on ws they degrade to text for a
+  service speaking protocol 1 — for one speaking protocol 2 a confirmation, a
+  question the turn waits on and a screen are live, while a click on a
+  fire-and-forget widget finds nothing waiting — and the
   http gateway withholds the fire-and-forget ones and forms altogether (a
   program polling a journal cannot follow the turn a click would start — only
   what blocks the turn, a confirmation, is answered there). So a tool listed by
@@ -522,8 +562,9 @@ file as written under its name (cut past 6000 characters, and said to be),
 one that is not text by name and size. The card offers no window: a person
 reads exactly what leaves before it goes, which is what lets an agent that
 holds what another may not see still have that other's work. Works wherever
-a card can be answered — the chat gateways and the http panel; not on `ws`,
-where nothing answers a card. See
+a card can be answered — the chat gateways and the http panel; not on `ws`:
+which protocol a service speaks is known only once it connects, and a
+protocol-1 service answers no card. See
 [security.md](security.md#one-agent-and-another).
 
 ### Asking an agent you trust
@@ -893,8 +934,10 @@ deterministically, handle it beside the agent instead.) Full guide:
 wrapper command) does all of the below in one go — with a Mattermost
 system-admin token (`TOOL_CREATE_AGENT_ADMIN_TOKEN`) it creates the bot account
 itself; without one it asks for a manually created bot token. `--runtime
-claude` writes a profile for the other runtime (`runtime.kind`), which then
-needs a sign-in of its own, `impi runtime login <agent>`, or a key. In chat,
+claude` or `--runtime codex` writes a profile for that runtime
+(`runtime.kind`; on `codex` with `system_prompt: append` and `tools:
+[write]`), which then needs a sign-in of its own, `impi runtime login
+<agent>`, or a key. In chat,
 the bundled `support` agent can do the same via its `create_agent` tool
 (`runtime` is a parameter of it). The manual steps:
 
@@ -930,7 +973,7 @@ the bundled `support` agent can do the same via its `create_agent` tool
      and `AGENTS_GATEWAY__<NAME>=slack`.
 3. **Apply:**
    - A **new** agent appears only after an engine **restart** (agents are
-     enumerated at startup). A `claude` agent answers once it is signed in
+     enumerated at startup). A `claude` or `codex` agent answers once it is signed in
      (`impi runtime login <agent>`) or given a key; until then it is up, and
      the start-up report and `impi health` say what is missing.
    - **Editing** an existing agent (`agent.yaml`, `SYSTEM.md`, skills) applies with

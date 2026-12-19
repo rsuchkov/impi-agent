@@ -4,6 +4,7 @@ import asyncio
 import dataclasses
 from pathlib import Path
 
+import aiohttp
 import pytest
 from pydantic import ValidationError
 
@@ -637,6 +638,39 @@ async def test_build_app_puts_an_agent_on_the_http_hub(tmp_path: Path, monkeypat
         await app.sessions.close()
 
 
+async def test_build_app_puts_an_agent_on_the_ws_hub_its_services_may_follow(tmp_path: Path, monkeypatch) -> None:
+    # gateway=ws: the hub answers cards through the dispatcher, grants the
+    # deltas and takes the folders the operator gave each service, and no
+    # chat widget is drawn beside a turn its service follows.
+    monkeypatch.setenv("WS_SERVICE_TOKEN__DESK", "tok-desk")
+    monkeypatch.setenv("WS_SERVICE_DELTAS__DESK", "text")
+    monkeypatch.setenv("WS_SERVICE_ROOTS__DESK", str(tmp_path / "projects"))
+    (tmp_path / "projects").mkdir()
+    app = build_app(_settings(tmp_path).model_copy(update={"gateway": "ws", "ws_port": 0}))
+    hub = app.ws_hub
+    assert hub is not None
+    await hub.start()
+    try:
+        async with aiohttp.ClientSession() as session, session.ws_connect(
+            f"http://127.0.0.1:{hub.port}/ws", headers={"Authorization": "Bearer tok-desk"},
+        ) as ws, asyncio.timeout(5):
+            # The deltas the operator allowed, and no more.
+            await ws.send_json({"type": "hello", "protocol": 2, "features": ["turns", "deltas.text", "deltas.thoughts"]})
+            assert (await ws.receive_json())["features"] == ["turns", "deltas.text"]
+            # Its roots: a folder outside them is refused, not "no roots at all".
+            await ws.send_json({"type": "message", "agent": "assistant", "conversation_id": "c1", "text": "hi", "cwd": str(tmp_path)})
+            assert (await ws.receive_json())["code"] == "cwd_refused"
+            # Cards are answered through the dispatcher: an unknown one is not
+            # found, rather than interactivity being off.
+            await ws.send_json({"type": "action", "conversation_id": "c1", "post_id": "p", "action_id": "a"})
+            assert (await ws.receive_json())["code"] == "not_found"
+        tracer = app.units[0].flow._tracer
+        assert isinstance(tracer, TracerByGateway) and "ws" in tracer._by_gateway and tracer._by_gateway["ws"] is None
+    finally:
+        await hub.stop()
+        await app.sessions.close()
+
+
 def test_a_missing_receiver_secret_is_minted_into_the_env_file(tmp_path: Path) -> None:
     """A Mattermost deployment that starts without one gets a secret written to
     its own .env and a receiver built under it — buttons keep working after an
@@ -988,7 +1022,7 @@ class _Answering:
     def __getattr__(self, name: str):
         return getattr(self._inner, name)
 
-    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
         self.prompts.append(message)
         return PiResult(text="ok")
 

@@ -228,6 +228,28 @@ async def test_skills_screen_warns_when_the_agent_lacks_the_tools(tmp_path: Path
     assert "doesn't allow the tools it needs (bash)" in _text(view)
 
 
+
+async def test_skills_screen_asks_for_no_tool_the_agents_runtime_has_none_of(tmp_path: Path) -> None:
+    """A runtime with no tool for a word refuses a profile naming it: the
+    screen must not tell the person to add it."""
+    from impi.runtimes import tools_the_runtime_lacks
+
+    library = SkillLibrary(tmp_path / "library")
+    _write_skill(library.root / "needs-bash")  # requires read+bash
+    agents = _agents_dir(tmp_path, "tutor")
+    manifest = agents / "agents" / "tutor" / "agent.yaml"
+    text = manifest.read_text().replace("    - bash\n", "").replace("    - read\n", "")
+    manifest.write_text(text.replace("runtime:\n", "runtime:\n  kind: codex\n", 1), encoding="utf-8")
+    (manifest.parent / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
+    screen = SkillScreen(library, agents, lacks=tools_the_runtime_lacks)
+
+    view = await screen.render(
+        ScreenState(screen="skills", agent="a").with_data(value="assign:needs-bash:tutor"),
+        user_id="u1",
+    )
+
+    assert "gave **needs-bash** to **tutor** — live on its next turn" in _text(view)
+
 async def test_skills_screen_says_so_when_the_library_is_empty(tmp_path: Path) -> None:
     screen = SkillScreen(SkillLibrary(tmp_path / "library"), _agents_dir(tmp_path, "tutor"))
     view = await screen.render(ScreenState(screen="skills", agent="a"), user_id="u1")

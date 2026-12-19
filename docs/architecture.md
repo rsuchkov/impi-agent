@@ -95,6 +95,10 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   and the tool gate read it and tell it what happened) and `TurnBinding` (how
   the flow binds it). `crucible.turns.TurnRegistry` is the in-memory binding
   all sides hold.
+- **Following** (`ports/following`): `TurnFollower` (follows a gateway's
+  turns as they run, for a program that reads them whole; handed to the flow
+  by the gateway's name) and `FollowedTurn` (one such turn: its events, the
+  deltas it asked for, how it ended).
 - **Traces** (`ports/traces`): `TraceRecord` (one turn's tool calls, arguments
   and outcomes, never results), `Call` and `TurnCalls` (the calls collected
   from the turn's events), `Traces` (written once, read by token).
@@ -201,13 +205,20 @@ over the shared pool).
 
 `crucible.runtimes.acp` is the second driver: an agent on any program that
 speaks the Agent Client Protocol over its stdio — Claude Code through
-`claude-agent-acp` today (`adapters/claude`), with `adapters/base` saying what
-one program needs that the protocol does not (its command, its environment,
-its names for the port's built-in tools, its session options). `session` is one
+`claude-agent-acp` (`adapters/claude`) and Codex through `codex-acp`
+(`adapters/codex`) today, with `adapters/base` saying what one program needs
+that the protocol does not (its command, its environment, the one model
+provider it calls, its names for the port's built-in tools, its session
+options, what of a profile it refuses beyond what every adapter does, the
+directories a session is opened with, and what of its own it must not read
+from its home — removed before each process starts). `session` is one
 conversation's ACP session — the handshake, the system prompt (the profile's
 `SYSTEM.md`, in place of the program's own or after it), a prompt and its
 updates read into the port's turn events (`events`), the program's permission
-questions answered from the engine's allowlist once either way (`permissions`),
+questions answered from the engine's allowlist once either way (`permissions`)
+— a question asked on a session the program started under the conversation's
+(a subagent's) answered the same way, and a write into the runtime's own home
+refused whatever the allowlist says,
 a form the model puts to the person (an ACP elicitation) asked through the
 `UiBridge` port, a card a question (`forms`), a session resumed by the id the
 engine keeps beside the conversation's memory;
@@ -224,7 +235,9 @@ pool, and `profiles` says what of a neutral `AgentSpec` this runtime cannot
 honour (a profile asking for it is refused at build, not quietly run without).
 A runtime's own files — its sign-in, its transcripts — live in a per-agent
 home (`runtimes/common/homes`), apart from the conversation memory the engine
-keeps; the child process with its stderr is `runtimes/common/process`.
+keeps; the child process with its stderr is `runtimes/common/process`, and
+the deltas of a turn that asked for them, each under the stretch of text or
+reasoning it belongs to, `runtimes/common/deltas` (`DeltaStretches`).
 
 Which driver runs an agent is the application's to say: `runtime.kind` in the
 profile reaches `AgentSpec.runtime`, and the composition root routes by it —
@@ -283,7 +296,13 @@ channel; with several agents present, only an explicit mention) and the
   interactions receiver).
 - **Slack** (Socket Mode) drives the same interaction dispatcher over its
   **socket** — no HTTP receiver needed.
-- **ws** is one duplex WebSocket per client service, replies pushed as frames.
+- **ws** is one duplex WebSocket per client service, replies pushed as frames
+  — or, for a service that opens with `hello` (protocol 2), each conversation
+  as a journal of events numbered across turns, replayed from a number on
+  `subscribe`, its cards answered through the same dispatcher, and the text
+  as it is written (`TextDelta`/`ThoughtDelta`, asked by the turn through
+  `run_stateful(deltas=)`) sent straight to it. See
+  [ws-gateway.md](ws-gateway.md).
 - **http** is a request/turn API: a message starts a turn, the turn's journal
   is polled by cursor, a card is a journal event answered through the same
   dispatcher, one turn per conversation at a time. For programs that cannot
@@ -292,6 +311,17 @@ channel; with several agents present, only an explicit mention) and the
   person signs in and consents, the client's token names them, `tools/call`
   runs a turn as them, a card goes to the person in their chat. A library
   gateway `impi` does not run — see [mcp-gateway.md](mcp-gateway.md).
+
+The gateways with no platform behind them share one vocabulary for what a
+turn produces: `crucible.gateways.journal` — the event words, the card's wire
+shape (`wire_card`, `wire_action`), what a runtime event becomes in a journal
+— kept per turn by http and mcp, per conversation by ws. A card's control
+answered by id goes one way for http and ws, `crucible.gateways.controls`.
+A client that follows a conversation's turns as they run is a `TurnFollower`
+(a port in `ports/following`, implemented by the ws chat client), handed to
+the flow by the gateway's name (`AgentFlow(followers=…)`), as a tracer is
+picked: asked at each turn's start, it is told every event of the turn — the
+deltas it asked for alone go to nothing else — and how the turn ended.
 
 **Who renders what.** The port draws a line between words the *model* wrote
 and structure the *engine* produced, and each `ChatClient` verb sits on one
@@ -306,7 +336,7 @@ text for a channel — that is the adapter's call.
 |---|---|---|---|
 | `post_reply`, `post_notice` | the model's answer / the engine's sentence, Markdown | adapter converts the markup | replies; coded notices |
 | `post_actions` | model prose + options | adapter draws the controls under the text | questions the *model* asks (`ask_user_confirm`, `ask_user_select`) |
-| `post_confirmation` | an `ApprovalCard` — who asks, what for, fields, a verbatim block, danger, deadline | adapter: Markdown on Mattermost, Block Kit fields on Slack, a `confirmation` event on http | the tool gate; the secret broker's request and its auto-grant notice (no actions: told, not asked) |
+| `post_confirmation` | an `ApprovalCard` — who asks, what for, fields, a verbatim block, danger, deadline | adapter: Markdown on Mattermost, Block Kit fields on Slack, a `confirmation` event on http and on ws protocol 2 (text on ws protocol 1) | the tool gate; the secret broker's request and its auto-grant notice (no actions: told, not asked) |
 | `update_confirmation` | the same card rewritten — a verdict, a folded notice | same adapter, same message | a confirmation answered, expired or withdrawn (the tool gate's and the broker's alike); a run of auto-grants folded into one message |
 | `retract` | one sentence in place of the controls | adapter | a model question (`post_actions`) that is no longer open |
 | `whisper_confirmation` (`WhisperedCards`, optional) | the same `ApprovalCard`, to one person | adapter: an ephemeral post in the thread on Slack and Mattermost | the tool gate where other people read — the asker alone sees the question; the platform keeps no such post, so the click answers it (the verdict in its place on Slack, beside it on Mattermost) |
@@ -714,9 +744,9 @@ back the same way.
   above are enforced by import-linter. One feature = one module.
 - **Runtime-neutral core.** The neutral layers (`agent`/`chat` ports, `flows`,
   `tools`, `interactions`, `store`, `profiles`) name no concrete runtime — not in
-  imports and not in prose. `pi` specifics live only in `runtimes/pi/`, ACP's
-  and Claude Code's only in `runtimes/acp/`, and the words for both in the
-  settings boundary and the composition root.
+  imports and not in prose. `pi` specifics live only in `runtimes/pi/`, ACP's,
+  Claude Code's and Codex's only in `runtimes/acp/`, and the words for them in
+  the settings boundary and the composition root.
 - **English only** in code — strings, logs, comments, docstrings. (An agent's own
   personality in `SYSTEM.md` may be any language.)
 - **Skills are a library; assignments are profiles.** `crucible.skills` is a

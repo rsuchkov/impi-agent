@@ -67,6 +67,12 @@ class CreateAgentSettings(BaseSettings):
         validation_alias=AliasChoices("TOOL_CREATE_AGENT_GATEWAY", "GATEWAY"),
     )
     team: str = ""  # team the new bot joins; empty = first team on the server
+    # The runtime a profile that names none runs on: what a fresh profile
+    # starts with depends on it.
+    default_runtime: str = Field(
+        default="",
+        validation_alias=AliasChoices("TOOL_CREATE_AGENT_DEFAULT_RUNTIME", "DEFAULT_RUNTIME"),
+    )
     # Whether this deployment gives each agent a container of its own. Read here
     # so the tool can say what actually has to happen next: with containers, a
     # new agent needs one built, and only a person on the host can do that.
@@ -199,10 +205,7 @@ role: {role}
 description: {description}
 runtime:
 {runtime_lines}  tools:
-    - read
-    - write
-    - bash
-"""
+{tool_lines}"""
 # The runtime block's first lines: on the deployment's default runtime, a word
 # on where the model comes from; on a named one, the name and the same word.
 _RUNTIME_DEFAULT_LINES = (
@@ -225,6 +228,16 @@ You are {plain_display_name}, a chat agent with the role: {plain_role}.
 """
 
 
+@dataclass(frozen=True)
+class ProfileScaffold:
+    """What a fresh profile's runtime block starts with: its tools, and how
+    its SYSTEM.md is handed to the runtime (``runtime.system_prompt``; "" to
+    leave the line out for the default)."""
+
+    tools: tuple[str, ...] = ("read", "write", "bash")
+    system_prompt_mode: str = ""
+
+
 def write_agent_profile(
     agents_dir: str | Path,
     *,
@@ -234,10 +247,12 @@ def write_agent_profile(
     description: str = "",
     system_prompt: str = "",
     runtime: str = "",
+    scaffold: ProfileScaffold = ProfileScaffold(),
 ) -> Path:
     """Scaffold agents/<name>/ (agent.yaml + SYSTEM.md) under the agents
     directory. ``runtime`` names the runtime the agent runs on (``runtime.kind``);
-    empty leaves it to the deployment's default. Refuses to overwrite an
+    empty leaves it to the deployment's default. ``scaffold`` is what the
+    runtime block starts with, the runtime's to say. Refuses to overwrite an
     existing profile."""
     if not AGENT_NAME_RE.match(name):
         raise ProvisioningError(
@@ -250,6 +265,9 @@ def write_agent_profile(
     if (profile_dir / "agent.yaml").exists():
         raise ProvisioningError(f"agent profile already exists: {profile_dir}")
     shown_name = display_name or name
+    runtime_lines = _RUNTIME_KIND_LINES.format(kind=json.dumps(runtime)) if runtime else _RUNTIME_DEFAULT_LINES
+    if scaffold.system_prompt_mode:
+        runtime_lines += f"  system_prompt: {json.dumps(scaffold.system_prompt_mode)}\n"
     profile_dir.mkdir(parents=True, exist_ok=True)
     (profile_dir / "agent.yaml").write_text(
         _AGENT_YAML_TMPL.format(
@@ -257,7 +275,8 @@ def write_agent_profile(
             display_name=json.dumps(shown_name),
             role=json.dumps(role),
             description=json.dumps(description),
-            runtime_lines=_RUNTIME_KIND_LINES.format(kind=json.dumps(runtime)) if runtime else _RUNTIME_DEFAULT_LINES,
+            runtime_lines=runtime_lines,
+            tool_lines="".join(f"    - {tool}\n" for tool in scaffold.tools),
         ),
         encoding="utf-8",
     )

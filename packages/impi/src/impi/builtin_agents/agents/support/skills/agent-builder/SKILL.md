@@ -38,10 +38,11 @@ role: <short-role>
 description: <one line>
 # headless: false              # optional; true = no gateway, no token: reached only when another agent hands it a task
 runtime:
-  # kind: pi                 # optional; the runtime: pi (the default, DEFAULT_RUNTIME) or claude
-  #                          #   (Claude Code through its ACP adapter) — see "Which runtime" below
+  # kind: pi                 # optional; the runtime: pi (the default, DEFAULT_RUNTIME), claude
+  #                          #   (Claude Code) or codex (OpenAI's Codex) — see "Which runtime" below
   # system_prompt: override  # optional; SYSTEM.md in place of the runtime's own prompt (default), or
   #                          #   `append`: after it — drifts with the runtime's version; keep override for an agent you measure
+  #                          #   (codex: append only)
   provider: openai-codex     # optional; omit to inherit the engine default
   model: gpt-6.1-sol         # optional; omit to inherit the engine default — but a
                              # provider needs a model, here or in DEFAULT_MODEL
@@ -86,9 +87,11 @@ the agent should think in.
 
 ### Which runtime
 
+There are three runtimes: pi (the default, or what `DEFAULT_RUNTIME` says),
+`claude` and `codex` (below), and the engine runs all three side by side.
 `runtime.kind: claude` runs the agent on Claude Code through its ACP adapter
-instead of pi; everything else in the profile is the same, and the engine runs
-both kinds side by side. Say what changes before writing one:
+instead of pi; everything else in the profile is the same. Say what changes
+before writing one:
 
 - the model is Claude's (`runtime.model: opus` — an alias or a full model id;
   omit it for the adapter's default); `provider` is left out or `anthropic`. The deployment's
@@ -117,11 +120,48 @@ both kinds side by side. Say what changes before writing one:
   `AGENTS_HOST_TOKEN__<AGENT>` in `.env`, and the agent is not started until
   the operator removes that line (the log says so; the other agents run).
 
+`runtime.kind: codex` runs it on OpenAI's Codex through its ACP adapter. It
+shares the `claude` rules above (its own sign-in, no container, the same
+refusals of `loop_guard`, `fallback_models`, `models`,
+`budget.tokens_per_turn`, `thinking: off`/`minimal`), with its own:
+
+- `runtime.system_prompt: append` is REQUIRED — `override` (the default) is
+  refused at start: `runtime.system_prompt 'override' is not available on
+  this runtime: Codex takes SYSTEM.md after its own prompt only (set
+  system_prompt: append)`;
+- the model is OpenAI's; `provider` is left out or `openai` (another:
+  `this runtime calls openai alone`); a conversation's model is
+  `openai/<model>`; `thinking` low…max is Codex's reasoning effort;
+- the built-ins are few: `edit` and `write` (both Codex's patch tool,
+  `apply_patch`) and `web_search` (on only when named). `read`, `bash`,
+  `grep`, `find`, `ls`, `web_fetch`, `ask_user_confirm` are refused at start
+  (`runtime.tools 'read' has no tool on this runtime: Codex reads and
+  searches files through its shell, which the engine keeps off …`; for
+  `web_fetch`, Codex fetches no page but through its web search; for
+  `ask_user_confirm`, Codex's own question tool is not mapped to it). Say so
+  before writing one: such an agent reads through the engine's tools, and a
+  skill's scripts have no shell. A write the profile does not allow ends the
+  turn — the person reads `I stopped here: "Edit files" is not something
+  this agent is allowed to do.`;
+- signing in: `impi runtime login <name>` (a ChatGPT account; in the
+  container it prints a URL and a code to type there — ChatGPT may need
+  device-code login turned on in the account's security settings) or
+  `AGENTS_LLM_API_KEY__<NAME>` (read as `OPENAI_API_KEY`). ONE of the two:
+  with both, Codex uses the sign-in and never the key (Claude the opposite),
+  and the start-up report warns. A personal ChatGPT account answers under
+  that person's terms — for an agent other people talk to, recommend the key;
+- Codex starts subagents of its own; nothing turns that off, and their
+  writes are answered from the same allowlist.
+
+`impi agent add --runtime codex` and `create_agent` write `system_prompt:
+append` and `tools: [write]`; keep both when you edit the profile.
+
 ## 2. Tool gating
 
 `runtime.tools` is the ONE allowlist over the runtime's built-ins (`read`,
 `bash`, `edit`, `write`, `grep`, `find`, `ls` — on `claude` also `web_search`,
-`web_fetch`, `ask_user_confirm`), the agent's extension tools (pi), and the
+`web_fetch`, `ask_user_confirm`; on `codex` only `edit`, `write`, `web_search`),
+the agent's extension tools (pi), and the
 engine's typed tools. Naming a tool is the only way to enable it; an empty list = no tools.
 Names only: an entry with `*`, or one starting with `+`/`-` (which `pi` would
 read as a pattern or as an edit of its own defaults), makes the profile fail to
@@ -159,8 +199,9 @@ the agent's reply: a message it sends elsewhere with `send_message` gets the
 chart as a table on Mattermost and goes as text on Slack.
 The Slack hint tells the agent the format (`docs/creating-agents.md`
 "Tables and charts").
-**Skills need `read` + `bash`** to function (the model reads `SKILL.md` and runs
-its scripts).
+**Skills need `read` + `bash`** to function on `pi` and `claude` (the model
+reads `SKILL.md` and runs its scripts). On `codex` neither is needed — both are
+refused there: Codex hands the model the skill, and its scripts have no shell.
 
 The engine silently drops a typed tool whose capability the agent's setup lacks,
 and logs why. Common cases:
@@ -222,14 +263,15 @@ about it. On the operator's host (`impi escape`) the hint names the command
 
 **With the `create_agent` tool (Mattermost, preferred):** call it with `name`,
 `role`, and optionally `display_name`, `description`, `system_prompt`, `runtime`
-(`pi` or `claude`; omitted = the deployment's default). It creates
+(`pi`, `claude` or `codex`; omitted = the deployment's default, whose
+scaffold the profile gets). It creates
 the bot account, writes the profile skeleton, and stores the token — the operator
 confirms via a card before it runs, once. If the tool is not in your tool list,
 the deployment has interactivity off and there is nobody to confirm it: say so
 and use the manual flow. Afterwards edit the generated files as
 needed and ask the operator to run **what the tool's `hint` says** — a restart in
 most deployments, `impi agent sync` where each agent has a container — and, for
-a `claude` agent, `impi runtime login <name>` (or a key) before it answers. If the tool
+a `claude` or `codex` agent, `impi runtime login <name>` (or a key) before it answers. If the tool
 reports a missing admin
 token, ask the operator to set `TOOL_CREATE_AGENT_ADMIN_TOKEN` in the engine
 `.env` — or use the manual flow.
@@ -293,7 +335,7 @@ mounted and reloads as usual.
   far the agent's process is confined: `conversation` (the default,
   `RUNTIME_CONFINEMENT`) sees only its own conversation's memory and files;
   `agent` shares the agent's files between its conversations; `off` none.
-  A `claude` agent's conversations share its home — every transcript — at
+  A `claude` or `codex` agent's conversations share its home — every transcript — at
   every level: for one that talks to many people, the boundary is the agent.
   A skill that writes outside `$AGENT_FILES_DIR` / `$TMPDIR` or reads outside
   its profile and the library needs the path in `runtime.confinement_read` /
@@ -308,7 +350,7 @@ mounted and reloads as usual.
   deployment's key. docs/creating-agents.md "Models a conversation may run on".
 - `runtime.fallback_models` in `agent.yaml` (`provider/model`, in order) /
   `AGENTS_FALLBACK_MODELS__<NAME>` / `DEFAULT_FALLBACK_MODELS` for every agent
-  on the default runtime (pi only: a `claude` agent refuses the setting) —
+  on the default runtime (pi only: a `claude` or `codex` agent refuses the setting) —
   where a turn goes when the agent's model is overloaded, rate-limited,
   failing or unreachable — or answers with a text `runtime.fallback_on` names
   (regular expressions; by default LiteLLM's `There are no healthy deployments`,

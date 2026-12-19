@@ -651,6 +651,34 @@ def test_runtime_login_runs_the_clis_login_for_a_claude_agent_and_refuses_for_pi
     assert cli.main(["runtime", "login", "nobody"]) == 2
 
 
+def test_agent_add_on_codex_scaffolds_a_profile_codex_runs_and_login_runs_codexs(tmp_path, monkeypatch, _isolated_env, capsys):
+    import yaml
+
+    from tests.test_acp_driver import FAKE_CODEX_CLI, _staged_codex
+
+    root = _staged_codex(tmp_path / "stage", monkeypatch, cli=FAKE_CODEX_CLI)
+    monkeypatch.setenv("CODEX_ACP_BIN", str(root / ".bin" / "codex-acp"))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr("sys.platform", "linux")
+    assert cli.main(["agent", "add", "--name", "scribe", "--role", "r", "--bot-token", "t", "--runtime", "codex", "--yes"]) == 0
+    data = yaml.safe_load((tmp_path / "profiles" / "agents" / "scribe" / "agent.yaml").read_text())
+    assert data["runtime"]["kind"] == "codex" and data["runtime"]["system_prompt"] == "append"
+    assert data["runtime"]["tools"] == ["write"]
+    ran: dict = {}
+
+    def fake_exec(program, argv, env):
+        ran.update(program=program, argv=argv, env=env)
+
+    monkeypatch.setattr(cli.os, "execvpe", fake_exec)
+    assert cli.main(["runtime", "login", "scribe"]) is None or ran
+    home = tmp_path / "data" / "homes" / "scribe" / "codex"
+    assert ran["argv"] == [str(root / "@openai" / "codex" / "bin" / "codex.js"), "login", "--device-auth"]
+    assert ran["env"]["CODEX_HOME"] == str(home) and home.is_dir()
+    assert f"the login is kept in {home}" in capsys.readouterr().out
+
+
 def test_store_migrate_moves_the_inventory_back_and_forward(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("DOTENV_PATH", "/dev/null")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))

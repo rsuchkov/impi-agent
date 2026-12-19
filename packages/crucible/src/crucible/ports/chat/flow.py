@@ -157,3 +157,4 @@ class StoppableSink(MessageSink, TurnStopper, Protocol):
     (``STOP_COMMAND``, ``TurnOutcome.STOPPED``, the ``stopped`` notice);
     *cancel* is a program's word to a program (``RuntimeControl.cancel``, the
     http ``/cancel`` route, the ws ``cancel`` frame)."""
+

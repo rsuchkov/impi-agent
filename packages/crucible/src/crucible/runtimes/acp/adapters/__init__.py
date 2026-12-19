@@ -8,5 +8,6 @@ only the protocol."""
 
 from crucible.runtimes.acp.adapters.base import Adapter
 from crucible.runtimes.acp.adapters.claude import ClaudeAdapter
+from crucible.runtimes.acp.adapters.codex import CodexAdapter
 
-__all__ = ["Adapter", "ClaudeAdapter"]
+__all__ = ["Adapter", "ClaudeAdapter", "CodexAdapter"]

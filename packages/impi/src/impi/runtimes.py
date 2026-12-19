@@ -6,10 +6,11 @@ started with, where the agents' processes run, who captions a runtime's
 built-in tools and who keeps its login fresh. ``app.py`` composes the engine
 over the ``AgentRuntime`` port and asks here for the concrete pieces.
 
-Two drivers today — pi, and Claude Code through its ACP adapter — behind one
-``RuntimeRouter``: a turn goes to the driver whose profile it carries, a
-question about an agent's conversations to the driver its profile names, and
-both drivers keep their live sessions in one ``SessionPool``, so the
+Three drivers today — pi, and Claude Code and Codex through their ACP
+adapters — behind one ``RuntimeRouter``: a turn goes to the driver whose
+profile it carries, a question about an agent's conversations to the driver
+its profile names, and every driver keeps its live sessions in one
+``SessionPool``, so the
 deployment's bounds (``RUNTIME_MAX_*``) are bounds on the machine, not on
 each runtime apart. ``ProfileBuilder`` maps a spec onto the profile of the
 runtime it names; a spec asking for what its runtime has not is refused there,
@@ -19,19 +20,22 @@ with the reason, and the agent is not started.
 import dataclasses
 import logging
 import os
+import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from crucible.config import RUNTIME_CLAUDE, RUNTIME_PI
+from crucible.config import RUNTIME_CLAUDE, RUNTIME_CODEX, RUNTIME_PI
 from crucible.gateways import GatewayConfig
 from crucible.ports.agent import AgentProfile, AgentSpec
 from crucible.ports.agent.confinement import ProcessScopes
 from crucible.ports.agent.runtime import (
+    NO_DELTAS,
     AgentResult,
     AgentRuntime,
+    Deltas,
     EventCallback,
     PromptImage,
     RuntimeControl,
@@ -39,21 +43,19 @@ from crucible.ports.agent.runtime import (
     SessionProofs,
     TurnClock,
 )
+from crucible.ports.agent.spec import SYSTEM_PROMPT_APPEND
 from crucible.ports.agent.ui import UiBridge
 from crucible.ports.entitlement import ModelNotAllowed
 from crucible.runtimes.acp import (
     AcpProfile,
     AcpRuntime,
+    Adapter,
     ClaudeAdapter,
+    CodexAdapter,
     build_acp_profile,
     narrow_acp_profile,
 )
-from crucible.runtimes.acp.adapters.claude import (
-    AUTH_SUBSCRIPTION,
-    auth_status,
-    cli_path,
-)
-from crucible.runtimes.acp.adapters.claude import KIND as CLAUDE_ADAPTER
+from crucible.runtimes.acp.adapters import claude, codex
 from crucible.runtimes.common.homes import runtime_home
 from crucible.runtimes.common.memory import forget_conversation_memory
 from crucible.runtimes.common.packages import installed_package_version
@@ -81,9 +83,47 @@ from impi import __version__
 from impi.config import ImpiSettings
 from impi.deployment_report import agents_dir_extensions, fallback_report
 from impi.profiles import build_model_env
-from impi.provisioning import agent_env_key
+from impi.provisioning import ProfileScaffold, agent_env_key
 
 logger = logging.getLogger(__name__)
+
+@dataclasses.dataclass(frozen=True)
+class AcpAdapterEntry:
+    """A runtime on an ACP adapter: the adapter, and the setting that names
+    the program it starts (``CLAUDE_ACP_BIN``, ``CODEX_ACP_BIN``)."""
+
+    make: Callable[..., Adapter]
+    program_of: Callable[[ImpiSettings], str]
+
+
+# The runtimes that run on an ACP adapter, by their word. A profile is built
+# for the adapter with its default program — its word, its provider and what
+# it refuses do not depend on which binary runs it; a process is started with
+# the one the settings name (``acp_adapter``).
+ACP_ADAPTERS: Mapping[str, AcpAdapterEntry] = {
+    RUNTIME_CLAUDE: AcpAdapterEntry(ClaudeAdapter, lambda settings: settings.claude_acp_bin),
+    RUNTIME_CODEX: AcpAdapterEntry(CodexAdapter, lambda settings: settings.codex_acp_bin),
+}
+# The word of the runtime whose adapter a profile names (``AcpProfile.adapter``).
+_RUNTIME_BY_ADAPTER = {entry.make().kind: word for word, entry in ACP_ADAPTERS.items()}
+
+
+def acp_adapter(settings: ImpiSettings, kind: str) -> Adapter:
+    """The adapter of the runtime ``kind`` names, starting the program the
+    settings name for it."""
+    entry = ACP_ADAPTERS[kind]
+    return entry.make(program=entry.program_of(settings))
+
+
+def profile_scaffold(kind: str) -> ProfileScaffold:
+    """What a fresh profile on the runtime ``kind`` names starts with. Codex
+    reads no file without its shell, which the engine keeps off, and takes
+    SYSTEM.md after its own prompt only; every other runtime starts with the
+    scaffold's own."""
+    if kind == RUNTIME_CODEX:
+        return ProfileScaffold(tools=("write",), system_prompt_mode=SYSTEM_PROMPT_APPEND)
+    return ProfileScaffold()
+
 
 class RuntimeDriver(AgentRuntime, RuntimeControl, TurnClock, Protocol):
     """What every driver behind the router is: the three runtime ports in one."""
@@ -133,16 +173,18 @@ class ProfileBuilder:
             env = {**(env or {}), **own_model}
         hint = self.hints.get(spec.name, "")
         engine_owned = spec.name in self._engine_owned
-        if (spec.runtime or self._default_runtime) == RUNTIME_CLAUDE:
+        kind = spec.runtime or self._default_runtime
+        if kind in ACP_ADAPTERS:
             if self._in_container(spec.name):
                 raise ValueError(
-                    f"it runs on {RUNTIME_CLAUDE}, which cannot run in a container of its own yet — "
+                    f"it runs on {kind}, which cannot run in a container of its own yet — "
                     f"take its AGENTS_HOST_TOKEN__* away or set runtime.kind: {RUNTIME_PI}"
                 )
-            # The engine's tools reach a claude agent as an MCP server its
-            # session is told about, not through its environment: the door
-            # goes on the profile, and its variables stay out of the process.
-            base = build_acp_profile(spec, adapter=CLAUDE_ADAPTER)
+            # The engine's tools reach an agent on an ACP adapter as an MCP
+            # server its session is told about, not through its environment:
+            # the door goes on the profile, and its variables stay out of the
+            # process.
+            base = build_acp_profile(spec, adapter=ACP_ADAPTERS[kind].make())
             return dataclasses.replace(
                 base, append_system_prompt=hint, inherit_all=engine_owned, env=without_door(env) or {},
                 tool_door=self._tools.door(spec.name),
@@ -191,7 +233,7 @@ class RuntimeRouter:
     @staticmethod
     def runtime_of_profile(profile: AgentProfile) -> str:
         if isinstance(profile, AcpProfile):
-            return RUNTIME_CLAUDE
+            return _RUNTIME_BY_ADAPTER[profile.adapter]
         if isinstance(profile, PiProfile):
             return RUNTIME_PI
         raise TypeError(f"no runtime driver runs a {type(profile).__name__}")
@@ -239,9 +281,10 @@ class RuntimeRouter:
         on_event: EventCallback | None = None,
         cwd: str | None = None,
         images: Sequence[PromptImage] = (),
+        deltas: Deltas = NO_DELTAS,
     ) -> AgentResult:
         return await self._by_profile(profile).run_stateful(
-            profile, session_id, message, on_event=on_event, cwd=cwd, images=images,
+            profile, session_id, message, on_event=on_event, cwd=cwd, images=images, deltas=deltas,
         )
 
     async def run_stateless(
@@ -339,22 +382,22 @@ def build_runtime(
         scopes=scopes,
         pool=pool,
     )
-    claude = AcpRuntime(
-        ClaudeAdapter(program=settings.claude_acp_bin),
-        session_dir=str(settings.resolved_session_dir),
-        homes_dir=str(settings.resolved_homes_dir),
-        session_proofs=session_proofs,
-        extra_env=build_model_env(settings),
-        inherit=settings.runtime_env_names(),
-        scopes=scopes,
-        version=__version__,
-        pool=pool,
-        profile_of=profile_of,
-        ui_bridge=ui_bridge,
-    )
-    return RuntimeRouter(
-        {RUNTIME_PI: pi, RUNTIME_CLAUDE: claude}, pool=pool, default=settings.default_runtime, runtime_of=runtime_of,
-    )
+    drivers: dict[str, RuntimeDriver] = {RUNTIME_PI: pi}
+    for kind in ACP_ADAPTERS:
+        drivers[kind] = AcpRuntime(
+            acp_adapter(settings, kind),
+            session_dir=str(settings.resolved_session_dir),
+            homes_dir=str(settings.resolved_homes_dir),
+            session_proofs=session_proofs,
+            extra_env=build_model_env(settings),
+            inherit=settings.runtime_env_names(),
+            scopes=scopes,
+            version=__version__,
+            pool=pool,
+            profile_of=profile_of,
+            ui_bridge=ui_bridge,
+        )
+    return RuntimeRouter(drivers, pool=pool, default=settings.default_runtime, runtime_of=runtime_of)
 
 
 def _own_host(settings: ImpiSettings, agent: str) -> RemoteHost | None:
@@ -387,9 +430,9 @@ def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSp
     """How a conversation's memory is forgotten outside a running engine — the
     sessions CLI: a pi conversation is files under the session directory, and
     in the agent's container when it has one of its own (its host is asked,
-    ``PiHostError`` when it does not answer); a Claude one is a session the
-    adapter is asked to delete, from a short-lived process in the agent's
-    home. ``spec_of`` reads an agent's profile as the engine would (None for
+    ``PiHostError`` when it does not answer); one on an ACP adapter is a
+    session the adapter is asked to delete, from a short-lived process in the
+    agent's home. ``spec_of`` reads an agent's profile as the engine would (None for
     one it cannot read); which runtime that names, and what its profile is on
     it, is this module's to know. An agent with no profile has no container
     to ask, as in the engine: its conversations are forgotten as files here,
@@ -398,23 +441,27 @@ def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSp
 
     def profile_of(agent: str) -> AgentProfile | None:
         spec = spec_of(agent)
-        if spec is None or spec.runtime != RUNTIME_CLAUDE:
+        if spec is None or spec.runtime not in ACP_ADAPTERS:
             return None
-        return build_acp_profile(spec, adapter=CLAUDE_ADAPTER)
+        return build_acp_profile(spec, adapter=ACP_ADAPTERS[spec.runtime].make())
 
-    claude = AcpRuntime(
-        ClaudeAdapter(program=settings.claude_acp_bin),
-        session_dir=str(settings.resolved_session_dir),
-        homes_dir=str(settings.resolved_homes_dir),
-        extra_env=build_model_env(settings),
-        inherit=settings.runtime_env_names(),
-        version=__version__,
-        profile_of=profile_of,
-    )
+    on_adapters = {
+        kind: AcpRuntime(
+            acp_adapter(settings, kind),
+            session_dir=str(settings.resolved_session_dir),
+            homes_dir=str(settings.resolved_homes_dir),
+            extra_env=build_model_env(settings),
+            inherit=settings.runtime_env_names(),
+            version=__version__,
+            profile_of=profile_of,
+        )
+        for kind in ACP_ADAPTERS
+    }
 
     async def forget(agent: str, runtime_session_id: str) -> None:
-        if runtime_of(agent) == RUNTIME_CLAUDE:
-            await claude.reset(agent, runtime_session_id)
+        driver = on_adapters.get(runtime_of(agent) or "")
+        if driver is not None:
+            await driver.reset(agent, runtime_session_id)
             return
         # What the engine kept before the agent moved to a container of its own goes too.
         forget_conversation_memory(settings.resolved_session_dir, agent, runtime_session_id)
@@ -427,6 +474,12 @@ def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSp
             await host.aclose()
 
     return forget
+
+
+def tools_the_runtime_lacks(kind: str) -> frozenset[str]:
+    """The tool words the runtime ``kind`` has no tool for — a profile on it
+    naming one is refused, so nothing should ask a person to add one."""
+    return frozenset(codex.NO_TOOL_FOR) if kind == RUNTIME_CODEX else frozenset()
 
 
 def runtime_lookup(
@@ -542,6 +595,31 @@ def fallback_lines(
     )
 
 
+def _agents_on_adapter(
+    settings: ImpiSettings, specs: Sequence[AgentSpec], kind: str, setting: str,
+) -> tuple[list[AgentSpec], str, list[str]]:
+    """The agents that run on the ACP runtime ``kind``, the version of the
+    adapter program the settings name for it (``setting``), and — that
+    program not installed — the warning that those agents will not answer."""
+    agents = [spec for spec in specs if (spec.runtime or settings.default_runtime) == kind]
+    if not agents:
+        return [], "", []
+    program = ACP_ADAPTERS[kind].program_of(settings)
+    version = installed_package_version(program)
+    if not version:
+        names = ", ".join(spec.name for spec in agents)
+        return agents, "", [f"runtime {kind}: {program} is not installed, or not on PATH ({setting}) — {names} will not answer"]
+    return agents, version, []
+
+
+def _steering_line(kind: str) -> str:
+    """What JOIN_RUNNING_TURNS comes to for the agents on an ACP runtime."""
+    return (
+        f"JOIN_RUNNING_TURNS: a message during a {kind} agent's turn joins it only where the adapter "
+        "takes steering; otherwise it waits for the next turn"
+    )
+
+
 def claude_report(
     settings: ImpiSettings, specs: Sequence[AgentSpec], *, join_running_turns: bool,
 ) -> tuple[list[str], list[str]]:
@@ -549,25 +627,18 @@ def claude_report(
     on claude: the adapter's version and each agent's way in — a Claude
     subscription, an API key, or none yet — with what follows from each. The
     first list is said, the second warned. Nothing when no agent runs there."""
-    agents = [spec for spec in specs if (spec.runtime or settings.default_runtime) == RUNTIME_CLAUDE]
-    if not agents:
-        return [], []
-    names = ", ".join(spec.name for spec in agents)
-    version = installed_package_version(settings.claude_acp_bin)
-    if not version:
-        return [], [
-            f"runtime claude: {settings.claude_acp_bin} is not installed, or not on PATH (CLAUDE_ACP_BIN) — "
-            f"{names} will not answer",
-        ]
+    agents, version, missing = _agents_on_adapter(settings, specs, RUNTIME_CLAUDE, "CLAUDE_ACP_BIN")
+    if not agents or missing:
+        return [], missing
     adapter = ClaudeAdapter(program=settings.claude_acp_bin)
-    cli = cli_path(settings.claude_acp_bin)
+    cli = claude.cli_path(settings.claude_acp_bin)
     said: list[str] = []
     warnings: list[str] = []
     on_subscription: list[str] = []
     for spec in agents:
-        home = runtime_home(settings.resolved_homes_dir, spec.name, CLAUDE_ADAPTER)
-        env = {**_probe_base_env(), **adapter.environment(home, build_model_env(settings, spec.name))}
-        status = auth_status(cli, env)
+        home = runtime_home(settings.resolved_homes_dir, spec.name, claude.KIND)
+        env = {**_probe_base_env(), **adapter.environment(home, build_model_env(settings, spec.name), ())}
+        status = claude.auth_status(cli, env)
         if status.error:
             warnings.append(f"{spec.name}: whether it is signed in could not be read: {status.error}")
         elif not status.logged_in:
@@ -575,7 +646,7 @@ def claude_report(
                 f"{spec.name} is not signed in — run: impi runtime login {spec.name} "
                 f"(or hand it a key: LLM_API_KEY, or {agent_env_key(spec.name, 'LLM_API_KEY')})"
             )
-        elif status.method == AUTH_SUBSCRIPTION:
+        elif status.method == claude.AUTH_SUBSCRIPTION:
             said.append(f"{spec.name}: a Claude subscription" + (f" ({status.tier})" if status.tier else ""))
             on_subscription.append(spec.name)
         else:
@@ -589,10 +660,61 @@ def claude_report(
             + ", ".join(on_subscription)
         )
     if join_running_turns:
-        lines.append(
-            "JOIN_RUNNING_TURNS: a message during a claude agent's turn joins it only where the adapter "
-            "takes steering; otherwise it waits for the next turn"
+        lines.append(_steering_line(RUNTIME_CLAUDE))
+    return lines, warnings
+
+
+def codex_report(
+    settings: ImpiSettings, specs: Sequence[AgentSpec], *, join_running_turns: bool,
+) -> tuple[list[str], list[str]]:
+    """The startup report's and ``impi health``'s lines on the agents that run
+    on codex: the adapter's version and each agent's way in — a ChatGPT
+    sign-in, a key it signed in with, the deployment's key, or none yet —
+    with what follows from each. The first list is said, the second warned.
+    Nothing when no agent runs there."""
+    agents, version, missing = _agents_on_adapter(settings, specs, RUNTIME_CODEX, "CODEX_ACP_BIN")
+    if not agents or missing:
+        return [], missing
+    cli = codex.cli_path(settings.codex_acp_bin)
+    said: list[str] = []
+    warnings: list[str] = []
+    on_subscription: list[str] = []
+    for spec in agents:
+        home = runtime_home(settings.resolved_homes_dir, spec.name, codex.KIND)
+        status = codex.auth_status(cli, {**_probe_base_env(), codex.HOME_ENV: str(home)})
+        keyed = bool(build_model_env(settings, spec.name).get(codex.GRANTED_API_KEY))
+        if status.error:
+            warnings.append(f"{spec.name}: whether it is signed in could not be read: {status.error}")
+        elif status.logged_in and status.method == codex.AUTH_SUBSCRIPTION:
+            said.append(f"{spec.name}: a ChatGPT sign-in")
+            on_subscription.append(spec.name)
+            if keyed:
+                warnings.append(
+                    f"{spec.name} has both a ChatGPT sign-in and a key: codex uses the sign-in and never "
+                    "the key — remove one of the two"
+                )
+        elif keyed:
+            said.append(f"{spec.name}: an API key")
+        elif status.logged_in:
+            warnings.append(
+                f"{spec.name} holds a key it signed in with earlier, but none is handed to it now: the stored "
+                f"key is dropped at its next start — hand it a key (LLM_API_KEY, or "
+                f"{agent_env_key(spec.name, 'LLM_API_KEY')}) or run: impi runtime login {spec.name}"
+            )
+        else:
+            warnings.append(
+                f"{spec.name} is not signed in — run: impi runtime login {spec.name} "
+                f"(or hand it a key: LLM_API_KEY, or {agent_env_key(spec.name, 'LLM_API_KEY')})"
+            )
+    lines = [f"runtime codex: {settings.codex_acp_bin} {version}" + (f"; {'; '.join(said)}" if said else "")]
+    if on_subscription:
+        warnings.append(
+            "signed in with a personal ChatGPT account, so answering as the person who signed in, under "
+            "that account's terms rather than an API agreement (an API key carries no person): "
+            + ", ".join(on_subscription)
         )
+    if join_running_turns:
+        lines.append(_steering_line(RUNTIME_CODEX))
     return lines, warnings
 
 
@@ -602,15 +724,32 @@ def _probe_base_env() -> dict[str, str]:
     return {name: os.environ[name] for name in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL") if name in os.environ}
 
 
-def login_command(settings: ImpiSettings, agent: str) -> tuple[list[str], dict[str, str], Path]:
-    """How ``agent`` is signed in by hand: Claude Code's own ``auth login``,
-    pointed at the agent's home so the login is this agent's and no other's.
-    The argv, the environment to run it in (this process's, plus the home),
-    and the home itself, for the operator to be told where the login went."""
-    adapter = ClaudeAdapter(program=settings.claude_acp_bin)
-    home = runtime_home(settings.resolved_homes_dir, agent, CLAUDE_ADAPTER)
-    env = {**os.environ, **adapter.environment(home, {})}
-    return [cli_path(settings.claude_acp_bin), "auth", "login"], env, home
+def login_command(settings: ImpiSettings, agent: str, kind: str) -> tuple[list[str], dict[str, str], Path]:
+    """How ``agent``, on the runtime ``kind`` names (claude or codex), is
+    signed in by hand: the runtime's own login — Claude Code's ``auth login``,
+    Codex's ``login`` (with a code to type at OpenAI's page where no browser
+    opens here) — pointed at the agent's home so the login is this agent's
+    and no other's. The argv, the environment to run it in (this process's,
+    plus the home), and the home itself, for the operator to be told where
+    the login went. ValueError for a runtime that signs in otherwise."""
+    if kind == RUNTIME_CLAUDE:
+        adapter = ClaudeAdapter(program=settings.claude_acp_bin)
+        home = runtime_home(settings.resolved_homes_dir, agent, claude.KIND)
+        env = {**os.environ, **adapter.environment(home, {}, ())}
+        return [claude.cli_path(settings.claude_acp_bin), "auth", "login"], env, home
+    if kind == RUNTIME_CODEX:
+        home = runtime_home(settings.resolved_homes_dir, agent, codex.KIND)
+        argv = [codex.cli_path(settings.codex_acp_bin), "login"]
+        if not _browser_opens():
+            argv.append(codex.DEVICE_AUTH_FLAG)
+        return argv, {**os.environ, codex.HOME_ENV: str(home)}, home
+    raise ValueError(f"an agent on {kind} is not signed in by itself")
+
+
+def _browser_opens() -> bool:
+    """Whether a login run here can open a browser for the person at the
+    terminal: a desktop session (or macOS). In a container, never."""
+    return sys.platform == "darwin" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
 def runtime_captions() -> PiBuiltinCaptions:
@@ -635,20 +774,25 @@ def prepare_runtime_files(settings: ImpiSettings) -> None:
 
 
 __all__ = [
+    "ACP_ADAPTERS",
+    "AcpAdapterEntry",
     "ProfileBuilder",
     "RuntimeDriver",
     "RuntimeRouter",
+    "acp_adapter",
     "auth_refresher",
     "build_agent_hosts",
     "build_pi_extensions",
     "build_runtime",
     "build_session_pool",
     "claude_report",
+    "codex_report",
     "fallback_lines",
     "login_command",
     "kept_elsewhere_lookup",
     "memory_forgetter",
     "prepare_runtime_files",
+    "profile_scaffold",
     "runtime_captions",
     "runtime_lookup",
 ]

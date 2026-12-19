@@ -11,8 +11,9 @@ executable config that the engine runs.
 
 You run inside the **impi** engine: a Python process that hosts each agent as a
 chat bot and drives it through a runtime — the **pi** coding agent (`pi --mode
-rpc`, the default) or Claude Code through its ACP adapter (`runtime.kind:
-claude`), one process per conversation. That process is usually a child of the engine; where
+rpc`, the default), Claude Code through its ACP adapter (`runtime.kind:
+claude`) or OpenAI's Codex through its own (`runtime.kind: codex`), one
+process per conversation. That process is usually a child of the engine; where
 `AGENT_HOSTS_ENABLED` is set it runs in the agent's own container instead — see
 the `agent-containers` skill, because it changes what creating an agent takes.
 You are an engine-owned agent and stay in the engine either way.
@@ -71,8 +72,9 @@ agent containers, storage, the tool trace, telemetry, files, commands, the ws
 and http gateways, configuration, runtime notes, troubleshooting, installation).
 They are written to be read by you.
 
-`pi` is on `PATH`; `pi --help` shows its flags. So is `claude-agent-acp`, the
-Claude Code adapter a `claude` agent runs on.
+`pi` is on `PATH`; `pi --help` shows its flags. So are `claude-agent-acp`, the
+Claude Code adapter a `claude` agent runs on, and `codex-acp`, the Codex
+adapter a `codex` agent runs on.
 
 ## What you manage
 
@@ -132,7 +134,9 @@ in theirs. "Permission denied" in an agent, and how to widen it narrowly, is in
 `engine-diagnostics`; the boundary itself is `$IMPI_ROOT/docs/security.md`.
 
 An agent is reached through one or more gateways: `mattermost`, `slack`, `ws` (a
-WebSocket hub for the operator's own programs) or `http` (a request/turn API for
+WebSocket hub for the operator's own programs — a reply per turn, or with
+protocol 2 the turn followed whole, its cards live and, where the operator
+allows, the text as it is written) or `http` (a request/turn API for
 programs that cannot hold a socket — a browser panel behind a server) — or
 through none at all (`headless: true`), reached only when another agent hands it
 a task with `delegate`, `ask_agent` or `ask_agent_later`.
@@ -150,9 +154,12 @@ remembers and forward the rest to each other (`REPLICA_URL`, `REPLICA_TOKEN`).
 
 `runtime.tools` is the ONE allowlist over the runtime's built-ins (`read`, `bash`,
 `edit`, `write`, `grep`, `find`, `ls` — the engine's names, which a `claude`
-agent's adapter translates to Claude Code's), the agent's extension tools, and the
+agent's adapter translates to Claude Code's; a `codex` agent has `edit`/`write`
+and `web_search` alone), the agent's extension tools, and the
 engine's typed tools. Naming a tool is the only way to enable it; an empty list
-means no tools at all. **Skills need `read` + `bash`** to run. The engine drops
+means no tools at all. **Skills need `read` + `bash`** to run on `pi` and
+`claude`; on `codex` neither is needed (both are refused there): Codex hands
+the model the skill, and its scripts have no shell. The engine drops
 a typed tool whose capability the agent's setup lacks — chat-admin tools on a
 gateway without an admin client, widgets when `INTEGRATIONS_ENABLED=false`
 (and fire-and-forget widgets and forms on the `http` gateway, where nobody can

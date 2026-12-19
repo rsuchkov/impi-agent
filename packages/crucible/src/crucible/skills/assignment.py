@@ -54,6 +54,13 @@ def declared_tools(manifest: Path) -> tuple[str, ...]:
     return tuple(str(t) for t in tools)
 
 
+def declared_runtime(manifest: Path) -> str:
+    """The runtime the profile names (``runtime.kind``); "" when it names
+    none and runs on the deployment's default."""
+    runtime = _load(manifest).get("runtime") or {}
+    return str(runtime.get("kind") or "")
+
+
 def _edit(manifest: Path, skill_name: str, *, add: bool) -> bool:
     if not skill_name.strip():
         raise SkillError("empty skill name")

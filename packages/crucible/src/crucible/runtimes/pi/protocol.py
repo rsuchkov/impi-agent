@@ -52,12 +52,13 @@ EV_EXTENSION_UI_REQUEST = "extension_ui_request"
 
 # Assistant streaming sub-events (inside message_update.assistantMessageEvent).
 # Current pi emits text_start/text_delta/text_end (completed text in
-# text_end.content); older builds emitted a single text_done. We aggregate
-# completed text only and accept both; deltas are the raw material for a future
-# streaming UX and are ignored here.
+# text_end.content); older builds emitted a single text_done. The answer is
+# aggregated from completed text only, accepting both; the deltas — of text
+# and of thinking — go out as they come only when the turn asked for them.
 ASSISTANT_TEXT_END = "text_end"
 ASSISTANT_TEXT_DONE = "text_done"
 ASSISTANT_TEXT_DELTA = "text_delta"
+ASSISTANT_THINKING_DELTA = "thinking_delta"
 
 def new_command_id() -> str:
     return uuid.uuid4().hex
@@ -209,6 +210,24 @@ def completed_text(event: PiEvent) -> str | None:
     if payload and payload.get("type") in (ASSISTANT_TEXT_END, ASSISTANT_TEXT_DONE):
         content = payload.get("content")
         return content if isinstance(content, str) else None
+    return None
+
+
+def text_delta(event: PiEvent) -> str | None:
+    """The piece of answer text a ``text_delta`` carries; None for any other event."""
+    return _delta_of(event, ASSISTANT_TEXT_DELTA)
+
+
+def thinking_delta(event: PiEvent) -> str | None:
+    """The piece of reasoning a ``thinking_delta`` carries; None for any other event."""
+    return _delta_of(event, ASSISTANT_THINKING_DELTA)
+
+
+def _delta_of(event: PiEvent, kind: str) -> str | None:
+    payload = assistant_event(event)
+    if payload and payload.get("type") == kind:
+        delta = payload.get("delta")
+        return delta if isinstance(delta, str) else None
     return None
 
 

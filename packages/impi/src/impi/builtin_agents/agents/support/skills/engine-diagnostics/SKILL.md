@@ -138,8 +138,9 @@ After that same update a `ws` agent **starts every conversation afresh once**:
 its session keys changed shape. That is expected, not a lost volume — the
 agent-containers skill's "forgot everything" diagnosis does not apply.
 
-**An agent on the other runtime** (`runtime.kind: claude` — Claude Code through
-its ACP adapter; the default runtime is pi, or what `DEFAULT_RUNTIME` says) is
+**An agent on one of the other runtimes** (there are three: pi, `claude` —
+Claude Code through its ACP adapter — and `codex`, below; the default runtime
+is pi, or what `DEFAULT_RUNTIME` says) is
 not started, the others are, when its profile asks for what that runtime has
 not — the log names it: `agent <name>: runtime.loop_guard is not available on
 this runtime`, the same for `fallback_models`, `models`,
@@ -154,6 +155,20 @@ process with a note. A pi agent with a container moved to `claude` keeps its
 `AGENTS_HOST_TOKEN__<AGENT>` in `.env`: the log says `agent <name> is not
 started: it runs on claude, which cannot run in a container of its own yet`
 until that line is removed.
+**A `codex` agent** (OpenAI's Codex through its ACP adapter) has all of that,
+with `codex` in the messages (`runtime codex: codex-acp is not installed, or
+not on PATH (CODEX_ACP_BIN)`, `this runtime calls openai alone`), and two
+refusals of its own at start: `runtime.system_prompt 'override' is not
+available on this runtime: Codex takes SYSTEM.md after its own prompt only
+(set system_prompt: append)` — the profile needs `system_prompt: append` —
+and `runtime.tools '<name>' has no tool on this runtime: Codex reads and
+searches files through its shell, which the engine keeps off (its built-ins
+here: edit, write, web_search)` for `read`, `bash`, `grep`, `find` or `ls`
+(`web_fetch`: `Codex has no tool that fetches a page; its web search
+(web_search) reaches the web at OpenAI's side`; `ask_user_confirm`: `Codex's
+own question tool is not one the engine maps to it, and the forms it puts are
+declined`) — take those out. A profile written by
+`impi agent add --runtime codex` or `create_agent` already has both right.
 A pi agent naming `codemode` is not started either: the log says `agent <name>
 is not started: agent <name>: codemode is not offered — a program that calls
 the agent's tools is the engine's run_python …`, and `impi escape` refuses it
@@ -196,6 +211,43 @@ that lost crucible's command: reinstall the engine.
   login` on a pi agent answers `runs on pi; pi signs in once for every agent`.
   `<agent>: whether it is signed in could not be read: …` means the probe
   itself (`claude auth status`) failed: check `CLAUDE_ACP_BIN`.
+- A `codex` agent fails every turn with the same `is not logged in on its
+  runtime` line: the report says `<agent> is not signed in — run: impi
+  runtime login <agent> (or hand it a key: LLM_API_KEY, or
+  AGENTS_LLM_API_KEY__<AGENT>)`. `impi runtime login <agent>` runs Codex's
+  own `codex login` with `CODEX_HOME` at `{DATA_DIR}/homes/<agent>/codex/`;
+  in the container it adds `--device-auth` — the operator opens the URL it
+  prints and types the code (a ChatGPT account may need device-code login
+  turned on in its security settings). A key reaches it as `OPENAI_API_KEY`.
+  The report then says `runtime codex: codex-acp <version>; <agent>: a
+  ChatGPT sign-in` or `<agent>: an API key`. Two warnings are about the key:
+  `<agent> has both a ChatGPT sign-in and a key: codex uses the sign-in and
+  never the key — remove one of the two` (a key "that does nothing" — on
+  Codex the sign-in wins, on Claude the key does), and `<agent> holds a key
+  it signed in with earlier, but none is handed to it now: the stored key is
+  dropped at its next start — …` (the engine removes a key Codex stored —
+  `auth.json` with `auth_mode: apikey` — before every start, so a withdrawn
+  key stops working; a ChatGPT sign-in is never touched). `signed in with a
+  personal ChatGPT account, …` is the warning about whose terms the agent
+  answers under. `~/.codex` is never read. `<agent>: whether it is signed in
+  could not be read: …` means the probe itself (`codex login status`, the
+  Codex CLI beside `codex-acp`) failed: check `CODEX_ACP_BIN`.
+- A `codex` agent knows a skill its profile does not name — the folder the
+  turn works in (a client's `cwd`) holds a project's `.agents/skills/` or
+  `.codex/skills/`, and Codex takes those with no switch to stop it; a
+  message naming one as `$<skill>` puts its text in the turn. Not a fault:
+  give the client roots only over folders meant for the agent. The engine's
+  user's own `~/.agents/skills` never reach it (Codex runs with `HOME` at its
+  own home, cleared before every start).
+- A `codex` agent's turn ends early and the person reads `I stopped here:
+  "Edit files" is not something this agent is allowed to do.` (log: `the
+  runtime gave the turn up after a refused tool use (Edit files)`; outcome
+  `replied`) — the model tried to write and `runtime.tools` names neither
+  `edit` nor `write`; Codex gives the turn up at a refused write. Add one, or
+  tell the model in `SYSTEM.md` not to write files. A subagent's refused
+  write does not end the turn (Codex's subagents cannot be switched off;
+  their writes go through the same allowlist), but the parent may wait on it
+  for about two minutes.
 - "The model's service is not answering right now" — the provider (or the
   gateway in front of it) answered with a 5xx or could not be reached. Not the
   agent, not the request: the engine log's `pi LLM error:` line names it.
@@ -235,6 +287,15 @@ that lost crucible's command: reinstall the engine.
   it IS the allowlist: the adapter asks the engine about every call, and the
   log says `agent <name>: tool <tool>: reject_once` for one `runtime.tools`
   does not name (Claude Code's name for a built-in — `Bash`, `Read`, …).
+  `agent <name>: tool <tool> would write into the runtime's own home;
+  refused` (a `claude` or `codex` agent) is refused whatever the allowlist
+  says: the runtime's home is not the agent's to write; so is `… would write
+  without saying where; refused`, a write whose request named no file. A
+  `claude` agent allowed `bash` can still write there inside its
+  confinement: the check reads the paths a tool use reports. `agent <name>: a
+  permission asked on a session under this one` (INFO) is a subagent of an
+  ACP runtime's (Codex's, or Claude Code's) asking — answered from the same
+  allowlist.
 - A picture the agent says it cannot see, the log saying `not showing <name>
   inline: not shown: W × H pixels, more than a picture may unpack to here` or
   `… its size in pixels does not read`: a picture that would decode past
@@ -327,9 +388,9 @@ that lost crucible's command: reinstall the engine.
   forgotten it at startup: the log says `forgot N conversation(s) idle for D+
   days`, and only idle ones go. Memory lives under `{DATA_DIR}/sessions/<agent>/`
   (`pi-sessions/` before v0.62.0 — moved at the first start, the log says
-  `moved conversation memory from … to …`); a `claude` agent keeps only a note
-  of its session there, the transcript itself in its home
-  (`{DATA_DIR}/homes/<agent>/claude/`); an agent in a container of its own,
+  `moved conversation memory from … to …`); a `claude` or `codex` agent keeps
+  only a note of its session there, the transcript itself in its home
+  (`{DATA_DIR}/homes/<agent>/claude/` or `…/codex/`); an agent in a container of its own,
   in that container's volume — `impi sessions list` says `memory=yes|no` for
   each, or `unknown` with why when the container does not answer.
 - **`PI_… is not read any more — the setting is RUNTIME_…`** in the log or
@@ -444,7 +505,9 @@ In order:
    attachments off, scheduling with the scheduler off, `connected_api_*` with
    no provider configured).
 3. Is the whole typed-tool server off (`TOOL_ENABLED=false`)?
-4. Skills need `read` + `bash` in the same list.
+4. Skills need `read` + `bash` in the same list on `pi` and `claude`; on
+   `codex` neither (both are refused there): Codex hands the model the skill,
+   and its scripts have no shell.
 
 A tool added to a profile applies on **reload**; a `403 forbidden` right after
 an edit means the change was not applied yet.
@@ -540,7 +603,7 @@ And from the session check:
   tasks still running from the conversation and what each agent is doing, a message a person sent while a turn ran
   that got no answer until the next one (`JOIN_RUNNING_TURNS` is off, the default — on, it joins the running turn
   and the log says `a message joined the running turn in <agent>/<conversation>`; one the turn never read is
-  queued as the next turn; a `claude` agent's turn takes one only where its adapter takes steering, which the
+  queued as the next turn; a `claude` or `codex` agent's turn takes one only where its adapter takes steering, which the
   start-up report says), `conversation_forgotten` (the application
   started the asking conversation over while the task ran — `impi` itself never does; log
   `conversation <id> of <asker> forgotten: <agents> forgot their tasks from it`), a trusted agent's turn that ended
@@ -651,6 +714,37 @@ tool-trace widget do not exist there by design (`$IMPI_ROOT/docs/http-gateway.md
 "Nothing arrives" on http means the program is not polling the turn's events.
 Its `/readyz` answers 503 only while the engine starts; how loaded it is —
 runtime slots, turns in flight — is on `/stats`.
+
+On the `ws` gateway a service speaking protocol 1 (its first frame is not
+`hello`) gets a card as a plain-text `notice` nobody can answer; with
+protocol 2 (`hello {protocol: 2, features: [turns, …]}`) each conversation is
+a journal of `event` frames, cards are live and answered with an `action`
+frame (`outcome`: `resolved`, `redrawn`, `not_mine`, `not_allowed`), and a
+reconnecting service sends `subscribe {conversation_id, after}` (a `gap`
+frame first when events are past the 600 s / 500 events kept, or after an
+engine restart, when `seq` starts at 1 again). The log says `ws service
+<name>: protocol 2, features <list>` at each hello. What an `error` frame's
+`code` means: `protocol` — a hello with another protocol or bad `features`,
+or `subscribe`/`action` without `turns` granted (a reconnect without `hello`
+is protocol 1 again); `not_found` — the card was answered, retired, or its
+turn is over; `not_available` — a form, or interactivity is off on the engine;
+`validation` —
+a bad field; `not_admitted` (or the application's own code) — the admission
+refused the click, the card stays live; `cwd_not_allowed` — the message named
+a working folder (`cwd`) and the service has no `WS_SERVICE_ROOTS__<NAME>`;
+`cwd_refused` — the folder is not absolute, missing, not a directory, or
+outside the roots after links are resolved (the message is not delivered).
+An http caller gets `403 cwd_not_allowed` / `422 cwd_refused` the same way
+(`HTTP_CALLER_ROOTS__<NAME>`). No `delta` frames: deltas are granted only
+beside `turns` and only as `WS_SERVICE_DELTAS__<NAME>` (`text`, `thoughts`;
+none by default; another word stops the engine at start once the hub is
+built, i.e. some agent runs on `ws`) allows — the hello's
+answer lists what was granted; thoughts come only from a model that shows
+them (Codex on a ChatGPT account may send none) and go nowhere but that
+frame. A ws turn writes no tool-trace record by design. A fire-and-forget
+widget (`ask_user_buttons`/`ask_user_select`) on ws answers `not_found` when
+clicked — keep those off ws agents. `$IMPI_ROOT/docs/ws-gateway.md` has the
+frames.
 
 For a slash command specifically, the **chat-commands** skill has the log-line
 table (token mismatch, unresolvable default, no live presence, nothing at all).

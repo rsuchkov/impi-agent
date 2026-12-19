@@ -17,7 +17,7 @@ import asyncio
 import logging
 import re
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
@@ -28,25 +28,39 @@ from aiohttp.typedefs import Middleware
 from crucible.answer_shape import shaped_or_none
 from crucible.approvals import APPROVAL_KEY, ApprovalOutcome
 from crucible.attachments import AttachmentStore
+from crucible.gateways.controls import (
+    REFUSED_NOT_AVAILABLE,
+    REFUSED_NOT_FOUND,
+    REFUSED_VALIDATION,
+    ControlRefused,
+    answer_control,
+    control_value,
+)
 from crucible.gateways.dispatch import GatewayDispatcher
 from crucible.gateways.http.auth import Caller, CallerAuthenticator, Refusal
-from crucible.gateways.http.client import HttpChatClient, wire_action, wire_card
-from crucible.gateways.http.journal import (
-    EV_ACTIONS_RETIRED,
-    EV_MESSAGE_JOINED,
-    EV_MESSAGE_READ,
-    STATUS_RUNNING,
-    answer_of,
-)
+from crucible.gateways.http.client import HttpChatClient
 from crucible.gateways.http.turns import (
-    STARTED_BY_ENGINE,
     HttpTurns,
     JoinedMessage,
     Turn,
     TurnInProgress,
 )
+from crucible.gateways.journal import (
+    EV_ACTIONS_RETIRED,
+    EV_MESSAGE_JOINED,
+    EV_MESSAGE_READ,
+    STARTED_BY_ENGINE,
+    STATUS_RUNNING,
+    answer_of,
+    wire_action,
+    wire_card,
+)
+from crucible.gateways.working_dir import (
+    CWD_NOT_ALLOWED,
+    ConversationFolders,
+    WorkingDirRefused,
+)
 from crucible.gateways.ws.events import files_error, frame_files
-from crucible.interactions.screens import SCREEN_KEY, STATE_KEY
 from crucible.ports.admission import ClickNotAdmitted, ClickOrigin
 from crucible.ports.agent.runtime import RuntimeControl
 from crucible.ports.chat.directory import AgentDirectory
@@ -79,6 +93,7 @@ from crucible.ports.engine_turn import (
 )
 from crucible.ports.traces import decode_calls
 from crucible.ports.turn import TurnScope
+from crucible.server_port import bound_port
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +116,10 @@ ReadinessProbe = Callable[[], Awaitable[str | None]]
 # How long one probe may take before it counts as a "no": a probe that hangs
 # reads as a pod that is not ready, never as a hub that stops answering.
 READINESS_PROBE_TIMEOUT_S = 2.0
+
+
+# The status a control's refused answer is told with.
+_REFUSED_STATUS = {REFUSED_NOT_FOUND: 404, REFUSED_NOT_AVAILABLE: 409, REFUSED_VALIDATION: 422}
 
 
 def _expired(expires_at: str) -> bool:
@@ -217,6 +236,7 @@ class HttpHub:
         # listing is not offered.
         self._engine_turns = engine_turns
         self._settling: set[asyncio.Task[TurnOutcome]] = set()
+        self._folders = ConversationFolders()
         self._runner: web.AppRunner | None = None
         self._started = False
         self._draining = False
@@ -344,8 +364,14 @@ class HttpHub:
         await web.TCPSite(self._runner, self._host, self._port).start()
         self._started = True
         logger.info(
-            "http hub on http://%s:%d/v1 (%d agent(s))", self._host, self._port, len(self._agents)
+            "http hub on http://%s:%d/v1 (%d agent(s))", self._host, self.port, len(self._agents)
         )
+
+    @property
+    def port(self) -> int:
+        """The port the hub listens on — the one the system chose, after
+        ``start``, when it was built with 0."""
+        return bound_port(self._runner, self._port)
 
     async def stop(self) -> None:
         self._started = False
@@ -501,6 +527,7 @@ class HttpHub:
             raise Refusal(422, "validation", str(exc)) from exc
         if not text.strip() and not files:
             raise Refusal(422, "validation", "`text` must not be empty unless files are attached")
+        folder = self._folder(caller, agent, self.conversation_key(caller, conversation_id), body.get("cwd"))
 
         self._sweep()
         if (running := self.turns.active(conversation)) is not None and \
@@ -521,7 +548,7 @@ class HttpHub:
                     409, "awaiting_person", "the turn waits on your answer to its card; answer it first",
                     turnId=running.id,
                 )
-            return await self._join(running, conversation_id, client_message_id, caller, sink, chat, text)
+            return await self._join(running, conversation_id, client_message_id, caller, sink, chat, text, folder)
         message = IncomingMessage(
             ref=ConversationRef(
                 channel_id=conversation, conversation_id=conversation,
@@ -536,6 +563,7 @@ class HttpHub:
             is_dm=True,
             mentioned=True,
             gateway=GATEWAY_HTTP,
+            cwd=folder,
         )
         # Saved before the turn exists — a failure here must leave no turn behind
         # that is active and will never finish — under the conversation as the
@@ -588,7 +616,7 @@ class HttpHub:
 
     async def _join(
         self, running: Turn, conversation_id: str, client_message_id: str, caller: Caller,
-        sink: TurnJoiner, chat: HttpChatClient, text: str,
+        sink: TurnJoiner, chat: HttpChatClient, text: str, folder: str = "",
     ) -> web.Response:
         """Put the message to the turn running in its conversation. The journal
         says it joined, then that the model read it; one the turn ends without
@@ -600,6 +628,7 @@ class HttpHub:
             ),
             text=text, user_id=caller.user_id, username=caller.username or caller.user_id,
             kind=KIND_DM, is_dm=True, mentioned=True, gateway=GATEWAY_HTTP, timestamp=datetime.now(timezone.utc),
+            cwd=folder,
             # The caller's own scope rides with the message: a turn of its own,
             # should the running one never read it, runs with their credentials.
             turn=replace(caller.turn, turn_id=running.id, flags=set()) if caller.turn is not None else None,
@@ -616,6 +645,19 @@ class HttpHub:
         self._watching.add(watch)
         watch.add_done_callback(self._watching.discard)
         return web.json_response({"turnId": running.id, "conversationId": conversation_id, "joined": True})
+
+    def _folder(self, caller: Caller, agent: str, conversation: str, cwd: object) -> str:
+        """The folder the turn's process works in: the one the body names,
+        within the caller's roots — or, naming none, the one the
+        conversation's last message named, checked again; "" for the agent's
+        own. Refused 403 ``cwd_not_allowed`` for a caller with no roots, 422
+        ``cwd_refused`` for a folder outside them."""
+        if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
+            raise Refusal(422, "validation", "`cwd` must be a non-empty string")
+        try:
+            return self._folders.folder(agent, conversation, cwd, caller.roots)
+        except WorkingDirRefused as refused:
+            raise Refusal(403 if refused.code == CWD_NOT_ALLOWED else 422, refused.code, str(refused)) from None
 
     @staticmethod
     async def _watch_read(turn: Turn, client_message_id: str, joined: Joined) -> None:
@@ -845,51 +887,26 @@ class HttpHub:
         action = next((a for a in posted or () if a.id == action_id), None)
         if action is None:
             raise Refusal(404, "not_found", "no such control; it may have been retired")
-        # The value is the control's, not the caller's: a button carries its
-        # own, a menu offers a fixed set. What the card showed is what is answered.
-        if action.kind == ACTION_BUTTON:
-            value = action.value
-        else:
-            value = str(body.get("value") or "")
-            if action.options and value not in {c.value for c in action.options}:
-                raise Refusal(422, "validation", "`value` is not one of the control's options")
         try:
-            return await self._answer_control(turn, post_id, action, value, caller)
+            # The value is the control's, not the caller's: a button carries
+            # its own, a menu offers a fixed set.
+            value = control_value(action, str(body.get("value") or ""))
+            answered = await answer_control(
+                self._dispatcher, action, value, post_id=post_id, user_id=caller.user_id,
+                gateway=GATEWAY_HTTP, origin=_click_origin(caller, turn.conversation, action.id),
+            )
         except ClickNotAdmitted as refused:
             # Nothing was answered: the card stays up in the journal, to be
             # answered once the caller is admitted.
             raise _not_admitted_refusal(refused) from None
-
-    async def _answer_control(self, turn: Turn, post_id: str, action: Action, value: str, caller: Caller) -> web.Response:
-        assert self._dispatcher is not None
-        origin = _click_origin(caller, turn.conversation, action.id)
-        context: Mapping[str, Any] = action.context
-        if context.get(APPROVAL_KEY):
-            outcome = await self._dispatcher.resolve_approval(
-                str(context[APPROVAL_KEY]), value, caller.user_id, gateway=GATEWAY_HTTP, origin=origin,
-            )
-            if outcome is ApprovalOutcome.NOT_MINE:
-                self._retire(turn, post_id, "These controls are no longer active.")
-            return web.json_response({"outcome": outcome.name.lower()})
-        if context.get(SCREEN_KEY):
-            redrawn = await self._dispatcher.redraw_screen(
-                str(context.get(STATE_KEY, "")), value, post_id=post_id, user_id=caller.user_id, origin=origin,
-            )
-            # The caller is the clicker: what they alone are told is theirs to show.
-            note = redrawn.private_note if redrawn is not None else ""
-            return web.json_response({"outcome": "redrawn", **({"privateNote": note} if note else {})})
-        if context.get("form"):
-            raise Refusal(409, "not_available", "forms cannot be opened on this gateway")
-        # What remains is a request the turn is blocked on — a confirmation, a
-        # question the runtime asked. Widgets the agent fires and forgets are
-        # not advertised on this gateway, so a token nobody waits on is a card
-        # that has already been answered or withdrawn.
-        token = str(context.get("token", ""))
-        if not await self._dispatcher.resolve_pending(token, value, origin=origin):
-            self._retire(turn, post_id, "These controls are no longer active.")
-            raise Refusal(404, "not_found", "nothing is waiting for this answer any more")
-        self._retire(turn, post_id, f"You chose: {action.label or value}" if value else "Answered.")
-        return web.json_response({"outcome": "resolved"})
+        except ControlRefused as refused:
+            if refused.retire is not None:
+                self._retire(turn, post_id, refused.retire)
+            raise Refusal(_REFUSED_STATUS[refused.code], refused.code, str(refused)) from None
+        if answered.retire is not None:
+            self._retire(turn, post_id, answered.retire)
+        note = answered.private_note
+        return web.json_response({"outcome": answered.outcome, **({"privateNote": note} if note else {})})
 
     def _retire(self, turn: Turn, post_id: str, text: str) -> None:
         turn.posted.pop(post_id, None)

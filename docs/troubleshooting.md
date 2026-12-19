@@ -81,6 +81,61 @@ An agent with `runtime.kind: claude` runs on Claude Code through its ACP adapter
   engine's process for now. The token is what `impi agent sync` wrote when the
   agent had a container on pi; nothing removes it when the agent moves.
 
+## A `codex` agent does not start, is not signed in, or fails every turn
+
+An agent with `runtime.kind: codex` runs on OpenAI's Codex through its ACP
+adapter ([runtime-notes.md](runtime-notes.md#codex-acp)). What the `claude`
+section above says of a container and of `impi escape` holds here too, with
+`codex` in the messages. Beside that:
+
+- `runtime codex: codex-acp is not installed, or not on PATH (CODEX_ACP_BIN)
+  — <agents> will not answer` — the engine image ships the adapter (with the
+  Codex CLI beside it); a source checkout needs it (`npm i -g
+  @agentclientprotocol/codex-acp`), or `CODEX_ACP_BIN` pointed at it.
+- At start, the agent not started: `runtime.system_prompt 'override' is not
+  available on this runtime: … (set system_prompt: append)`; `runtime.tools
+  'read' has no tool on this runtime: Codex reads and searches files through
+  its shell, which the engine keeps off (its built-ins here: edit, write,
+  web_search)` (the same for `bash`, `grep`, `find`, `ls`); `runtime.tools
+  'web_fetch' has no tool on this runtime: Codex has no tool that fetches a
+  page; its web search (web_search) reaches the web at OpenAI's side`;
+  `runtime.tools 'ask_user_confirm' has no tool on this runtime: Codex's own
+  question tool is not one the engine maps to it, and the forms it puts are
+  declined`; `runtime.provider '…': this runtime calls openai
+  alone`; and the refusals a `claude` profile gets (`loop_guard`,
+  `fallback_models`, `models`, `budget.tokens_per_turn`, `thinking 'off'`).
+  Fix the profile; a restart picks the agent up.
+- `<name> is not signed in — run: impi runtime login <name> (or hand it a
+  key: LLM_API_KEY, or AGENTS_LLM_API_KEY__<NAME>)` — every turn fails with
+  `agent <name> is not logged in on its runtime: log its account in, or hand
+  it a key`. Sign it in ([runtime-notes.md](runtime-notes.md#signing-in-to-codex)):
+  in the container `impi runtime login` prints a URL and a code to type
+  there; a ChatGPT account may need device-code login turned on in its
+  security settings first. Or hand it a key; the report then says `<name>: a
+  ChatGPT sign-in` or `<name>: an API key`.
+- `<name>: whether it is signed in could not be read: <error>` — the probe
+  (`codex login status`, the Codex CLI beside `codex-acp`) failed or timed
+  out; check `CODEX_ACP_BIN` and that the image is the engine's own.
+- `<name> has both a ChatGPT sign-in and a key: codex uses the sign-in and
+  never the key — remove one of the two` — a key set for this agent (or
+  `LLM_API_KEY` for every agent) does nothing while the sign-in is there.
+  Remove the key, or the sign-in (`auth.json` in the agent's
+  `{DATA_DIR}/homes/<name>/codex/`).
+- `<name> holds a key it signed in with earlier, but none is handed to it now:
+  the stored key is dropped at its next start — …` — Codex stored a key it
+  was once handed; the engine removes it before every start so a withdrawn
+  key stops working. Hand it a key again, or sign it in.
+- The person reads `I stopped here: "Edit files" is not something this agent
+  is allowed to do.` and the log says `the runtime gave the turn up after a
+  refused tool use (Edit files)` — the model tried to write and the profile's
+  `tools` names neither `edit` nor `write`; Codex ends the turn there. Add
+  one if the agent is to change files.
+- `tool apply_patch would write into the runtime's own home; refused` — the
+  model tried to write into the agent's `CODEX_HOME`; refused on every
+  runtime, whatever the allowlist says. `… would write without saying where;
+  refused` — a write whose request named no file, so it could not be checked
+  against the home; refused the same way.
+
 ## Model / provider errors
 
 `pi` owns the model connection. Either:
@@ -214,7 +269,7 @@ started, and the fix is a deployment one rather than a model one:
 - **the agents' profiles cannot be read** — from `impi sessions delete` or
   `purge-idle`: an `agent.yaml` does not parse, or `AGENTS_PATH` is wrong. The
   command goes on and forgets each conversation's memory as files under
-  `{DATA_DIR}/sessions`; a `claude` agent's adapter session and memory kept
+  `{DATA_DIR}/sessions`; a `claude` or `codex` agent's adapter session and memory kept
   in an agent's own container are left. Fix the profile and run it again to
   have those forgotten too.
 
@@ -223,8 +278,9 @@ started, and the fix is a deployment one rather than a model one:
 On a `claude` agent this is the engine's allowlist: the adapter asks the engine
 about every call, and the log says `agent <name>: tool <tool>: reject_once` for
 a tool `runtime.tools` does not name (Claude Code's name for a built-in —
-`Bash`, `Read`, …). Add the engine's name for it (`bash`, `read`, …). The rest
-of this section is about pi.
+`Bash`, `Read`, …). Add the engine's name for it (`bash`, `read`, …). A
+`codex` agent's refused write ends its turn instead (the `codex` section
+above). The rest of this section is about pi.
 
 The agent answers that it is not allowed to use its tools, or logs show
 `User denied tool '<name>'`. That denial comes from **pi's permission system**,
@@ -294,6 +350,33 @@ widget-free bot (read-only Q&A, no `ask_user_*`/forms) can simply set
 `INTEGRATIONS_ENABLED=false` — then interactive runtime requests are declined
 locally instead of attempting a post.
 
+## A ws service's hello, folder or click is refused
+
+A ws service is told why in an `error` frame with a `code`
+([ws-gateway.md](ws-gateway.md)):
+
+- `protocol` — a `hello` with another protocol number than 2, or `features`
+  that are not a list of strings; or `subscribe`/`action` on a connection
+  whose hello was not granted `turns` (a connection that did not open with
+  `hello` speaks protocol 1, even if the service spoke 2 before).
+- `cwd_not_allowed` — the message named a `cwd` and the service has no
+  `WS_SERVICE_ROOTS__<NAME>`; `cwd_refused` — the folder is not absolute,
+  does not exist, is not a directory, or is outside the roots once links are
+  resolved. The message was not delivered. An http caller gets the same as
+  `403 cwd_not_allowed` / `422 cwd_refused` (`HTTP_CALLER_ROOTS__<NAME>`).
+- `not_found` on an `action` — the card was answered, retired or its turn is
+  over; `not_available` — a form, or the engine runs with interactivity off.
+- The connection closed with code 1013 — the service read too slowly and an
+  event found its outbox full (1000 frames); reconnect, say `hello`, and
+  `subscribe` from the last `seq` seen. Deltas are dropped first (the log
+  says `ws service <name> reads too slowly: deltas are dropped …` once per
+  connection).
+- No `delta` frames although the hello asked for them — the hello's answer
+  lists what was granted: deltas need `turns` beside them and the operator's
+  `WS_SERVICE_DELTAS__<NAME>`. The log says `ws service <name>: protocol 2,
+  features …` at every hello. Thoughts come only from a model that shows its
+  reasoning.
+
 ## A chart came as a table in Slack, or a reply was posted as text
 
 A Slack reply is posted as blocks: a Markdown table as a table, a
@@ -331,7 +414,9 @@ Details: [creating-agents.md](creating-agents.md) "Tables and charts".
   agent is also on Mattermost); `not available in this conversation` — the
   application entitled this conversation to fewer tools.
 - The whole typed-tool server is off if `TOOL_ENABLED=false`.
-- Skills need `read` + `bash` in `runtime.tools` to run.
+- Skills need `read` + `bash` in `runtime.tools` to run on `pi` and `claude`;
+  on `codex` neither (both are refused there — Codex hands the model the
+  skill, and its scripts have no shell).
 
 ## "Permission denied" inside an agent
 

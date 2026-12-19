@@ -3,16 +3,17 @@
 Whatever the agent posts into a conversation becomes an event in the journal of
 the turn running there: a reply, a notice with its code, a card with its
 controls, a file. There is no platform on the other side — a program reads the
-journal and draws what it likes. The widget verbs are real here, unlike on the
-ws gateway: a confirmation card is an ``actions`` event, and the client answers
-it through the hub's actions endpoint.
+journal and draws what it likes. The widget verbs are real here: a
+confirmation card is a ``confirmation`` event, and the client answers it
+through the hub's actions endpoint.
 """
 
 import base64
 import logging
 import uuid
 
-from crucible.gateways.http.journal import (
+from crucible.gateways.http.turns import HttpTurns, Turn
+from crucible.gateways.journal import (
     EV_ACTIONS,
     EV_ACTIONS_RETIRED,
     EV_CARDS,
@@ -23,8 +24,10 @@ from crucible.gateways.http.journal import (
     EV_NOTICE,
     STATUS_AWAITING_INPUT,
     STATUS_RUNNING,
+    wire_action,
+    wire_card,
+    wire_cards,
 )
-from crucible.gateways.http.turns import HttpTurns, Turn
 from crucible.ports.chat.types import (
     Action,
     ApprovalCard,
@@ -37,41 +40,6 @@ from crucible.ports.chat.types import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def wire_card(card: ApprovalCard) -> dict:
-    """The card as the contract carries it: data, nothing rendered."""
-    return {
-        "agent": card.agent,
-        "icon": card.icon,
-        "headline": card.headline,
-        "title": card.title,
-        "tool": card.tool,
-        "displayName": card.display_name,
-        "askedThrough": card.asked_through,
-        "fields": [
-            {"label": r.label, "value": r.value, "before": r.before, "passage": r.passage}
-            for r in card.fields
-        ],
-        "block": (
-            {"label": card.block_label, "text": card.block, "language": card.block_language} if card.block else None
-        ),
-        "danger": card.danger,
-        "expiresAt": card.expires_at,
-        "verdict": card.verdict,
-        "grantS": card.grant_s,
-    }
-
-
-def wire_action(action: Action) -> dict:
-    return {
-        "id": action.id,
-        "label": action.label,
-        "value": action.value,
-        "style": action.style,
-        "kind": action.kind,
-        "options": [{"label": c.label, "value": c.value} for c in action.options],
-    }
 
 
 class HttpChatClient:
@@ -277,16 +245,7 @@ class HttpChatClient:
 
     def _cards(self, turn: Turn, post_id: str, cards: list[Card]) -> None:
         turn.posted[post_id] = tuple(a for card in cards for a in card.actions)
-        turn.journal.emit(
-            EV_CARDS, postId=post_id,
-            cards=[
-                {
-                    "text": c.text, "accent": c.accent, "actions": [wire_action(a) for a in c.actions],
-                    "steps": [{"id": s.id, "title": s.title, "state": s.state, "note": s.note} for s in c.steps],
-                }
-                for c in cards
-            ],
-        )
+        turn.journal.emit(EV_CARDS, postId=post_id, cards=wire_cards(cards))
 
     def _turn_of_post(self, post_id: str) -> Turn | None:
         for turn in self._turns.posted_in():

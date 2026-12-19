@@ -142,7 +142,7 @@ installer-lint:
 
 # Refresh deploy/<runtime>/package-lock.json after a version bump in its
 # package.json: `make pi-lock` for pi and the browser tool (both images install
-# from it), `make acp-lock` for the Claude Code ACP adapter (the engine image).
+# from it), `make acp-lock` for the ACP adapters — Claude Code's and Codex's (the engine image).
 # npm locally if present, else the same Node image the Dockerfiles build on; the
 # lock is what the images install from (npm ci --ignore-scripts).
 RUNTIME_LOCKS = pi acp

@@ -508,9 +508,9 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "Text and comparison helpers are leaves — they import nothing of the workspace"
+name = "Text, comparison and server-port helpers are leaves — they import nothing of the workspace"
 type = "forbidden"
-source_modules = ["crucible.answer_shape", "crucible.charts", "crucible.constant_time", "crucible.content_types", "crucible.markdown", "crucible.redaction", "crucible.tool_manifests", "crucible.history_budget"]
+source_modules = ["crucible.answer_shape", "crucible.charts", "crucible.constant_time", "crucible.content_types", "crucible.markdown", "crucible.redaction", "crucible.tool_manifests", "crucible.history_budget", "crucible.server_port"]
 forbidden_modules = [
     "crucible.approvals",
     "crucible.attachments",

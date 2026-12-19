@@ -40,6 +40,7 @@ from crucible.ports.tool_service import (
     ToolAnswer,
 )
 from crucible.ports.turn import TurnScopes, connection_credential
+from crucible.server_port import bound_port
 from crucible.tools import mcp_route
 from crucible.tools.proofs import SessionProofBook
 from crucible.tools.runner import ToolRunner
@@ -125,9 +126,15 @@ class ToolServer:
         logger.info(
             "tool server on http://%s:%d, tools: %s",
             self._host,
-            self._port,
+            self.port,
             ", ".join(self._runner.names),
         )
+
+    @property
+    def port(self) -> int:
+        """The port the server listens on — the one the system chose, after
+        ``start``, when it was built with 0."""
+        return bound_port(self._app_runner, self._port)
 
     async def stop(self) -> None:
         if self._app_runner is not None:

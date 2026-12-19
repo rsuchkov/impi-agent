@@ -996,3 +996,14 @@ async def test_the_same_request_after_the_window_is_a_new_turn_and_a_stop_of_the
         assert states == {"failed"} and all("restarted" in r.answer for r in store.records.values())  # not a client's cancel
     finally:
         gate.set()
+
+
+async def test_the_gateway_says_the_port_it_was_given() -> None:
+    hub = McpHub("127.0.0.1", 0, FakeAuthorization(), store=MemoryMcpTurns())
+    assert hub.port == 0
+    async with asyncio.timeout(10):
+        await hub.start()
+        try:
+            assert hub.port > 0
+        finally:
+            await hub.stop()

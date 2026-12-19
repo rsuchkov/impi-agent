@@ -2113,9 +2113,29 @@ async def test_create_agent_names_the_runtime_in_the_profile_and_refuses_an_unkn
     await CreateAgent().execute(ctx, {"name": "coder", "role": "r", "runtime": "claude"})
     data = yaml.safe_load((tmp_path / "profiles" / "agents" / "coder" / "agent.yaml").read_text())
     assert data["runtime"]["kind"] == "claude"
-    with pytest.raises(ToolError, match="runtime 'codex' is not one of pi, claude"):
-        await CreateAgent().execute(ctx, {"name": "other", "role": "r", "runtime": "codex"})
+    with pytest.raises(ToolError, match="runtime 'hermes' is not one of pi, claude, codex"):
+        await CreateAgent().execute(ctx, {"name": "other", "role": "r", "runtime": "hermes"})
     assert not (tmp_path / "profiles" / "agents" / "other").exists()
+    # One on codex is scaffolded to what codex runs.
+    await CreateAgent().execute(ctx, {"name": "scribe", "role": "r", "runtime": "codex"})
+    scribe = yaml.safe_load((tmp_path / "profiles" / "agents" / "scribe" / "agent.yaml").read_text())
+    assert (scribe["runtime"]["kind"], scribe["runtime"]["system_prompt"], scribe["runtime"]["tools"]) == ("codex", "append", ["write"])
+
+
+async def test_create_agent_naming_no_runtime_starts_from_the_default_runtimes_scaffold(tmp_path, monkeypatch) -> None:
+    import yaml
+
+    import impi.agent_tools as agent_tools
+
+    async def fake_provision(url, admin_token, *, username, **kwargs):
+        return BotCredentials(user_id="uid", username=username, token="minted")
+
+    monkeypatch.setattr(agent_tools, "provision_mm_bot", fake_provision)
+    settings = _create_agent_settings(tmp_path).model_copy(update={"default_runtime": "codex"})
+    await CreateAgent().execute(_support_ctx(settings), {"name": "scribe", "role": "r"})
+    data = yaml.safe_load((tmp_path / "profiles" / "agents" / "scribe" / "agent.yaml").read_text())
+    assert "kind" not in data["runtime"]
+    assert (data["runtime"]["system_prompt"], data["runtime"]["tools"]) == ("append", ["write"])
 
 
 async def test_closing_the_registry_closes_the_tools_that_hold_something() -> None:

@@ -387,6 +387,31 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   expiring OAuth login: run
   `AuthRefresher(program=...).run()` (`crucible.runtimes.pi.auth_refresh`)
   as a loop of your own, which refreshes a login an hour before it expires.
+- **A runtime on an ACP adapter.** `AcpRuntime(adapter, session_dir=…,
+  homes_dir=…, …)` (`crucible.runtimes.acp`) runs an agent on a program that
+  speaks the Agent Client Protocol: `ClaudeAdapter(program=…)` for Claude
+  Code, `CodexAdapter(program=…)` for Codex, or an `Adapter` of your own. An
+  adapter says `kind` (the profile's word and the home's directory),
+  `provider` (the one model provider it calls, which `runtime.provider` and a
+  conversation's `provider/model` must match), `program` and `command()`;
+  `environment(home, granted, builtins)` — the process's own variables, given
+  its home, the engine's grant and its built-ins in its own names (Codex's
+  settings travel there); `refusals(spec)` — what of a profile it cannot
+  honour beyond what no adapter here does, a sentence each;
+  `additional_directories(skills_kit)` — the directories a session is opened
+  with beside its cwd (Codex finds its skills kit there; empty for Claude,
+  whose kit is a plugin in the session's `_meta`); `clear_home(home)`
+  — what the runtime would read in its home as its own, removed before every
+  process starts (Codex's `config.toml`, instruction files, hooks, a stored
+  key; nothing for Claude, told to read none); and the built-in names,
+  skills layout, session options and metadata readers as before. Build a
+  profile with `build_acp_profile(spec, adapter=<the adapter>)` — it takes
+  the adapter, not its word, and fills `AcpProfile.provider`, which is
+  required — and ask `refusals(spec, adapter)` for the reasons alone. An
+  `AcpRuntime` asked about an agent it has not run (to forget a
+  conversation) takes from its `profile_of` lookup only a profile of its own
+  adapter's, so several share one lookup; a router over them routes turns by
+  `AcpProfile.adapter`.
 - **Fallback models.** `AgentSpec.fallback_models` (`provider/model`, in
   order) is all an agent needs: the runtime loads its fallback extension for
   such a profile itself and hands it the chain, without the profile's own
@@ -1076,6 +1101,57 @@ credential, is another user's credential.
   twelve hours unused and a week at most (`grant_idle_s`, `grant_max_s`); the
   audit is the logger `crucible.mcp_authorization.audit`, the telemetry event
   `McpGrantChanged`.
+- **Your own program, following its turns.** The ws gateway is
+  `WsHub(host, port, services, directory=…, attachments=…, keying=…,
+  dispatcher=…, deltas=…, roots=…, journal_retention_s=600, events_kept=500,
+  outbox_frames=1000)`
+  (`crucible.gateways.ws`) plus, per agent, `WsChatClient(hub, name)`;
+  `GatewayFactory(ws_hub=hub)` does this for a `GatewayConfig(kind="ws")`.
+  `dispatcher` answers the cards of a service that speaks protocol 2 (`None`:
+  interactivity off, every `action` answered `not_available`); `deltas` is the
+  `Deltas` each service may be granted, by name (none when absent); `roots`
+  the folders each service's message may name as `cwd`
+  (`crucible.gateways.working_dir.working_dir_within` is the check, a
+  `WorkingDirRefused` with code `cwd_not_allowed` or `cwd_refused` its
+  refusal, and `ConversationFolders` what both hubs remember a
+  conversation's folder in); `journal_retention_s` and `events_kept` bound
+  each conversation's journal, in seconds per event and in events;
+  `outbox_frames` bounds what waits to be sent on a protocol-2 connection
+  (past it deltas are dropped, and an event that finds no room closes the
+  connection, for the service to catch up with `subscribe`). `TokenCallers(callers, roots=…)` does the same for
+  an http caller, `Caller.roots` for an authenticator of your own. The
+  journal both gateways — and mcp — keep is `crucible.gateways.journal`
+  (`TurnJournal`, the `EV_*` words, `STARTED_BY_*`, `wire_card`,
+  `wire_action`, `journal_call_event`), and a card's control is answered the
+  same way for both by `crucible.gateways.controls` (`control_value`,
+  `answer_control`, `ControlRefused`).
+
+  The chat client is also a `TurnFollower` (`crucible.ports.following`), and
+  the flow is handed it by the gateway's name, as a tracer is picked:
+  `AgentFlow(followers={"ws": chat})` (`GatewayHandle.follower` is the one
+  the factory built; none by default, and a gateway with none is followed by
+  nobody, whatever its chat client can do). The flow asks `follow(msg,
+  turn_id)` of the follower for the turn's gateway as each turn begins — before the
+  admission, so a turn not admitted is followed to its end too — and, when it
+  answers a `FollowedTurn`, tells it every event of the turn (`on_event`, after
+  the trace), runs the turn with that follower's `deltas`, and awaits
+  `end(outcome)` once the answer and the notices are out; an `end` that
+  raises costs the turn nothing. `deltas` reaches the runtime as
+  `AgentRuntime.run_stateful(…, deltas=Deltas(text=…, thoughts=…))`
+  (`crucible.ports.agent`; `NO_DELTAS` by default): asked, a runtime sends
+  `TextDelta(message_id, text)` and `ThoughtDelta(message_id, text)` as the
+  model writes — a new `message_id` per stretch between tool calls, the
+  finished text still arriving as `TextProgress` and the result — and the
+  flow hands them to the follower alone: not the trace, the turn's log, the
+  telemetry or a chat. A runtime of your own must accept the parameter; one
+  that sends no delta honours it. Since such a client follows its turns
+  itself, give its gateway no trace: `TracerByGateway({"ws": None, …},
+  default=…)` names a gateway that gets none, the default notwithstanding.
+- **A server on a port the system picks.** `WsHub`, `HttpHub`, `McpHub`
+  and `ToolServer` built with port `0` listen on one the system chooses; their
+  `port` property says which once `start()` has run (the configured one
+  before), and their start lines in the log name it — for a test, or a
+  program that runs the engine beside itself.
 - **A message joins the running turn.** `MessageCoalescer(join_running_turns=True)`
   puts a message that arrives mid-turn to that turn (`join`, `JoinableSink`)
   instead of queueing it: the flow renders it as the speaker line a prompt

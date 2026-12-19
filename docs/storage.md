@@ -29,16 +29,22 @@ for itself for one agent — its sign-in, its settings, the transcripts it
 writes by its own rules. They live in the agent's *home*,
 `{DATA_DIR}/homes/<agent>/<runtime>/` (0700, made when first needed), which
 the runtime's process may write and nothing of the engine's goes into. Today
-that is a `claude` agent's `CLAUDE_CONFIG_DIR`: `impi runtime login <agent>`
-writes the login there, and the adapter keeps its sessions there — the
+that is a `claude` agent's `CLAUDE_CONFIG_DIR` and a `codex` agent's
+`CODEX_HOME`: `impi runtime login <agent>` writes the login there, and the
+adapter keeps its sessions there (Codex its state databases too). What the
+engine does in a `codex` home is take away, before each process starts, what
+Codex would read there as its own — `config.toml`, `AGENTS.md`,
+`AGENTS.override.md`, `hooks.json`, `skills/` — and a key Codex stored
+([runtime-notes.md](runtime-notes.md#codex-acp)). The
 engine's `{DATA_DIR}/sessions/<agent>/<conversation>/` holds only the note of
 which adapter session a conversation is (`acp-session.json`). Forgetting the
 conversation asks the adapter to delete its session, then drops the note; the
 home itself is kept until an operator removes it. Beside the home, and not
 in it, the engine keeps what it hands the runtime to read:
 `{DATA_DIR}/homes/<agent>/claude-skills/`, the agent's skills laid out as a
-Claude Code plugin, rebuilt whenever a process starts — the engine's to
-write, the process's to read. A pi agent has neither: pi's own files are the
+Claude Code plugin, and `{DATA_DIR}/homes/<agent>/codex-skills/`, laid out
+for Codex (`.agents/skills/`), each rebuilt whenever a process starts — the
+engine's to write, the process's to read. A pi agent has neither: pi's own files are the
 deployment's one `~/.pi/agent` (the login) and the conversation memory above.
 
 **On disk, both are the owner's alone.** The SQLite file (with its write-ahead
@@ -53,7 +59,7 @@ at rest; that is the volume's or the disk's to do.
 **Conversation memory is kept until somebody deletes it**, unless you say
 otherwise: `SESSION_RETENTION_DAYS=N` makes the engine forget, at startup,
 every conversation idle for N days or more — its record, the runtime's memory
-of it (pi's files; a `claude` agent's session, deleted on the adapter's side)
+of it (pi's files; a `claude` or `codex` agent's session, deleted on the adapter's side)
 and the files it received, what `impi sessions purge-idle --days N`
 does by hand (`impi sessions delete` takes the conversation's scheduled tasks
 along too; the purge leaves them). An agent in a container of its own keeps its memory in that

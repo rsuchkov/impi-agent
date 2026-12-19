@@ -45,6 +45,7 @@ from crucible.ports.chat.gateway import (
     Gateway,
 )
 from crucible.ports.chat.keying import ConversationKey, PlatformKey
+from crucible.ports.following import TurnFollower
 from crucible.tools.base import (
     CAP_DELEGATION,
     CAP_EPHEMERAL,
@@ -113,6 +114,9 @@ class GatewayHandle:
     # them: a widget the agent fires and forgets, a form, on a transport where
     # nothing can click back into a conversation. Subtracted in ToolWiring.enroll.
     denied_caps: frozenset[str] = frozenset()
+    # Who follows the agent's turns through this gateway as they run, for the
+    # flow (``AgentFlow(followers=)``); None for a gateway nobody follows.
+    follower: TurnFollower | None = None
 
 
 class GatewayFactory:
@@ -242,9 +246,12 @@ class GatewayFactory:
         return GatewayHandle(
             chat=chat, admin=None, create_gateway=create_gateway,
             prompt_hint="", needs_http_receiver=False,
-            # Nothing on this transport answers a card: a task, confirmed every
-            # time, would wait for a yes that cannot come.
+            # A service speaking protocol 1 answers no card, and which protocol
+            # a service speaks is known only once it connects: a task,
+            # confirmed every time, could wait for a yes that cannot come.
             denied_caps=frozenset({CAP_DELEGATION}),
+            # A service speaking protocol 2 follows its turns through the client.
+            follower=chat,
         )
 
     def _http(self, agent: str, config: GatewayConfig) -> GatewayHandle | None:

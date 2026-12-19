@@ -18,6 +18,7 @@ from crucible.skills import (
     SkillLibrary,
     assign_skill,
     assigned_skills,
+    declared_runtime,
     declared_tools,
     unassign_skill,
 )
@@ -71,6 +72,7 @@ class SkillScreen:
         *,
         command: str = DEFAULT_COMMAND,
         reload=None,
+        lacks=None,
     ) -> None:
         # The trigger word this screen owns: register the platform's slash command
         # under it and it lands here instead of on an agent. Normalized, so
@@ -78,6 +80,10 @@ class SkillScreen:
         self.command = command.lstrip("/").strip().lower() or DEFAULT_COMMAND
         self._library = library
         self._agents_path = Path(agents_path)
+        # The tool words a runtime has no tool for, by the runtime the profile
+        # names ("" = the default): a skill's need for one is not something
+        # the person can meet by adding it, so it is not asked for.
+        self._lacks = lacks or (lambda _runtime: frozenset())
         # Called after an assignment so the agent picks it up on its next turn.
         self._reload = reload
 
@@ -249,7 +255,8 @@ class SkillScreen:
         except SkillError:
             return []
         allowed = declared_tools(manifest)
-        return [t for t in needs if t not in allowed]
+        lacked = self._lacks(declared_runtime(manifest))
+        return [t for t in needs if t not in allowed and t not in lacked]
 
     # -- the agents directory ---------------------------------------------------
 

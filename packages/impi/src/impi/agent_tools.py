@@ -26,6 +26,7 @@ from impi.provisioning import (
     set_env_key,
     write_agent_profile,
 )
+from impi.runtimes import profile_scaffold
 
 _SUPPORT_AGENT = "support"
 
@@ -141,6 +142,7 @@ class CreateAgent(Tool):
                 description=description,
                 system_prompt=system_prompt,
                 runtime=runtime,
+                scaffold=profile_scaffold(runtime or cfg.default_runtime),
             )
         except ProvisioningError as exc:
             raise ToolError(str(exc)) from exc

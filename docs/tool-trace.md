@@ -124,7 +124,9 @@ at startup. The record (`ports.traces.TraceRecord`) is the same whatever shows
 the turn: a turn an http caller started writes one too, and its journal's
 `turn.finished` names the token (`GET /v1/traces/{token}`,
 [http-gateway.md](http-gateway.md)), so a page opened after the journal is
-gone still has the steps.
+gone still has the steps. A ws turn writes none and draws no widget: a
+service that follows its turns reads the steps from their events
+([ws-gateway.md](ws-gateway.md#protocol-2-following-turns-whole)).
 
 The live counter comes from the runtime's event stream. The runtime driver
 translates its own tool events into three neutral ones — a call started, with

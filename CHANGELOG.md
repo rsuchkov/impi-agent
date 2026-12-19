@@ -6,7 +6,133 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+**Breaks:**
+
+- **The journal moved out of the http gateway.** `crucible.gateways.http.journal`
+  is now `crucible.gateways.journal` (`TurnJournal`, the event words, the
+  `STATUS_*` words), shared by http, mcp and ws; `STARTED_BY_*` moved there
+  from `crucible.gateways.http.turns`, and `wire_card` and `wire_action` from
+  `crucible.gateways.http.client`. `TurnJournal()` takes no turn id (it held
+  one nobody read). New beside them: `wire_cards`, `journal_call_event` (what
+  a runtime event comes to in a journal) and `JOURNAL_RETENTION_S`. Import
+  them from the new module.
+- **`AgentRuntime.run_stateful` takes `deltas: Deltas = NO_DELTAS`.** A runtime
+  of an application's own must accept the parameter; one that sends no
+  delta honours it.
+- **The ACP adapter interface changed.** An `Adapter` says `provider` (the
+  one model provider it calls); `environment(home, granted, builtins)` takes
+  the built-ins; new methods `refusals(spec)`, `additional_directories(kit)`
+  and `clear_home(home)`. `build_acp_profile(spec, adapter=…)` and
+  `refusals(spec, adapter)` take the adapter, not its word;
+  `AcpProfile.provider` is required; the constant `PROVIDER` is gone from
+  `crucible.runtimes.acp.profiles`. An adapter of your own adds the three
+  methods and the attribute.
+- **A permission request on a session the runtime started under the
+  conversation's** (a subagent's) is answered from the agent's allowlist; it
+  was denied.
+- **A ws turn writes no tool-trace record.** Nobody on ws could read one; a
+  service that speaks protocol 2 reads the steps from the turn's events.
+- **A `cwd` in an http turn's body or a ws `message` frame is refused unless
+  the caller has roots**; it was ignored — drop it, or give the caller
+  `HTTP_CALLER_ROOTS__<NAME>` / `WS_SERVICE_ROOTS__<NAME>`.
+
+**Added:**
+
+- **A third runtime: `codex`** — OpenAI's Codex through its ACP adapter
+  (`runtime.kind: codex`, `DEFAULT_RUNTIME=codex`, `CODEX_ACP_BIN`, default
+  `codex-acp`; the image ships codex-acp 2.16.1 with the Codex CLI 0.178.0,
+  linux x64 and arm64). A profile says `system_prompt: append` (`override` is
+  refused); `edit` and `write` are Codex's patch tool and `web_search` its
+  web search, on only when named, while `read`, `bash`, `grep`, `find`, `ls`,
+  `web_fetch` and `ask_user_confirm` are refused at start, each with its
+  reason — Codex reads files through its shell, which the engine keeps off
+  with every other tool it cannot gate, fetches no page but through its web
+  search, and its own question tool is not mapped to `ask_user_confirm`. The provider is `openai`; `thinking` low to max is the
+  reasoning effort; the other refusals are `claude`'s. Every write is asked
+  and answered from the allowlist, a subagent's too (Codex's subagents have
+  no switch). Its home is `{DATA_DIR}/homes/<agent>/codex/`, its skills kit
+  `codex-skills/` beside it. `impi runtime login <agent>` runs Codex's
+  `codex login` there (with `--device-auth` where no browser opens: type the
+  code at the URL); or a key, `LLM_API_KEY` / `AGENTS_LLM_API_KEY__<AGENT>`,
+  as `OPENAI_API_KEY`. With both a ChatGPT sign-in and a key Codex uses the
+  sign-in — Claude Code the opposite — and the start-up report and `impi
+  health` warn. `impi agent add --runtime codex` and `create_agent` write
+  `system_prompt: append` and `tools: [write]`. No container of its own yet.
+- **ws protocol 2.** A service whose first frame is `hello {protocol: 2,
+  features}` follows its turns whole (`turns`): each conversation is a
+  journal of `event` frames in the http journal's vocabulary, numbered across
+  turns; `subscribe {conversation_id, after}` replays what came after (a
+  `gap` first when some is no longer kept: 600 s and 500 events per
+  conversation); cards are live and an `action` frame answers one
+  (`outcome`, or an `error` with a code). A connection without `hello` speaks
+  protocol 1, unchanged.
+- **Deltas.** The text as the model writes it and its reasoning, as `delta`
+  frames to a protocol-2 service that asked (`deltas.text`,
+  `deltas.thoughts`) and that the operator allows (`WS_SERVICE_DELTAS__<NAME>`,
+  none by default). Thoughts go nowhere else — no chat, journal, trace,
+  telemetry or history. For an application: `TextDelta`, `ThoughtDelta`,
+  `Deltas`, `NO_DELTAS` (`crucible.ports.agent`), the `TurnFollower` /
+  `FollowedTurn` ports (`crucible.ports.following`) — handed to the flow by
+  the gateway's name, `AgentFlow(followers={"ws": …})`, the one the factory
+  built being `GatewayHandle.follower` — and `TracerByGateway` taking `None`
+  for a gateway with no trace; pi and both ACP runtimes send them when asked.
+  A protocol-2 connection has one writer: every frame goes out in the order
+  it was written, at most 1000 waiting (`WsHub(outbox_frames=)`) — past
+  that, deltas are dropped, and an event that finds no room closes the
+  connection (code 1013) for the service to catch up with `subscribe`.
+- **The folder an agent works in, from the client.** `cwd` in a ws `message`
+  frame and an http turn's body, inside the roots the operator gives the
+  service or caller (`WS_SERVICE_ROOTS__<NAME>`, `HTTP_CALLER_ROOTS__<NAME>`;
+  none by default). Refused as `cwd_not_allowed` (no roots; http `403`) or
+  `cwd_refused` (not an existing directory inside a root; http `422`). A
+  later message without `cwd` keeps the conversation's last folder, checked
+  again, until a restart. `WsHub(dispatcher=, deltas=, roots=,
+  journal_retention_s=, events_kept=, outbox_frames=)`, `TokenCallers(callers,
+  roots=)`; both hubs keep the folders in
+  `crucible.gateways.working_dir.ConversationFolders`.
+- **The port a server listens on**: `WsHub.port`, `HttpHub.port`, `McpHub.port` and
+  `ToolServer.port` say which one the system chose for a server built with
+  port `0`, and their start lines in the log name it.
+
+**Changed:**
+
+- **No tool use writes into the runtime's own home**, on any runtime on an
+  ACP adapter (`claude` included), whatever the allowlist says (`tool … would
+  write into the runtime's own home; refused`); a write that names no file is
+  refused too (`… would write without saying where`). The rule reads the
+  paths a tool use reports (Codex's patch tool, Claude Code's `Edit` and
+  `Write`): a `claude` agent allowed `bash` can still write there from its
+  shell, inside its confinement.
+- **A key Codex stored is dropped before every start.** Codex prefers a key
+  stored in its home to the one in its environment, so a changed or
+  withdrawn key never reached it; the engine removes `auth.json` when its
+  `auth_mode` is `apikey`. A ChatGPT sign-in is never touched. Before every
+  start it also removes `config.toml` (whose `notify` would run a program),
+  the `.env` Codex loads beside it, `AGENTS.md`, `AGENTS.override.md`,
+  `hooks.json`, `skills/` and `.agents/` from the home, and Codex runs with
+  `HOME` at that home, so the engine's user's own skills never reach it. A
+  project's skills in the folder a session works in do reach it (Codex has no
+  switch for them); see runtime-notes.
+- **A write Codex was refused ends the turn with a word.** The person reads
+  `I stopped here: "<title>" is not something this agent is allowed to do.`
+  after what the model wrote; the outcome stays `replied`, the open calls
+  end failed.
+
+**Fixed:**
+
+- **A call that arrives already failed** (Codex's MCP startup failure, say)
+  ends where it began instead of staying open in the trace.
+- **A notification of an ACP runtime's own that the engine does not handle**
+  (`quota/status_update`) is dropped quietly at debug, not logged as an error
+  with a traceback every turn — only that record of the ACP SDK's, told by
+  where it was logged and the error it carries.
+- **A confined process resolves names where `/etc/resolv.conf` links out of
+  `/etc`** (systemd-resolved's stub under `/run`): the file it links to is
+  readable to every confined runtime.
+- **A profile written with no runtime gets the scaffold of `DEFAULT_RUNTIME`**
+  (`impi agent add`, `create_agent` — which reads it as
+  `TOOL_CREATE_AGENT_DEFAULT_RUNTIME`, falling back to `DEFAULT_RUNTIME`),
+  not pi's.
 
 ## v0.69.0 — 2026-12-18
 

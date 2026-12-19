@@ -13,7 +13,6 @@ is asked about (mode ``default``), so the engine's allowlist is the one gate.
 
 import json
 import os
-import shutil
 import subprocess
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -22,12 +21,16 @@ from typing import Any
 
 from acp.schema import InitialSessionConfigOption2
 
+from crucible.ports.agent import AgentSpec
 from crucible.private_files import write_private
-from crucible.runtimes.common.homes import link_skills
+from crucible.runtimes.common.homes import keep_only, link_skills
 from crucible.runtimes.common.packages import installed_package_dir
 
 KIND = "claude"
 DEFAULT_PROGRAM = "claude-agent-acp"
+# The model provider Claude Code calls, as ``runtime.provider`` and a model's
+# ``provider/model`` name it.
+PROVIDER = "anthropic"
 
 # The port's built-in tool words, and the SDK tool each is in Claude Code.
 # ``find`` and ``ls`` are both ``Glob``: the one tool lists and finds;
@@ -168,20 +171,9 @@ def auth_status(cli: str, env: Mapping[str, str], *, timeout_s: float = _STATUS_
     return AuthStatus(logged_in=bool(data.get("loggedIn")), method=method, tier=tier)
 
 
-def _keep_only(directory: Path, names: Sequence[str]) -> None:
-    """Remove from ``directory`` every entry but the plain files or directories
-    named — a link by any name goes too, unlinked, not followed."""
-    for entry in directory.iterdir():
-        if entry.name in names and not entry.is_symlink():
-            continue
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry)
-        else:
-            entry.unlink()
-
-
 class ClaudeAdapter:
     kind = KIND
+    provider = PROVIDER
 
     def __init__(self, program: str = DEFAULT_PROGRAM) -> None:
         self.program = program
@@ -189,7 +181,7 @@ class ClaudeAdapter:
     def command(self) -> list[str]:
         return [self.program]
 
-    def environment(self, home: Path, granted: Mapping[str, str]) -> dict[str, str]:
+    def environment(self, home: Path, granted: Mapping[str, str], builtins: Sequence[str]) -> dict[str, str]:
         env = {CONFIG_DIR_ENV: str(home), **QUIET_ENV, **NO_ACCOUNT_CONNECTORS_ENV}
         if granted.get(GRANTED_API_KEY):
             env[API_KEY_ENV] = granted[GRANTED_API_KEY]
@@ -199,6 +191,9 @@ class ClaudeAdapter:
 
     def is_builtin(self, name: str) -> bool:
         return name in BUILTINS
+
+    def refusals(self, spec: AgentSpec) -> list[str]:
+        return []
 
     def builtin_tools(self, names: Iterable[str], *, skills: bool) -> tuple[str, ...]:
         own = [BUILTINS[name] for name in names if name in BUILTINS]
@@ -219,11 +214,17 @@ class ClaudeAdapter:
         # skills — so the kit holds the manifest and the skills, and nothing
         # that was not put there this time.
         manifest = kit / PLUGIN_MANIFEST
-        _keep_only(kit, (manifest.parent.name, PLUGIN_SKILLS_DIR))
+        keep_only(kit, (manifest.parent.name, PLUGIN_SKILLS_DIR))
         manifest.parent.mkdir(exist_ok=True)
-        _keep_only(manifest.parent, (manifest.name,))
+        keep_only(manifest.parent, (manifest.name,))
         write_private(manifest, json.dumps({"name": agent, "description": f"The skills the engine hands {agent}."}))
         link_skills(kit / PLUGIN_SKILLS_DIR, skills)
+
+    def additional_directories(self, skills_kit: Path | None) -> list[str]:
+        return []  # the kit is a plugin, named in the session's _meta
+
+    def clear_home(self, home: Path) -> None:
+        return None  # nothing of the home's is read (SETTING_SOURCES_OPTION)
 
     def session_meta(self, builtins: Sequence[str], skills_kit: Path | None) -> dict[str, Any]:
         options: dict[str, Any] = {"tools": list(builtins), SETTING_SOURCES_OPTION: [], STRICT_MCP_OPTION: True}

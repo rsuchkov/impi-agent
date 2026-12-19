@@ -8,6 +8,12 @@ the answer; a call is ``ToolStarted``/``ToolFinished`` by the engine's name for
 the tool; the model's spend is one ``ModelCallEnded`` when the turn ends, since
 ACP has no boundary between the model's calls within a turn.
 
+Asked for deltas (``Deltas``), the turn also reports each piece of text
+(``agent_message_chunk``) as a ``TextDelta`` and each piece of reasoning
+(``agent_thought_chunk``) as a ``ThoughtDelta`` the moment it comes, under an
+id of the driver's for the stretch it belongs to — a new one after each call
+and each new message of the adapter's. Asked nothing, it reports neither.
+
 A message put to the turn (steering) is not echoed back: the model answers it
 in a message of its own after the one it was writing, which the adapter names
 by a new ``messageId`` — the moment it is read, and what the model wrote before
@@ -29,9 +35,10 @@ from crucible.ports.agent.events import (
     ToolFinished,
     ToolStarted,
 )
-from crucible.ports.agent.runtime import EventCallback, TokenUsage
+from crucible.ports.agent.runtime import NO_DELTAS, Deltas, EventCallback, TokenUsage
 from crucible.runtimes.acp.adapters import Adapter
 from crucible.runtimes.acp.permissions import tool_name
+from crucible.runtimes.common.deltas import DeltaStretches
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +79,13 @@ class PromptTurn:
     """Mutable accumulator for one in-flight prompt — and what the shared
     limits loop reads of it (``TurnProgress``)."""
 
-    def __init__(self, adapter: Adapter, on_event: EventCallback | None = None) -> None:
+    def __init__(
+        self, adapter: Adapter, on_event: EventCallback | None = None, *, deltas: Deltas = NO_DELTAS,
+    ) -> None:
         self._adapter = adapter
+        # Which pieces go out as they come, under the stretch they belong to
+        # (a call or a new message of the adapter's ends both).
+        self.stretches = DeltaStretches(deltas)
         self.future: asyncio.Future[AcpResult] = asyncio.get_running_loop().create_future()
         self.text_parts: list[str] = []
         self.tool_calls: list[str] = []
@@ -146,12 +158,20 @@ class PromptTurn:
             if message_id:
                 if self.steers and message_id != self.steered_during:
                     await self._read_steers()
+                if message_id != self.message_id:
+                    self.stretches.end()
                 self.message_id = message_id
         if kind == UPDATE_MESSAGE:
             text = _text_of(update.get("content"))
             if text:
                 self.text_parts.append(text)
+                if (delta := self.stretches.text(text)) is not None:
+                    await self.notify(delta)
+        elif kind == UPDATE_THOUGHT:
+            if (thought := self.stretches.thought(_text_of(update.get("content")))) is not None:
+                await self.notify(thought)
         elif kind == UPDATE_TOOL_CALL:
+            self.stretches.end()
             if self.steers:
                 # A call begun after a message was put to the turn: the model
                 # is past the point of reading it.
@@ -167,14 +187,11 @@ class PromptTurn:
             self.tool_calls.append(name)
             raw = update.get("rawInput")
             await self.notify(ToolStarted(call_id=call_id, tool=name, args=dict(raw) if isinstance(raw, Mapping) else {}))
+            # A call can arrive already over (a tool server that failed to
+            # start is announced as a failed call): it ends where it began.
+            await self._end_call(call_id, update.get("status"))
         elif kind == UPDATE_TOOL_CALL_UPDATE:
-            call_id = str(update.get("toolCallId") or "")
-            if update.get("status") in CALL_ENDED and call_id in self.tool_started:
-                name, began = self.tool_started.pop(call_id)
-                await self.notify(ToolFinished(
-                    call_id=call_id, tool=name, is_error=update.get("status") == "failed",
-                    duration_s=asyncio.get_running_loop().time() - began,
-                ))
+            await self._end_call(str(update.get("toolCallId") or ""), update.get("status"))
         elif kind == UPDATE_USAGE:
             model = self._adapter.model_named(update.get("_meta"))
             if model:
@@ -183,6 +200,15 @@ class PromptTurn:
             if isinstance(cost, Mapping) and cost.get("amount") is not None:
                 self.cost_usd = float(cost["amount"])
         # A thought, a plan, a mode change: a sign of life, nothing to keep.
+
+    async def _end_call(self, call_id: str, status: Any) -> None:
+        if status not in CALL_ENDED or call_id not in self.tool_started:
+            return
+        name, began = self.tool_started.pop(call_id)
+        await self.notify(ToolFinished(
+            call_id=call_id, tool=name, is_error=status == "failed",
+            duration_s=asyncio.get_running_loop().time() - began,
+        ))
 
     def finish(self, response: Mapping[str, Any]) -> AcpResult:
         """The result, from the prompt's response (a dict by the wire's names)."""

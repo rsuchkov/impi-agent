@@ -22,6 +22,7 @@ for your UI.
    ```
    HTTP_CALLER_TOKEN__MY_APP=<secret>
    HTTP_CALLER_AGENTS__MY_APP=helper,scribe   # optional; unset = all http agents
+   HTTP_CALLER_ROOTS__MY_APP=/srv/projects    # optional; folders a turn may name as `cwd`
    ```
 3. Restart the engine. The hub starts when some agent runs on `http` (or the
    engine is a replica — `REPLICA_URL`, `REPLICA_TOKEN`),
@@ -63,6 +64,7 @@ caller, so two programs never reach each other's conversations.
 |---|---|---|
 | `unauthorized` | 401 | no accepted token |
 | `forbidden` | 403 | the agent does not exist on this hub, or this caller may not address it |
+| `cwd_not_allowed` | 403 | the body names a `cwd` and this caller has no roots (`HTTP_CALLER_ROOTS__<NAME>`) |
 | `not_admitted` (or the rule's own code) | 403 | a click the application's admission refused ([building-an-app.md](building-an-app.md#composition-notes-from-the-field)): nothing was answered, the card stays live; `link` and `label` beside `error`, when the rule gave somewhere to go (a sign-in) |
 | `not_found` | 404 | unknown turn, another person's turn, a retired control, a question nobody waits on any more, nothing running to cancel, interactivity off, an engine not wired to list engine-started turns |
 | `turn_in_progress` | 409 | this conversation already has a turn running; `turnId` names it (with `join_running_turns` only another caller's message, or one the turn could not take) |
@@ -70,7 +72,8 @@ caller, so two programs never reach each other's conversations.
 | `not_cancellable` | 409 | the turn cannot be interrupted here: an application flow that cannot stop a turn, and no runtime control wired |
 | `not_available` | 409 | a form was asked to open; forms are chat-only |
 | `draining` | 503 | the engine is shutting down and takes no new messages; polls and answers still work |
-| `validation` | 422 | a bad body or query value; `text` over 32 000 characters; a menu answer that is not one of its options |
+| `validation` | 422 | a bad body or query value; `text` over 32 000 characters; a `cwd` that is not a non-empty string; a menu answer that is not one of its options |
+| `cwd_refused` | 422 | the `cwd` is not an absolute path, does not exist, is not a directory, or is outside the caller's roots once its links are resolved |
 | *(the authenticator's own)* | any | an application's `CallerAuthenticator` may answer with a status and code of its own (`CallerRefused`) — a session that expired, an identity that does not match, a caller over its rate; same envelope |
 | `too_large` | 413 | the request body is over the cap (text-only: 1 MiB; with attachments on, a few files of `ATTACHMENT_MAX_MB` each) |
 
@@ -78,7 +81,8 @@ caller, so two programs never reach each other's conversations.
 
 ```json
 {"clientMessageId": "uuid-or-anything-stable", "text": "…",
- "files": [{"name": "photo.jpg", "mime": "image/jpeg", "data": "<base64>"}]}
+ "files": [{"name": "photo.jpg", "mime": "image/jpeg", "data": "<base64>"}],
+ "cwd": "/srv/projects/site"}
 ```
 
 - `202 {"turnId", "conversationId", "cursor": 0}` — a new turn started.
@@ -106,6 +110,20 @@ empty only when files are attached — a photo is a message. The message is
 stamped with the time the hub accepted it, and the model reads that time in
 the prompt — it is how the agent knows what "today" is.
 
+`cwd` is optional: the folder the agent's process works in for this turn,
+in place of its profile directory — for a program beside the engine on one
+machine, with the person's projects in folders. It must be an existing
+directory inside one of the roots the operator gave the caller
+(`HTTP_CALLER_ROOTS__<NAME>`, absolute paths separated by `:`; `;` on
+Windows), links resolved first; a caller with no roots may name none (`403
+cwd_not_allowed`), and anything else is `422 cwd_refused`. A later message
+without `cwd` keeps the conversation's last folder, checked again; the hub
+keeps it in memory, so a restart — or a message served by another replica —
+forgets it, and a turn the engine starts itself works in the profile
+directory. A confined process may write in the folder
+([ws-gateway.md](ws-gateway.md#the-folder-the-agent-works-in) says the same
+for a ws service).
+
 Files travel inline, base64, like on the ws gateway, and are handled like any
 other attachment ([files.md](files.md)): saved under the agent's files, named
 by path in the prompt, and a **picture is also shown to the model directly**
@@ -130,7 +148,9 @@ Status: `running` | `awaiting_input` (a card is up) | `done` | `failed`.
 ### Events
 
 Every event has `seq` (strictly increasing within a turn, from 1), `at`
-(ISO-8601 UTC) and `type`:
+(ISO-8601 UTC) and `type`. The ws gateway's protocol 2 carries the same
+events, numbered per conversation instead of per turn
+([ws-gateway.md](ws-gateway.md#protocol-2-following-turns-whole)):
 
 | type | payload | meaning |
 |---|---|---|

@@ -9,14 +9,16 @@ commit secrets.
 ## LLM endpoint (optional)
 
 Only needed when the runtime is to use a key rather than a sign-in: `pi`
-talking to a custom OpenAI-compatible endpoint, or a `claude` agent running on
+talking to a custom OpenAI-compatible endpoint, a `claude` agent running on
 an Anthropic key (the adapter reads `LLM_API_KEY` as `ANTHROPIC_API_KEY` and
-`LLM_BASE_URL` as `ANTHROPIC_BASE_URL`). Empty when the runtime uses a
+`LLM_BASE_URL` as `ANTHROPIC_BASE_URL`), or a `codex` agent on an OpenAI key
+(`OPENAI_API_KEY`, `OPENAI_BASE_URL`). Empty when the runtime uses a
 subscription login (`impi login` for pi, `impi runtime login <agent>` for a
-`claude` agent) — a key set here reaches every `claude` agent and wins over
-its sign-in, so a deployment whose pi agents need a key and whose `claude`
-agents sign in names the key per agent (`AGENTS_LLM_API_KEY__<AGENT>`)
-instead. These are forwarded into the runtime's subprocess env, not consumed
+`claude` or `codex` agent) — a key set here reaches every such agent. On
+`claude` it wins over the agent's sign-in; on `codex` the sign-in wins and the
+key is never used, which the start-up report warns about. So a deployment
+whose pi agents need a key and whose other agents sign in names the key per
+agent (`AGENTS_LLM_API_KEY__<AGENT>`) instead. These are forwarded into the runtime's subprocess env, not consumed
 by Python.
 
 | Variable | Default | Purpose |
@@ -149,7 +151,17 @@ A duplex WebSocket hub for your own programs — see
 Client services are dynamic keys (register with `impi ws add-service`):
 `WS_SERVICE_TOKEN__<NAME>` — the service's bearer token;
 `WS_SERVICE_AGENTS__<NAME>` — CSV allowlist of agents it may address
-(unset = every ws agent).
+(unset = every ws agent);
+`WS_SERVICE_DELTAS__<NAME>` — CSV of `text`, `thoughts`: the deltas the
+service may be granted when it speaks protocol 2 (the answer as the model
+writes it, the model's reasoning); unset or empty = none, another word stops
+the engine at start;
+`WS_SERVICE_ROOTS__<NAME>` — the folders a message of the service may name
+as the agent's working folder (`cwd`), absolute paths separated by `:` (`;`
+on Windows); unset = it may name none, a relative path stops the engine at
+start. The last two are read only for a service with a token, and only when
+the hub is built (some agent runs on `ws`) — so only then does a bad value
+stop the engine.
 
 ## http gateway (request/turn API)
 
@@ -168,7 +180,11 @@ behind someone else's server, a caller spread over several nodes; see
 Callers are dynamic keys (register with `impi http add-caller`):
 `HTTP_CALLER_TOKEN__<NAME>` — the program's bearer token;
 `HTTP_CALLER_AGENTS__<NAME>` — CSV allowlist of agents it may address
-(unset = every http agent). The program is trusted to say who its user is
+(unset = every http agent);
+`HTTP_CALLER_ROOTS__<NAME>` — the folders a turn's body may name as the
+agent's working folder (`cwd`), as for a ws service; read, and a relative
+path stops the engine at start, only when the http hub is built (some agent
+runs on `http`). The program is trusted to say who its user is
 (`X-User-Id`, `X-Username`); a deployment that needs the caller to prove it
 writes its own authenticator on the library.
 
@@ -295,15 +311,18 @@ See [tasks.md](tasks.md) for what a task is and how a missed run is handled.
 ## Runtimes
 
 An agent runs on the runtime its `agent.yaml` names (`runtime.kind`), or on
-the deployment's default. Two are here: `pi`, and `claude` — Claude Code
-through its ACP adapter ([runtime-notes.md](runtime-notes.md#claude-code-acp)).
+the deployment's default. Three are here: `pi`; `claude` — Claude Code
+through its ACP adapter ([runtime-notes.md](runtime-notes.md#claude-code-acp));
+and `codex` — OpenAI's Codex through its ACP adapter
+([runtime-notes.md](runtime-notes.md#codex-acp)).
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DEFAULT_RUNTIME` | `pi` | the runtime for an agent whose `agent.yaml` names none: `pi` or `claude`. `DEFAULT_PROVIDER`/`DEFAULT_MODEL` apply to agents on this runtime alone |
+| `DEFAULT_RUNTIME` | `pi` | the runtime for an agent whose `agent.yaml` names none: `pi`, `claude` or `codex`; a profile `impi agent add` or `create_agent` writes without a runtime starts with this runtime's scaffold. `DEFAULT_PROVIDER`/`DEFAULT_MODEL` apply to agents on this runtime alone |
 | `PI_BIN` | `pi` | path to the `pi` CLI (assumed on `PATH`) |
 | `CLAUDE_ACP_BIN` | `claude-agent-acp` | path to the Claude Code ACP adapter, the program a `claude` agent runs on (assumed on `PATH`; the engine image ships it). A `claude` agent signs in with `impi runtime login <agent>` or runs on `LLM_API_KEY` |
-| `RUNTIME_CONFINEMENT` | `conversation` | how far an agent's runtime process is confined with Landlock: `conversation`, `agent` or `off`. A confined process reads its profile and the skill library and writes only its own files, memory, the directories it shares (`runtime.shared_dirs`) and scratch space (`TMPDIR`, `HOME`); everything else — the engine's configuration, other agents, other processes' environments — is out of its reach. At `conversation` "its own" is one conversation's: a process sees neither another conversation's memory and attachments nor its process. At `agent` an agent's conversations share them. A `claude` agent's conversations share its home — every transcript and the sign-in — at every level: for it the boundary is the agent ([security.md](security.md#the-agents-process-and-the-engine)). At `conversation` a conversation's scratch space is cleared a day after its last process ended, and a scheduled run's when its process ends. Per agent: `runtime.confinement` in `agent.yaml` or `AGENTS_CONFINEMENT__<AGENT>`. The bundled `support` agent is `off` by default. A kernel without Landlock runs every process unconfined, with a warning at startup. |
+| `CODEX_ACP_BIN` | `codex-acp` | path to the Codex ACP adapter, the program a `codex` agent runs on (assumed on `PATH`; the engine image ships it, with the Codex CLI beside it). A `codex` agent signs in with `impi runtime login <agent>` (a ChatGPT account) or runs on `LLM_API_KEY` — not both: with both, Codex uses the sign-in |
+| `RUNTIME_CONFINEMENT` | `conversation` | how far an agent's runtime process is confined with Landlock: `conversation`, `agent` or `off`. A confined process reads its profile and the skill library and writes only its own files, memory, the directories it shares (`runtime.shared_dirs`) and scratch space (`TMPDIR`, `HOME`); everything else — the engine's configuration, other agents, other processes' environments — is out of its reach. At `conversation` "its own" is one conversation's: a process sees neither another conversation's memory and attachments nor its process. At `agent` an agent's conversations share them. A `claude` or `codex` agent's conversations share its home — every transcript and the sign-in — at every level: for it the boundary is the agent ([security.md](security.md#the-agents-process-and-the-engine)). At `conversation` a conversation's scratch space is cleared a day after its last process ended, and a scheduled run's when its process ends. Per agent: `runtime.confinement` in `agent.yaml` or `AGENTS_CONFINEMENT__<AGENT>`. The bundled `support` agent is `off` by default. A kernel without Landlock runs every process unconfined, with a warning at startup. |
 | `AGENTS_CONFINEMENT__<AGENT>` | — | that agent's confinement level, overriding its profile |
 | `RUNTIME_NETWORK_PORTS` | `443,80` | the TCP ports a confined process may connect to, at any address (CSV): the model's API and the web. The engine adds the ports of the services the process is pointed at by a URL in its environment — the tool server, the browser (`BROWSER_CDP_URL`), the secret broker (`SECRET_BROKER_URL`), a proxy (`HTTPS_PROXY`) — and a profile adds its own with `runtime.network_ports`. Every other TCP port is refused, and binding one always is — a process has nothing to listen for. UDP, and so DNS, is not touched. Empty = the network is not restricted. Needs Landlock ABI 4 (Linux 6.7); an older Landlock confines the files and leaves the network, and the startup log says so. |
 | `RUNTIME_EXTENSIONS` | `""` | which `AGENTS_PATH/_extensions/<name>/index.ts` load into every agent's runtime (CSV of directory names). Nothing loads for merely being present: the directory is writable by any agent with `write`, and an extension is code in every agent's process. The engine logs what is present but not named; `impi doctor` lists both; with agent containers, `impi agent sync` passes the names to each host |
@@ -383,6 +402,7 @@ Each number must be positive: one that is not stops the engine as its settings l
 | `TOOL_CREATE_AGENT_MATTERMOST_URL` | `""` | override; falls back to `MATTERMOST_URL` |
 | `TOOL_CREATE_AGENT_AGENTS_PATH` | `""` | override; falls back to `AGENTS_PATH` |
 | `TOOL_CREATE_AGENT_DOTENV_PATH` | `""` | override; falls back to `DOTENV_PATH` |
+| `TOOL_CREATE_AGENT_DEFAULT_RUNTIME` | `""` | override; falls back to `DEFAULT_RUNTIME` — which runtime's scaffold a profile created without a runtime starts with |
 
 ## Connected accounts
 

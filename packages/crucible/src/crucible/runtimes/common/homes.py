@@ -44,6 +44,18 @@ def skills_kit(root: Path, agent: str, kind: str) -> Path:
     return private_dir(root / agent / f"{kind}{SKILLS_KIT_SUFFIX}")
 
 
+def keep_only(directory: Path, names: Sequence[str]) -> None:
+    """Remove from ``directory`` every entry but the plain files or directories
+    named — a link by any name goes too, unlinked, not followed."""
+    for entry in directory.iterdir():
+        if entry.name in names and not entry.is_symlink():
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+
 def link_skills(skills_dir: Path, skills: Sequence[str]) -> None:
     """``skills_dir`` holds a link per skill in ``skills`` and nothing else:
     links left from an earlier profile go, and so does anything that is not

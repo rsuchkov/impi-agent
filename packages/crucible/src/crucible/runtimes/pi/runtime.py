@@ -33,7 +33,9 @@ from crucible.ports.agent.confinement import ProcessScopes
 from crucible.ports.agent.envelope import ENVELOPE_NOTE
 from crucible.ports.agent.runtime import (
     MODEL_PROXY_ENV,
+    NO_DELTAS,
     AgentProfile,
+    Deltas,
     PromptImage,
     RuntimeStats,
     SessionProofs,
@@ -294,6 +296,7 @@ class PiRuntime:
         on_event: EventCallback | None = None,
         cwd: str | None = None,
         images: Sequence[PromptImage] = (),
+        deltas: Deltas = NO_DELTAS,
     ) -> PiResult:
         pi_profile = require_pi_profile(profile)
         # One spelling of the key everywhere: what the process is told, what the
@@ -306,7 +309,7 @@ class PiRuntime:
             # the agent is running; sent to an idle agent it never starts a
             # turn and hangs until timeout.)
             return await session.prompt(
-                message, limits=_limits(pi_profile), images=images, on_event=on_event,
+                message, limits=_limits(pi_profile), images=images, on_event=on_event, deltas=deltas,
             )
 
         result = await self._pool.run(

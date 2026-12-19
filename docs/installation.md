@@ -104,7 +104,7 @@ The installer drops a small CLI into `~/.local/bin/impi`:
 | `impi escape <agent> [-- "prompt"]` | that agent's pi on this host, in your terminal (see below) |
 | `impi login` | pi subscription login inside the container |
 | `impi login --copy-auth [file]` | import `~/.pi/agent/auth.json` from a logged-in machine |
-| `impi runtime login <agent>` | sign a `claude` agent in — Claude Code's own login, kept in that agent's home on the data volume ([runtime-notes.md](runtime-notes.md#signing-in)) |
+| `impi runtime login <agent>` | sign a `claude` or `codex` agent in — Claude Code's or Codex's own login, kept in that agent's home on the data volume ([runtime-notes.md](runtime-notes.md#signing-in), [for Codex](runtime-notes.md#signing-in-to-codex)); in the container Codex's login asks you to type a code at the URL it prints |
 | `impi update [--yes]` | update to the newest release tag, rebuild, restart |
 | `impi doctor` | quick health checks, and the compose overlays it merged |
 | `impi uninstall` | remove containers (volumes only after a second confirmation; `~/.impi` is kept) |
@@ -119,7 +119,7 @@ support agent runs `impi doctor`, `impi start`, `impi agent sync` or
 `impi ward unlock --from …` itself instead of asking you to, and you watch every
 call. Any agent works, not only `support`; add `-- "a prompt"` for a one-shot
 answer instead of a session. It is pi's: an agent whose `runtime.kind` is
-`claude` has no terminal session yet, and the wrapper says so.
+`claude` or `codex` has no terminal session yet, and the wrapper says so.
 
 What carries over: the profile directory (`SYSTEM.md`, its own skills, any
 pi permission policy it ships), the shared skill library, the model and the

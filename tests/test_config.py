@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from crucible.config import Settings, _detect_lan_ip
+from crucible.ports.agent.runtime import Deltas
 from impi.config import ImpiSettings
 
 
@@ -140,6 +141,36 @@ def test_http_callers_are_read_like_ws_services(monkeypatch) -> None:
     callers = settings.http_callers()
     assert callers["my-app"] == ("tok", ("helper", "scribe"))
     assert callers["open"] == ("tok2", None)  # unset allowlist = every http agent
+
+
+def test_the_deltas_a_ws_service_may_be_granted_are_the_operators_to_say(monkeypatch) -> None:
+    monkeypatch.setenv("WS_SERVICE_TOKEN__DESK_APP", "t1")
+    monkeypatch.setenv("WS_SERVICE_DELTAS__DESK_APP", "text, thoughts")
+    monkeypatch.setenv("WS_SERVICE_TOKEN__CHAT", "t2")
+    monkeypatch.setenv("WS_SERVICE_DELTAS__CHAT", "text")
+    monkeypatch.setenv("WS_SERVICE_TOKEN__QUIET", "t3")
+    monkeypatch.setenv("WS_SERVICE_DELTAS__NOBODY", "text")  # no such service: not read
+    settings = _settings(dotenv_path="/dev/null")
+    assert settings.ws_service_deltas() == {
+        "desk-app": Deltas(text=True, thoughts=True), "chat": Deltas(text=True),
+    }
+    monkeypatch.setenv("WS_SERVICE_DELTAS__QUIET", "text,reasoning")
+    with pytest.raises(ValueError, match="WS_SERVICE_DELTAS__QUIET: reasoning is not one of text, thoughts"):
+        settings.ws_service_deltas()
+
+
+def test_the_roots_a_client_may_name_a_folder_within(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("WS_SERVICE_TOKEN__DESK", "t1")
+    monkeypatch.setenv("WS_SERVICE_ROOTS__DESK", f"{tmp_path / 'a'}{os.pathsep}{tmp_path / 'b'}{os.pathsep}")
+    monkeypatch.setenv("WS_SERVICE_TOKEN__OTHER", "t2")
+    monkeypatch.setenv("HTTP_CALLER_TOKEN__PORTAL", "t3")
+    monkeypatch.setenv("HTTP_CALLER_ROOTS__PORTAL", str(tmp_path))
+    settings = _settings(dotenv_path="/dev/null")
+    assert settings.ws_service_roots() == {"desk": (str(tmp_path / "a"), str(tmp_path / "b"))}
+    assert settings.http_caller_roots() == {"portal": (str(tmp_path),)}
+    monkeypatch.setenv("WS_SERVICE_ROOTS__OTHER", "relative/dir")
+    with pytest.raises(ValueError, match="WS_SERVICE_ROOTS__OTHER: a root must be an absolute path"):
+        settings.ws_service_roots()
 
 
 def test_the_secret_sits_between_the_public_url_and_the_endpoint() -> None:
@@ -450,11 +481,13 @@ def test_memory_lives_under_sessions_and_the_former_directory_is_named_only_by_d
 def test_the_default_runtime_is_one_of_the_runtimes_there_are(tmp_path: Path) -> None:
     assert _settings(default_runtime="pi").default_runtime == "pi"
     assert _settings(default_runtime=" Claude ").default_runtime == "claude"
-    with pytest.raises(ValidationError, match="DEFAULT_RUNTIME: 'codex' is not one of pi, claude"):
-        _settings(default_runtime="codex")
+    assert _settings(default_runtime="codex").default_runtime == "codex"
+    with pytest.raises(ValidationError, match="DEFAULT_RUNTIME: 'hermes' is not one of pi, claude, codex"):
+        _settings(default_runtime="hermes")
     # The adapters' homes live beside the conversation memory, in the data directory.
     settings = _settings(data_dir=str(tmp_path / "data"))
     assert settings.resolved_homes_dir == tmp_path / "data" / "homes"
     # The binaries' defaults, read off the fields: a local .env may point either elsewhere.
     fields = type(settings).model_fields
     assert fields["claude_acp_bin"].default == "claude-agent-acp" and fields["pi_bin"].default == "pi"
+    assert fields["codex_acp_bin"].default == "codex-acp"

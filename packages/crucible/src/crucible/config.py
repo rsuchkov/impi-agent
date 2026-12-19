@@ -22,6 +22,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from crucible.ports.agent.confinement import check_confinement_level
 from crucible.ports.agent.inherited_env import check_inherited_env
 from crucible.ports.agent.model_ref import check_model_ref, check_provider_has_model
+from crucible.ports.agent.runtime import Deltas
 from crucible.ports.chat.gateway import (
     DM_REPLIES,
     GATEWAY_DELEGATION,
@@ -76,6 +77,12 @@ def _seconds_by_gateway(raw: str) -> dict[str, int]:
 # How a model upstream takes the token: ``bearer`` is ``Authorization: Bearer``;
 # any other word is the header the token goes in as it is (``x-api-key``).
 AUTH_BEARER = "bearer"
+
+
+# The deltas a ws service may be allowed (WS_SERVICE_DELTAS__<NAME>).
+DELTAS_TEXT = "text"
+DELTAS_THOUGHTS = "thoughts"
+DELTAS_WORDS = (DELTAS_TEXT, DELTAS_THOUGHTS)
 
 
 @dataclass(frozen=True)
@@ -260,11 +267,13 @@ _DEADLINE_MARGIN_S = 30.0
 
 
 # The runtimes an agent may run on, as ``runtime.kind`` and ``DEFAULT_RUNTIME``
-# spell them: pi, and Claude Code through its ACP adapter. The application maps
-# each word to its driver, in the one module of its own that names them.
+# spell them: pi, and Claude Code and Codex through their ACP adapters. The
+# application maps each word to its driver, in the one module of its own that
+# names them.
 RUNTIME_PI = "pi"
 RUNTIME_CLAUDE = "claude"
-RUNTIME_KINDS = (RUNTIME_PI, RUNTIME_CLAUDE)
+RUNTIME_CODEX = "codex"
+RUNTIME_KINDS = (RUNTIME_PI, RUNTIME_CLAUDE, RUNTIME_CODEX)
 
 
 class Settings(BaseSettings):
@@ -484,10 +493,12 @@ class Settings(BaseSettings):
     # here, the drivers behind them by the application.
     default_runtime: str = RUNTIME_PI
     # pi CLI (@earendil-works/pi-coding-agent), assumed on PATH: the path to
-    # its binary. The same for the ACP adapter Claude Code is run through
-    # (``claude-agent-acp``, from the package of that name).
+    # its binary. The same for the ACP adapters Claude Code and Codex are run
+    # through (``claude-agent-acp`` and ``codex-acp``, from the packages of
+    # those names).
     pi_bin: str = "pi"
     claude_acp_bin: str = "claude-agent-acp"
+    codex_acp_bin: str = "codex-acp"
     # Where conversation memory lives: default {data_dir}/sessions — a directory
     # per agent, one per conversation in it.
     runtime_session_dir: str = ""
@@ -971,11 +982,53 @@ class Settings(BaseSettings):
         HTTP_CALLER_AGENTS__<NAME> — the same shape as the ws services."""
         return self._dynamic_callers("HTTP_CALLER_TOKEN__", "HTTP_CALLER_AGENTS__")
 
-    def _dynamic_callers(
-        self, token_prefix: str, agents_prefix: str
-    ) -> dict[str, tuple[str, tuple[str, ...] | None]]:
+    def ws_service_deltas(self) -> dict[str, Deltas]:
+        """The deltas each ws service may be granted when its hello asks:
+        WS_SERVICE_DELTAS__<NAME> (CSV of ``text``, ``thoughts``; env or .env)
+        — the text as the model writes it, the model's reasoning as it thinks.
+        Unset or empty = none: off unless the operator says. Only services
+        with a token are read. ValueError, naming the key, for another word."""
+        allowed: dict[str, Deltas] = {}
+        for name, suffix, _token in self._registered_callers("WS_SERVICE_TOKEN__"):
+            key = f"WS_SERVICE_DELTAS__{suffix}"
+            words = set(self._csv_override(key) or ())
+            unknown = sorted(words - set(DELTAS_WORDS))
+            if unknown:
+                raise ValueError(f"{key}: {', '.join(unknown)} is not one of {', '.join(DELTAS_WORDS)}")
+            if words:
+                allowed[name] = Deltas(text=DELTAS_TEXT in words, thoughts=DELTAS_THOUGHTS in words)
+        return allowed
+
+    def ws_service_roots(self) -> dict[str, tuple[str, ...]]:
+        """The folders a ws service's message may name for the agent to work
+        in (``cwd``): WS_SERVICE_ROOTS__<NAME>, absolute paths separated by
+        the system's path separator (``:``; ``;`` on Windows). Unset = the
+        service may name none. ValueError, naming the key, for a relative one."""
+        return self._roots("WS_SERVICE_TOKEN__", "WS_SERVICE_ROOTS__")
+
+    def http_caller_roots(self) -> dict[str, tuple[str, ...]]:
+        """The same for an http caller's turn body: HTTP_CALLER_ROOTS__<NAME>."""
+        return self._roots("HTTP_CALLER_TOKEN__", "HTTP_CALLER_ROOTS__")
+
+    def _roots(self, token_prefix: str, roots_prefix: str) -> dict[str, tuple[str, ...]]:
+        roots: dict[str, tuple[str, ...]] = {}
+        for name, suffix, _token in self._registered_callers(token_prefix):
+            key = f"{roots_prefix}{suffix}"
+            paths = tuple(p.strip() for p in (self._override(key) or "").split(os.pathsep) if p.strip())
+            relative = [p for p in paths if not Path(p).is_absolute()]
+            if relative:
+                raise ValueError(f"{key}: a root must be an absolute path, not {relative[0]!r}")
+            if paths:
+                roots[name] = paths
+        return roots
+
+    def _registered_callers(self, token_prefix: str) -> list[tuple[str, str, str]]:
+        """(name, key suffix, token) of every service or caller registered
+        under ``token_prefix`` with a token: the name is the suffix
+        lower-cased with '_' back to '-' (mirroring the agent-key transform).
+        ValueError, naming the key, for a name with ':'."""
         merged = {**self._dotenv, **os.environ}
-        callers: dict[str, tuple[str, tuple[str, ...] | None]] = {}
+        registered: list[tuple[str, str, str]] = []
         for key, token in merged.items():
             if not key.startswith(token_prefix) or not token:
                 continue
@@ -986,6 +1039,14 @@ class Settings(BaseSettings):
                 # conversation key (`realm:conversation`): a colon in it
                 # would make the key unreadable from the other end.
                 raise ValueError(f"{key}: a caller's name must not contain ':'")
+            registered.append((name, suffix, token))
+        return registered
+
+    def _dynamic_callers(
+        self, token_prefix: str, agents_prefix: str
+    ) -> dict[str, tuple[str, tuple[str, ...] | None]]:
+        callers: dict[str, tuple[str, tuple[str, ...] | None]] = {}
+        for name, suffix, token in self._registered_callers(token_prefix):
             raw_allow = self._override(f"{agents_prefix}{suffix}")
             allow = (
                 None

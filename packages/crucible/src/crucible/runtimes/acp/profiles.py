@@ -19,10 +19,7 @@ from crucible.ports.agent import AgentProfile, AgentSpec
 from crucible.ports.agent.runtime import MODEL_PROXY_ENV
 from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S, SYSTEM_PROMPT_OVERRIDE
 from crucible.ports.tool_service import ToolDoor
-
-# The one model provider this runtime calls. ``runtime.provider`` may name it
-# or say nothing; anything else is another runtime's.
-PROVIDER = "anthropic"
+from crucible.runtimes.acp.adapters import Adapter
 
 # Thinking levels the port names that this runtime has no setting for: its
 # effort starts at low, and "off" would promise what the model does not do.
@@ -34,6 +31,9 @@ class AcpProfile:
     name: str
     config_dir: Path  # the agent's own directory: SYSTEM.md, skills/, the process's cwd
     adapter: str  # which adapter runs it (``Adapter.kind``)
+    # The one model provider that adapter calls (``Adapter.provider``): what a
+    # model named ``provider/model`` for a conversation must be of.
+    provider: str
     timeout: float
     # The unified capability allowlist in the port's words: built-in tool
     # names (read/bash/edit/write/...) the adapter translates into its own,
@@ -73,19 +73,20 @@ class AcpProfile:
     tool_door: ToolDoor | None = None
 
 
-def build_acp_profile(spec: AgentSpec, *, adapter: str) -> AcpProfile:
-    """Map a neutral ``AgentSpec`` onto this driver's profile, or raise
-    ValueError naming what the spec asks for that this runtime has not: a
-    setting silently dropped would run the agent other than its profile says.
-    Per-agent env (the model key one agent answers with) is layered on at the
-    composition root."""
-    refused = refusals(spec)
+def build_acp_profile(spec: AgentSpec, *, adapter: Adapter) -> AcpProfile:
+    """Map a neutral ``AgentSpec`` onto this driver's profile for ``adapter``,
+    or raise ValueError naming what the spec asks for that this runtime has
+    not: a setting silently dropped would run the agent other than its
+    profile says. Per-agent env (the model key one agent answers with) is
+    layered on at the composition root."""
+    refused = refusals(spec, adapter)
     if refused:
         raise ValueError(f"agent {spec.name}: " + "; ".join(refused))
     return AcpProfile(
         name=spec.name,
         config_dir=spec.profile_dir,
-        adapter=adapter,
+        adapter=adapter.kind,
+        provider=adapter.provider,
         timeout=spec.timeout,
         tools=spec.tools,
         skills=spec.skills,
@@ -98,12 +99,15 @@ def build_acp_profile(spec: AgentSpec, *, adapter: str) -> AcpProfile:
     )
 
 
-def refusals(spec: AgentSpec) -> list[str]:
-    """What of ``spec`` this runtime cannot honour, each in a sentence the
-    profile's author acts on. Empty when the spec fits."""
+def refusals(spec: AgentSpec, adapter: Adapter) -> list[str]:
+    """What of ``spec`` this runtime, on ``adapter``, cannot honour, each in a
+    sentence the profile's author acts on: what no adapter here does, then
+    what this one does not (``Adapter.refusals``). Empty when the spec fits."""
     found: list[str] = []
-    if spec.provider and spec.provider != PROVIDER:
-        found.append(f"runtime.provider {spec.provider!r}: this runtime calls {PROVIDER} alone (leave it out, or name it)")
+    if spec.provider and spec.provider != adapter.provider:
+        found.append(
+            f"runtime.provider {spec.provider!r}: this runtime calls {adapter.provider} alone (leave it out, or name it)"
+        )
     if spec.loop_guard is not None:
         found.append("runtime.loop_guard is not available on this runtime")
     if spec.fallback_models:
@@ -114,7 +118,7 @@ def refusals(spec: AgentSpec) -> list[str]:
         found.append(f"runtime.thinking {spec.thinking!r} is not available on this runtime (low and above are)")
     if spec.models:
         found.append("runtime.models is not available on this runtime")
-    return found
+    return found + adapter.refusals(spec)
 
 
 def require_acp_profile(profile: AgentProfile) -> AcpProfile:
@@ -153,8 +157,8 @@ def narrow_acp_profile(
         provider, _, name = model.partition("/")
         if env and MODEL_PROXY_ENV in env:
             raise ValueError(f"model {model!r} is called through the engine's proxy, which this runtime does not use yet")
-        if provider != PROVIDER:
-            raise ValueError(f"model {model!r}: this runtime calls {PROVIDER} alone")
+        if provider != base.provider:
+            raise ValueError(f"model {model!r}: this runtime calls {base.provider} alone")
         base = dataclasses.replace(base, model=name)
     if tools is not None:
         allowed = set(tools)
@@ -176,6 +180,7 @@ def spawn_fingerprint(profile: AcpProfile) -> str:
     baked = {
         "config_dir": str(profile.config_dir),
         "adapter": profile.adapter,
+        "provider": profile.provider,
         "tools": list(profile.tools),
         "skills": list(profile.skills),
         "model": profile.model,

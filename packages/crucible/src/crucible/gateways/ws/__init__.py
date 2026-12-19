@@ -3,10 +3,12 @@
 A service (the user's own program) dials the engine's WsHub, authenticates
 with its service token, and exchanges JSON frames: ``message`` in (addressed
 to any allowed agent, keyed by the service's own conversation id), ``reply``/
-``notice`` out, ``agents`` for discovery. See docs/ws-gateway.md for the
-protocol.
+``notice`` out, ``agents`` for discovery — protocol 1. A service that opens
+with ``hello`` (protocol 2) follows its turns whole instead: journal events,
+deltas, catch-up, live cards. See docs/ws-gateway.md for the protocol.
 
 events.py  — pure frame normalization + conversation namespacing
+turns.py   — the conversations' journals for services that follow their turns
 hub.py     — the aiohttp WebSocket server shared by all services/agents
 client.py  — ChatClient over the hub (one per agent)
 gateway.py — per-agent lifecycle shim (identity + park-until-stop)

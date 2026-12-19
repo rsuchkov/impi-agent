@@ -24,24 +24,17 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from crucible.gateways.http.journal import (
+from crucible.gateways.journal import (
     EV_NOTICE,
-    EV_PROGRESS,
-    EV_TOOL_AWAITING,
-    EV_TOOL_FINISHED,
-    EV_TOOL_STARTED,
     EV_TURN_FINISHED,
     EV_TURN_STARTED,
+    JOURNAL_RETENTION_S,
+    STARTED_BY_CALLER,
     STATUS_DONE,
     STATUS_FAILED,
     TurnJournal,
+    journal_call_event,
     now_iso,
-)
-from crucible.ports.agent.events import (
-    CallAwaiting,
-    TextProgress,
-    ToolFinished,
-    ToolStarted,
 )
 from crucible.ports.chat.flow import Joined, TurnOutcome
 from crucible.ports.chat.gateway import GATEWAY_HTTP
@@ -52,11 +45,6 @@ from crucible.ports.owed_notices import OwedNotice, OwedNotices
 from crucible.ports.traces import TraceRecord, Traces, TurnCalls, encode_calls
 
 logger = logging.getLogger(__name__)
-
-# Who opened a turn, on its first journal event: the caller's message, or the
-# engine by itself (a scheduled task, an event the application reported).
-STARTED_BY_CALLER = "caller"
-STARTED_BY_ENGINE = "engine"
 
 # Which outcomes count as the turn having worked. The names travel to the
 # client lower-cased (`replied`, `timeout`, …) and are part of the contract.
@@ -147,23 +135,7 @@ class _Trace:
     def on_event(self, event: object) -> None:
         if self._turn is None:
             return
-        changed = self._turn.calls.on_event(event)
-        if isinstance(event, ToolStarted):
-            self._turn.journal.emit(
-                EV_TOOL_STARTED, callId=event.call_id, tool=event.tool, caption=event.caption
-            )
-        elif isinstance(event, TextProgress):
-            self._turn.journal.emit(EV_PROGRESS, text=event.text)
-        elif isinstance(event, ToolFinished):
-            self._turn.journal.emit(
-                EV_TOOL_FINISHED, callId=event.call_id, tool=event.tool, ok=not event.is_error
-            )
-        elif isinstance(event, CallAwaiting):
-            waiting = self._turn.calls.awaiting
-            if changed and waiting is not None:  # names a running call; one that does not is not news
-                self._turn.journal.emit(
-                    EV_TOOL_AWAITING, callId=waiting.call_id, tool=waiting.tool, caption=waiting.caption
-                )
+        journal_call_event(self._turn.journal, self._turn.calls, event)
 
     async def end(self, *, interrupted: bool = False) -> None:
         # The ending itself is reported from the outcome (`finish`); here the
@@ -211,7 +183,7 @@ class InMemoryHeldCards:
 
 class HttpTurns:
     def __init__(
-        self, *, journal_retention_s: float = 600.0, remembered: int = 10_000,
+        self, *, journal_retention_s: float = JOURNAL_RETENTION_S, remembered: int = 10_000,
         cards: HeldCards | None = None, traces: Traces | None = None,
         notices: OwedNotices | None = None, owed_retention_s: float = 86_400.0,
     ) -> None:
@@ -258,7 +230,7 @@ class HttpTurns:
         turn_id = turn_id or uuid.uuid4().hex
         turn = Turn(
             id=turn_id, agent=agent, conversation=conversation, owner=owner,
-            client_message_id=client_message_id, journal=TurnJournal(turn_id),
+            client_message_id=client_message_id, journal=TurnJournal(),
             started_by=started_by,
         )
         turn.started_at = asyncio.get_running_loop().time()

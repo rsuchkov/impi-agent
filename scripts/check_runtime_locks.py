@@ -2,7 +2,7 @@
 
 The engine image installs its runtimes from ``deploy/<runtime>/package.json``
 and the lockfile beside it (``npm ci --ignore-scripts``): pi and the browser
-tool from ``deploy/pi``, the Claude Code ACP adapter from ``deploy/acp``. Run by
+tool from ``deploy/pi``, the Claude Code and Codex ACP adapters from ``deploy/acp``. Run by
 ``make pi-lock`` / ``make acp-lock`` after a refresh and by the test suite: a
 lock that lags its manifest makes ``npm ci`` fail at image build, which is
 late; a lock entry with no integrity hash is a package npm would install

@@ -6,7 +6,10 @@ a platform with a view of its own gets that. One flow, one ``tracer`` — so an
 agent reached through several gateways hands the flow a ``TracerByGateway``,
 which picks the tracer by the gateway the turn came through. By the gateway's
 name, never by the type of the chat client: an application that wraps its
-client is still answered right.
+client is still answered right. A gateway named with None gets no trace at
+all, the default notwithstanding — one whose turns a client follows itself
+(``AgentFlow(followers=)``, picked by the gateway's name the same way) and
+would otherwise be drawn a widget beside them.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ class NoTrace:
 
 
 class TracerByGateway:
-    def __init__(self, by_gateway: Mapping[str, TurnTracer], default: TurnTracer | None = None) -> None:
+    def __init__(self, by_gateway: Mapping[str, TurnTracer | None], default: TurnTracer | None = None) -> None:
         self._by_gateway = dict(by_gateway)
         self._default = default
 

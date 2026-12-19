@@ -54,7 +54,7 @@ class FakeRuntime:
         self._error = error
 
     async def run_stateful(
-        self, profile, session_id, message, *, on_event=None, cwd=None, images=()
+        self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None
     ):
         self.calls.append((session_id, message))
         self.profiles.append(profile)
@@ -136,7 +136,7 @@ class ScriptedRuntime(FakeRuntime):
         super().__init__()
         self._texts = list(texts)
 
-    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
         self.calls.append((session_id, message))
         self.cwds = [*getattr(self, "cwds", []), cwd]
         return PiResult(text=self._texts.pop(0))
@@ -1065,14 +1065,14 @@ class _StreamingRuntime(FakeRuntime):
         self.listeners: list[object] = []
 
     async def run_stateful(
-        self, profile, session_id, message, *, on_event=None, cwd=None, images=()
+        self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None
     ):
         self.listeners.append(on_event)
         if on_event is not None:
             for event in self._events:
                 on_event(event)
         return await super().run_stateful(
-            profile, session_id, message, on_event=on_event, cwd=cwd, images=images
+            profile, session_id, message, on_event=on_event, cwd=cwd, images=images, deltas=deltas
         )
 
 
@@ -1838,11 +1838,11 @@ async def test_each_model_call_says_what_the_model_was_called_with(tmp_path: Pat
             self.events.append(event)
 
     class _Answering(FakeRuntime):
-        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
             assert on_event is not None
             on_event(ModelCallEnded(index=0, model="openai/gpt-5.5", stop_reason="toolUse", duration_s=0.1))
             on_event(ModelCallEnded(index=1, model="other/backup", stop_reason="stop", duration_s=0.1))
-            return await super().run_stateful(profile, session_id, message, on_event=on_event, cwd=cwd, images=images)
+            return await super().run_stateful(profile, session_id, message, on_event=on_event, cwd=cwd, images=images, deltas=deltas)
 
     telemetry = _Telemetry()
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
@@ -2166,11 +2166,11 @@ async def test_the_turn_already_knows_the_speakers_gateway_on_the_first_turn(tmp
     seen: list[tuple[str, str]] = []
 
     class _Runtime(FakeRuntime):
-        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
             record = await store.get_by_runtime_session(session_id)
             assert record is not None
             seen.append((record.last_user_id, record.last_gateway))
-            return await super().run_stateful(profile, session_id, message, on_event=on_event, cwd=cwd, images=images)
+            return await super().run_stateful(profile, session_id, message, on_event=on_event, cwd=cwd, images=images, deltas=deltas)
 
     flow = AgentFlow(_Runtime(), PROFILE, store, agent_name="assistant")
     first = IncomingMessage(
@@ -2278,11 +2278,11 @@ async def test_a_turn_is_reported_as_data_for_whoever_counts(tmp_path: Path) -> 
     class _Answering(FakeRuntime):
         """A runtime whose turn is two answers of the model, with a tool call between."""
 
-        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
             assert on_event is not None
             on_event(ModelCallEnded(index=0, model="openai/gpt-5.5", usage=TokenUsage(input=6, output=2, total=8), stop_reason="toolUse", duration_s=0.4))
             on_event(ModelCallEnded(index=1, model="openai/gpt-5.5", usage=TokenUsage(input=4, output=3, total=7, cost_usd=0.0002), stop_reason="stop", duration_s=0.6))
-            return await super().run_stateful(profile, session_id, message, on_event=on_event, cwd=cwd, images=images)
+            return await super().run_stateful(profile, session_id, message, on_event=on_event, cwd=cwd, images=images, deltas=deltas)
 
     usage = TokenUsage(input=10, output=5, total=15, cost_usd=0.0002)
     runtime = _Answering(result=PiResult(text="answer", tool_calls=["read"], model="openai/gpt-5.5", stop_reason="stop", usage=usage))
@@ -2373,7 +2373,7 @@ async def test_a_person_stops_the_turn_and_the_next_one_is_told(tmp_path: Path) 
             self.cancelled: list[str] = []
             self.ended = asyncio.Event()
 
-        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
             self.calls.append((session_id, message))
             self.started.set()
             await self.ended.wait()  # until cancelled
@@ -2426,7 +2426,7 @@ async def test_a_person_stops_the_turn_and_the_next_one_is_told(tmp_path: Path) 
     # A runtime that words the interruption as an error: still the person's stop.
     runtime.ended.clear()
 
-    async def failing(profile, session_id, message, *, on_event=None, cwd=None, images=()):
+    async def failing(profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
         runtime.started.set()
         await runtime.ended.wait()
         raise PiProcessError("aborted by request")
@@ -2509,7 +2509,7 @@ async def test_a_stop_finds_the_turn_by_the_address_its_gateway_knows_and_only_a
             self.interrupts = interrupts
             self.raises = raises
 
-        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
             self.calls.append((session_id, message))
             self.started.set()
             await self.ended.wait()
@@ -2632,7 +2632,7 @@ async def test_a_stop_finds_the_turn_by_the_thread_or_the_channel_the_anchor_car
             self.started = asyncio.Event()
             self.ended = asyncio.Event()
 
-        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
             self.started.set()
             await self.ended.wait()
             return PiResult(text="cut")
@@ -2694,7 +2694,7 @@ async def test_a_stop_in_a_channel_does_not_reach_a_thread_of_it(tmp_path: Path)
             self.started = asyncio.Event()
             self.ended = asyncio.Event()
 
-        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
             self.started.set()
             await self.ended.wait()
             return PiResult(text="done")
@@ -3076,7 +3076,7 @@ class _Steerable(FakeRuntime):
     def stats(self):
         raise AssertionError("not asked here")
 
-    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
         from crucible.ports.agent.events import Answered, MessageRead
 
         self.calls.append((session_id, message))
@@ -3290,7 +3290,7 @@ async def test_a_stop_is_the_turns_persons_word_alone(tmp_path: Path) -> None:
             self.cancelled: list[str] = []
             self.ended = asyncio.Event()
 
-        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
             self.calls.append((session_id, message))
             self.started.set()
             await self.ended.wait()
@@ -3344,10 +3344,10 @@ async def test_the_agents_a_conversation_may_ask_ride_on_the_turns_scope(tmp_pat
             self.turns = turns
             self.seen: list = []
 
-        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=()):
+        async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
             scope = self.turns.current(session_id)
             self.seen.append(scope.agents if scope is not None else "no scope")
-            return await super().run_stateful(profile, session_id, message, on_event=on_event, cwd=cwd, images=images)
+            return await super().run_stateful(profile, session_id, message, on_event=on_event, cwd=cwd, images=images, deltas=deltas)
 
     turns = TurnRegistry()
     runtime = _Looking(turns)

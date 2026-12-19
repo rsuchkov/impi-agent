@@ -47,10 +47,12 @@ from crucible.ports.agent.events import (
     Answered,
     MessageRead,
     ModelCallEnded,
+    TextDelta,
+    ThoughtDelta,
     ToolFinished,
     ToolStarted,
 )
-from crucible.ports.agent.runtime import TokenUsage
+from crucible.ports.agent.runtime import NO_DELTAS, TokenUsage
 from crucible.ports.attachments import FileKeeper, ReceivedFiles
 from crucible.ports.chat.client import ChatClient, ConversationView, WhisperedNotices
 from crucible.ports.chat.context import ContextSource, HistorySource
@@ -75,6 +77,7 @@ from crucible.ports.entitlement import (
     ModelNotAllowed,
     shared_entitlement,
 )
+from crucible.ports.following import FollowedTurn, TurnFollower
 from crucible.ports.telemetry import (
     CONTENT_LEVELS,
     CONTENT_NONE,
@@ -224,6 +227,14 @@ STOPPED_NOTE = (
 )
 
 
+async def _end_followed(followed: "FollowedTurn", outcome: TurnOutcome) -> None:
+    """Tell the client following the turn how it ended — never at the turn's expense."""
+    try:
+        await followed.end(outcome)
+    except Exception:  # noqa: BLE001 - a follower's trouble must not cost the turn
+        logger.warning("the client following a turn could not be told it ended", exc_info=True)
+
+
 async def _set_busy(view: ConversationView, ref: ConversationRef, busy: bool) -> None:
     """The platform's view of the conversation, told and never waited on to
     succeed: an indicator that fails to light must not cost the turn, nor may
@@ -361,6 +372,7 @@ class AgentFlow:
         history_message_max_chars: int = DEFAULT_HISTORY_MESSAGE_MAX_CHARS,
         can_read_messages: Callable[[str], bool] | None = None,
         tracer: TurnTracer | None = None,
+        followers: Mapping[str, TurnFollower] | None = None,
         turns: TurnBinding | None = None,
         flag_notices: Mapping[str, str] | None = None,
         after_turn: Callable[[AfterTurn], Awaitable[None]] | None = None,
@@ -397,6 +409,10 @@ class AgentFlow:
         self._sessions = sessions
         self._agent_name = agent_name
         self._tracer = tracer
+        # Who follows a turn as it runs, by the gateway it came through — by
+        # the gateway's name, as the tracer is picked, never by the type of
+        # the chat client. A gateway with none is followed by nobody.
+        self._followers = dict(followers or {})
         self._telemetry_content = telemetry_content
         # The tools whose call puts something in front of a person (a widget, a
         # form, a panel, a file, a message — ``speaks_to_user`` or
@@ -574,6 +590,22 @@ class AgentFlow:
             # The conversation is one person's own — a direct message, one kept
             # per author — which the tools that act as the person go by.
             facts.scope = replace(facts.scope, attributes={**facts.scope.attributes, ONE_PERSONS_ATTRIBUTE: "1"})
+        # A client that follows the conversation's turns is told of this one
+        # from here — a turn not admitted included — to its end.
+        follower = self._followers.get(anchor.gateway)
+        followed = follower.follow(anchor, facts.scope.turn_id) if follower is not None else None
+        outcome = TurnOutcome.ERROR
+        try:
+            outcome = await self._admitted_turn(fresh, anchor, key, record, created, chat, facts, started, followed)
+        finally:
+            if followed is not None:
+                await _end_followed(followed, outcome)
+        return outcome
+
+    async def _admitted_turn(
+        self, fresh: list[IncomingMessage], anchor: IncomingMessage, key: str, record: SessionRecord,
+        created: bool, chat: ChatClient, facts: _TurnFacts, started: float, followed: FollowedTurn | None,
+    ) -> TurnOutcome:
         refused = await self._first_not_admitted(fresh, chat) if self._admission is not None else None
         if refused is not None:
             # Nothing ran: no prompt, no process, no reaction. Each person not
@@ -597,7 +629,7 @@ class AgentFlow:
         for address in addresses:
             self._active_at.setdefault(address, facts)
         try:
-            outcome = await self._turn(fresh, anchor, record, created, chat, facts)
+            outcome = await self._turn(fresh, anchor, record, created, chat, facts, followed)
         finally:
             self._settle_joined(facts)
             self._active.pop(key, None)
@@ -861,6 +893,7 @@ class AgentFlow:
         created: bool,
         chat: ChatClient,
         facts: _TurnFacts,
+        followed: FollowedTurn | None = None,
     ) -> TurnOutcome:
         if created and self._control is not None and await self._control.drop_session(
             self._agent_name, record.runtime_session_id,
@@ -961,7 +994,10 @@ class AgentFlow:
         interrupted = True  # until the runtime hands back a result
         log = _TurnLog()
         names = await self._file_names(record.conversation_id)
-        observer = self._observer(trace, log, names, anchor, record.conversation_id, facts, fresh, chat)
+        observer = self._observer(trace, log, names, anchor, record.conversation_id, facts, fresh, chat, followed)
+        # Deltas only for a client that follows the turn and asked for them:
+        # every other turn asks none, and its runtime sends none.
+        deltas = followed.deltas if followed is not None else NO_DELTAS
         # The anchor's scope is the turn's: a batch is one turn, and the newest
         # message is the one whose credentials are freshest. Where the anchor
         # is answered is the turn's too — a card or a widget posted for the
@@ -980,7 +1016,7 @@ class AgentFlow:
             async with bound:
                 result = await self._runtime.run_stateful(
                     profile, record.runtime_session_id, prompt, images=images, on_event=observer,
-                    cwd=anchor.cwd or None,
+                    cwd=anchor.cwd or None, deltas=deltas,
                 )
                 if anchor.output_schema is not None and not facts.stopped:
                     # Held to the shape the caller asked for: once more, with
@@ -992,7 +1028,7 @@ class AgentFlow:
                                     record.runtime_session_id, miss.why)
                         result = await self._runtime.run_stateful(
                             profile, record.runtime_session_id, self._reshape_prompt(anchor.output_schema, miss.why),
-                            on_event=observer, cwd=anchor.cwd or None,
+                            on_event=observer, cwd=anchor.cwd or None, deltas=deltas,
                         )
             interrupted = False
             facts.result = result
@@ -1113,6 +1149,7 @@ class AgentFlow:
     def _observer(
         self, trace: ActiveTrace | None, log: _TurnLog, names: Mapping[str, str],
         anchor: IncomingMessage, key: str, facts: _TurnFacts, fresh: list[IncomingMessage], chat: ChatClient,
+        followed: FollowedTurn | None = None,
     ) -> EventCallback:
         """The runtime's events, captioned on their way to the trace and noted
         in the turn's own log. A tool call that the runtime reported without a
@@ -1121,11 +1158,18 @@ class AgentFlow:
         the flow tells the next turn when this one is cut short. A path among
         the arguments that is a file the person sent is captioned by the name
         they gave it (``names``): the caption is for them. Each answer of the
-        model is told to the telemetry as the turn's (``ModelCalled``)."""
+        model is told to the telemetry as the turn's (``ModelCalled``). A
+        client following the turn is told every event after the trace — and
+        alone told the deltas: the text as it is written, the reasoning, go
+        to nothing else, not the trace, the log or the telemetry."""
         captions = self._captions
         telemetry = self._telemetry
 
         def on_event(event: AgentEvent) -> None:
+            if isinstance(event, (TextDelta, ThoughtDelta)):
+                if followed is not None:
+                    followed.on_event(event)
+                return
             if isinstance(event, ModelCallEnded) and telemetry is not None:
                 self._tell_answer(anchor, key, facts, event)
             if isinstance(event, MessageRead):
@@ -1141,6 +1185,8 @@ class AgentFlow:
             log.record(event)
             if trace is not None:
                 trace.on_event(event)
+            if followed is not None:
+                followed.on_event(event)
 
         return on_event
 

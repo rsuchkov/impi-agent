@@ -122,9 +122,12 @@ def test_a_task_can_be_handed_on_wherever_a_card_can_be_answered() -> None:
     # The engine carries the task, so a caller's panel may hand one on — the card is a journal event there.
     http_handle = factory.create("assistant", GatewayConfig(kind="http"))
     assert http_handle is not None and http_handle.denied_caps == {CAP_WIDGETS, CAP_FORMS}  # those still need a chat
-    # Nothing on the ws transport answers a card, and the task is confirmed every time.
+    # Which protocol a service speaks is known only once it connects, and a
+    # protocol-1 service answers no card: no task is handed on from ws.
     ws_handle = factory.create("assistant", GatewayConfig(kind="ws"))
     assert ws_handle is not None and ws_handle.denied_caps == {CAP_DELEGATION}
+    # The ws client follows the agent's turns for a protocol-2 service; nobody follows http's.
+    assert ws_handle.follower is ws_handle.chat and http_handle.follower is None
 
 
 async def test_the_reply_format_reaches_the_slack_client_and_the_text_way_is_said_to_be_deprecated(caplog) -> None:

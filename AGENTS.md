@@ -102,9 +102,9 @@ duplicate architecture here.
 
 - **Runtime-neutral core.** Everything in `crucible` is neutral unless it is
   a runtime's driver or the settings boundary: `runtimes/pi/`, `runtimes/acp/`
-  (Claude Code through its ACP adapter, and any program speaking the protocol),
-  and the knobs in `config.py` that name the runtimes (`pi_bin`,
-  `claude_acp_bin`, the `RUNTIME_*` words). What the drivers
+  (Claude Code and Codex through their ACP adapters, and any program speaking
+  the protocol), and the knobs in `config.py` that name the runtimes (`pi_bin`,
+  `claude_acp_bin`, `codex_acp_bin`, the `RUNTIME_*` words). What the drivers
   share — the session pool, a turn's limits, where a conversation's memory
   lives, a process's environment and scope — is `runtimes/common/`, neutral
   like the rest; the modules that delete or move memory (`sessions_cli.py`,

@@ -10,7 +10,9 @@ A skill is a directory with a `SKILL.md` (required) plus optional `scripts/`,
 `description` to the model up front; the full `SKILL.md` is read on demand
 (progressive disclosure), so keep the front matter tight and put the detail in
 the body. Skills are driven by the model through the `bash` tool — so the target
-agent needs `read` + `bash` in its `runtime.tools`.
+agent needs `read` + `bash` in its `runtime.tools` on `pi` and `claude`. On
+`codex` neither is needed (both are refused there): Codex hands the model the
+skill, and its scripts have no shell.
 
 This skill is about **writing** one. Installing an existing skill from a
 directory or a repository, and handing it to agents, is the **skill-library**
