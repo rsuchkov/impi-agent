@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.70.0 — 2026-12-19
+
 **Breaks:**
 
 - **The journal moved out of the http gateway.** `crucible.gateways.http.journal`
