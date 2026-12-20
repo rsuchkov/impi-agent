@@ -32,6 +32,12 @@ from crucible.runtimes.common.limits import (
     limit_turn,
 )
 from crucible.runtimes.pi import protocol
+from crucible.runtimes.pi.builtins import (
+    builtin_kind,
+    builtin_locations,
+    builtin_outputs,
+    is_builtin,
+)
 from crucible.runtimes.pi.errors import (
     PiOverBudget,
     PiProcessError,
@@ -117,6 +123,9 @@ class _Turn:
         # When each in-flight tool call began, by its id — the driver measures
         # duration itself because the wire carries none.
         self.tool_started: dict[str, float] = {}
+        # The arguments of each in-flight built-in call, by its id, kept only
+        # when the turn asked for tool output: what an edit's output is made of.
+        self.builtin_args: dict[str, dict] = {}
         # The last run's end, held until the runtime settles: after it the
         # runtime may still recover an overflowed context or retry a
         # compaction, and that run's end is the one that answers.
@@ -444,6 +453,8 @@ class PiRpcSession:
             if remark:
                 turn.progress.append(remark)
                 await self._notify(TextProgress(remark))
+        if turn is not None and turn.stretches.asked.tool_output:
+            await self._send_outputs(turn, event)
         await self._notify(self._translate(event))
 
         if event.type == protocol.EV_EXTENSION_UI_REQUEST:
@@ -633,7 +644,10 @@ class PiRpcSession:
         if event.type == protocol.EV_TOOL_EXECUTION_START:
             if turn is not None:
                 turn.tool_started[call_id] = now
-            return ToolStarted(call_id=call_id, tool=name, args=protocol.tool_args(event))
+            args = protocol.tool_args(event)
+            return ToolStarted(
+                call_id=call_id, tool=name, args=args, kind=builtin_kind(name), locations=builtin_locations(name, args),
+            )
         began = turn.tool_started.pop(call_id, None) if turn is not None else None
         return ToolFinished(
             call_id=call_id,
@@ -641,6 +655,23 @@ class PiRpcSession:
             is_error=protocol.tool_is_error(event),
             duration_s=0.0 if began is None else now - began,
         )
+
+    async def _send_outputs(self, turn: _Turn, event: PiEvent) -> None:
+        """A built-in call's output, once it has finished (``builtin_outputs``)
+        — for a turn that asked for tool output. Its arguments are kept from
+        its start until then; a call of any other tool sends none."""
+        name = protocol.tool_name(event) or ""
+        if not is_builtin(name):
+            return
+        call_id = protocol.tool_call_id(event) or name
+        if event.type == protocol.EV_TOOL_EXECUTION_START:
+            turn.builtin_args[call_id] = protocol.tool_args(event)
+        elif event.type == protocol.EV_TOOL_EXECUTION_END:
+            args = turn.builtin_args.pop(call_id, {})
+            for output in builtin_outputs(
+                call_id, name, args, protocol.tool_result(event), failed=protocol.tool_is_error(event),
+            ):
+                await self._notify(output)
 
     async def _send_delta(self, turn: _Turn, event: PiEvent) -> None:
         """A piece of text or of thinking, out as it comes — when the turn

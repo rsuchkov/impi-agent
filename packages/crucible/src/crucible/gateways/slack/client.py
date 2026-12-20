@@ -11,6 +11,7 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
 from crucible.approvals.card import card_markdown
+from crucible.gateways.handle import REPLY_BLOCKS
 from crucible.gateways.slack.events import is_direct_channel, ts_time
 from crucible.gateways.slack.formatter import markdown_to_mrkdwn
 from crucible.gateways.slack.message_text import message_text
@@ -21,7 +22,6 @@ from crucible.gateways.slack.rendering import (
     build_modal_view,
 )
 from crucible.gateways.slack.reply import (
-    REPLY_BLOCKS,
     REPLY_FORMATS,
     REPLY_TEXT,
     reply_posts,

@@ -6,22 +6,10 @@ needs.
 """
 
 from dataclasses import dataclass
-from enum import Enum, auto
 from typing import Any, Protocol
 
+from crucible.ports.agent.confirmation import ConfirmOutcome
 from crucible.ports.chat.types import CallPreview
-
-
-class ConfirmOutcome(Enum):
-    """How asking ended. Only ALLOWED runs the call; the refusals are kept
-    apart because the model is told which one it was — a person's no, a
-    person's absence and a turn nobody waits in call for different next steps."""
-
-    ALLOWED = auto()
-    DENIED = auto()  # a person said no
-    UNANSWERED = auto()  # nobody answered before the question expired
-    NO_APPROVER = auto()  # nowhere to ask, or the question could not be posted
-    NOBODY_WAITS = auto()  # nobody waits in this turn, so nobody was asked
 
 
 @dataclass(frozen=True)

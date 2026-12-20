@@ -7,7 +7,8 @@ requires-python = ">=3.13"
 # secret store, so what runs beside it is part of its threat model: no agent
 # runtime, no `pi`, no gateway machinery it does not use.
 dependencies = [
-    "crucible",
+    # It asks its human on Slack or Mattermost, through the library's clients.
+    "crucible[slack,mattermost]",
     # The vocabulary its callers speak. Only `wardline.wire` is used here — the
     # two clients in that package are not this program's business, and a
     # contract in the root pyproject keeps it that way.

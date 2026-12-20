@@ -50,6 +50,7 @@ from crucible.ports.agent.events import (
     TextDelta,
     ThoughtDelta,
     ToolFinished,
+    ToolOutput,
     ToolStarted,
 )
 from crucible.ports.agent.runtime import NO_DELTAS, TokenUsage
@@ -995,8 +996,9 @@ class AgentFlow:
         log = _TurnLog()
         names = await self._file_names(record.conversation_id)
         observer = self._observer(trace, log, names, anchor, record.conversation_id, facts, fresh, chat, followed)
-        # Deltas only for a client that follows the turn and asked for them:
-        # every other turn asks none, and its runtime sends none.
+        # Deltas — and a built-in tool's output — only for a client that
+        # follows the turn and asked for them: every other turn asks none,
+        # and its runtime sends none.
         deltas = followed.deltas if followed is not None else NO_DELTAS
         # The anchor's scope is the turn's: a batch is one turn, and the newest
         # message is the one whose credentials are freshest. Where the anchor
@@ -1160,13 +1162,14 @@ class AgentFlow:
         they gave it (``names``): the caption is for them. Each answer of the
         model is told to the telemetry as the turn's (``ModelCalled``). A
         client following the turn is told every event after the trace — and
-        alone told the deltas: the text as it is written, the reasoning, go
-        to nothing else, not the trace, the log or the telemetry."""
+        alone told the deltas and the tools' output: the text as it is
+        written, the reasoning, what a built-in tool did, go to nothing else,
+        not the trace, the log or the telemetry."""
         captions = self._captions
         telemetry = self._telemetry
 
         def on_event(event: AgentEvent) -> None:
-            if isinstance(event, (TextDelta, ThoughtDelta)):
+            if isinstance(event, (TextDelta, ThoughtDelta, ToolOutput)):
                 if followed is not None:
                     followed.on_event(event)
                 return

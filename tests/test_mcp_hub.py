@@ -9,7 +9,8 @@ import aiohttp
 import pytest
 
 from crucible.approvals.card import card_markdown
-from crucible.gateways.factory import GatewayConfig, GatewayFactory
+from crucible.gateways.factory import GatewayFactory
+from crucible.gateways.handle import GatewayConfig
 from crucible.gateways.mcp import (
     MCP_PATH,
     META_CONVERSATION,

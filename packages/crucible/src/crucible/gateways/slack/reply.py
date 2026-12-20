@@ -24,14 +24,15 @@ from crucible.charts import (
     chart_table,
     parse_chart,
 )
+from crucible.gateways.handle import REPLY_BLOCKS
 from crucible.gateways.slack.formatter import markdown_to_mrkdwn
 from crucible.gateways.slack.rich_text import rich_text_cell
 from crucible.markdown import Fence, Piece, Prose, Table, split_markdown, table_markdown
 
-# How a reply is posted: as blocks (tables and charts drawn by Slack), or as
+# How a reply is posted: as blocks (tables and charts drawn by Slack —
+# ``REPLY_BLOCKS``, the default, kept where the config reads it), or as
 # the text alone, the way it was before blocks — kept for a deployment that
 # meets a rendering fault in blocks and wants the old look back meanwhile.
-REPLY_BLOCKS = "blocks"
 REPLY_TEXT = "text"
 REPLY_FORMATS = (REPLY_BLOCKS, REPLY_TEXT)
 

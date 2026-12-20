@@ -983,11 +983,14 @@ class Settings(BaseSettings):
         return self._dynamic_callers("HTTP_CALLER_TOKEN__", "HTTP_CALLER_AGENTS__")
 
     def ws_service_deltas(self) -> dict[str, Deltas]:
-        """The deltas each ws service may be granted when its hello asks:
+        """What each ws service may be granted live when its hello asks:
         WS_SERVICE_DELTAS__<NAME> (CSV of ``text``, ``thoughts``; env or .env)
-        — the text as the model writes it, the model's reasoning as it thinks.
-        Unset or empty = none: off unless the operator says. Only services
-        with a token are read. ValueError, naming the key, for another word."""
+        — the text as the model writes it, the model's reasoning as it thinks
+        — and WS_SERVICE_TOOL_OUTPUT__<NAME> true: what the runtime's built-in
+        tools did (``Deltas.tool_output``), a result, where a value the agent
+        was granted could surface. Unset or empty = none: off unless the
+        operator says. Only services with a token are read. ValueError, naming
+        the key, for another word or a value that is not a boolean."""
         allowed: dict[str, Deltas] = {}
         for name, suffix, _token in self._registered_callers("WS_SERVICE_TOKEN__"):
             key = f"WS_SERVICE_DELTAS__{suffix}"
@@ -995,8 +998,14 @@ class Settings(BaseSettings):
             unknown = sorted(words - set(DELTAS_WORDS))
             if unknown:
                 raise ValueError(f"{key}: {', '.join(unknown)} is not one of {', '.join(DELTAS_WORDS)}")
-            if words:
-                allowed[name] = Deltas(text=DELTAS_TEXT in words, thoughts=DELTAS_THOUGHTS in words)
+            output_key = f"WS_SERVICE_TOOL_OUTPUT__{suffix}"
+            raw_output = self._override(output_key)
+            granted = Deltas(
+                text=DELTAS_TEXT in words, thoughts=DELTAS_THOUGHTS in words,
+                tool_output=raw_output is not None and _checked_bool(output_key, raw_output),
+            )
+            if granted:
+                allowed[name] = granted
         return allowed
 
     def ws_service_roots(self) -> dict[str, tuple[str, ...]]:

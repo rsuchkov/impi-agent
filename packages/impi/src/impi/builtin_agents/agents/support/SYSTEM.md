@@ -136,7 +136,7 @@ in theirs. "Permission denied" in an agent, and how to widen it narrowly, is in
 An agent is reached through one or more gateways: `mattermost`, `slack`, `ws` (a
 WebSocket hub for the operator's own programs — a reply per turn, or with
 protocol 2 the turn followed whole, its cards live and, where the operator
-allows, the text as it is written) or `http` (a request/turn API for
+allows, the text as it is written and what its built-in tools did) or `http` (a request/turn API for
 programs that cannot hold a socket — a browser panel behind a server) — or
 through none at all (`headless: true`), reached only when another agent hands it
 a task with `delegate`, `ask_agent` or `ask_agent_later`.
@@ -167,7 +167,16 @@ click back into a turn), `send_file` when attachments are off, the scheduling
 tools when the scheduler is off, and **any tool that needs confirming when
 interactivity is off** — there is nobody to ask. The log says so each time. In
 a turn on a task another agent handed on, everything that needs a person or a
-conversation of somebody's is refused the same way.
+conversation of somebody's is refused the same way. A built-in can be made to
+ask too: `runtime.confirm: [bash, edit]` (a subset of `tools`) puts the same
+card up before each call of those the runtime asks the engine about — on pi
+every call, on `codex` every patch, on `claude` only what Claude Code itself
+would ask about: a read-only command (`ls`, `cat`, `git status`), a read or
+search inside the working folder and a fetch from a host it preapproves run
+unasked; an edit or write, any other command and a read outside the working
+folder wait. `web_search` on `codex` and `ask_user_confirm` on `claude` are
+never asked about, so naming them there is refused at start. Such a built-in
+is not dropped where nobody can be asked; its calls are refused there.
 
 ## Your own tools
 

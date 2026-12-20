@@ -77,6 +77,14 @@ An agent is skipped at startup, with a log line, when:
 A **new** agent needs a restart; agents are enumerated once at startup. Profile
 edits need only a reload.
 
+An application of the operator's own on the bare `crucible` library (not impi)
+that fails building an agent's gateway with `the slack gateway needs
+crucible[slack]: pip install 'crucible[slack]' (No module named …)` — or the
+same for `mattermost` — installed crucible without the platform's extra:
+`slack-bolt` and `mattermostautodriver` are extras
+(`crucible[slack,mattermost]`). impi's own image carries both; this never
+happens there.
+
 The **engine itself refuses to start** on a setting it cannot honour, and says
 which in the first lines of `impi logs`:
 
@@ -241,13 +249,21 @@ that lost crucible's command: reinstall the engine.
   own home, cleared before every start).
 - A `codex` agent's turn ends early and the person reads `I stopped here:
   "Edit files" is not something this agent is allowed to do.` (log: `the
-  runtime gave the turn up after a refused tool use (Edit files)`; outcome
+  runtime gave the turn up after a refused tool use (I stopped here: "Edit
+  files" is not something …)`; outcome
   `replied`) — the model tried to write and `runtime.tools` names neither
   `edit` nor `write`; Codex gives the turn up at a refused write. Add one, or
   tell the model in `SYSTEM.md` not to write files. A subagent's refused
   write does not end the turn (Codex's subagents cannot be switched off;
   their writes go through the same allowlist), but the parent may wait on it
   for about two minutes.
+- The turn ends with `I stopped here: "<title>" was declined.`, `I stopped
+  here: nobody answered whether "<title>" may run.`, `… needs a person's yes,
+  and there was nobody to ask.` or `… and nobody waits on this turn.` — the
+  profile's `runtime.confirm` names that built-in, a card was due, and no yes
+  came (a Deny; the card expired; no gate or a memoryless run; a turn nobody
+  waits in). Codex gives the turn up on any such no; the note is written
+  only when the runtime gives the turn up. Section 3 has the log lines.
 - "The model's service is not answering right now" — the provider (or the
   gateway in front of it) answered with a 5xx or could not be reached. Not the
   agent, not the request: the engine log's `pi LLM error:` line names it.
@@ -284,7 +300,8 @@ that lost crucible's command: reinstall the engine.
   a provider/model the backend does not have, a missing `models.json`.
 - The model says a tool was denied — on pi that is pi's own permission system,
   not the engine's allowlist. See `docs/troubleshooting.md`. On a `claude` agent
-  it IS the allowlist: the adapter asks the engine about every call, and the
+  it IS the allowlist: the adapter asks the engine before each call Claude
+  Code would ask a person about, and the
   log says `agent <name>: tool <tool>: reject_once` for one `runtime.tools`
   does not name (Claude Code's name for a built-in — `Bash`, `Read`, …).
   `agent <name>: tool <tool> would write into the runtime's own home;
@@ -554,6 +571,61 @@ model says what it needs). From the confirmation gate:
   drawn and nothing ran; telemetry says `cannot_run`. The fix is in what the
   model was given, not in the engine.
 
+**A built-in asked about (`runtime.confirm`).** A runtime's own tool the
+profile lists in `runtime.confirm` puts the same card up before each call the
+runtime asks the engine about (pi: every call; `codex`: every patch;
+`claude`: only what Claude Code itself would ask about, below) —
+headed `wants to run <tool>.` with the runtime's name (`bash`, `Bash`,
+`apply_patch`), a diff for a change (every file it names listed; one whose
+diff the runtime did not show is `File, no diff shown`, marked dangerous),
+the line for a command — under the same
+`TOOL_APPROVERS`, `INTEGRATIONS_UI_TIMEOUT` and `TOOL_MAX_GRANT_S`; the turn's
+clock stands while it waits, and stopping the turn withdraws it. On pi the
+model reads the texts above as `tool error: …` (`tool error: declined by the
+user`, the unanswered one, `cannot be confirmed here…`, the nobody-waits one,
+`forbidden`), and `tool error: <tool> cannot be confirmed here: there is no
+tool server to ask` when `TOOL_ENABLED=false`; on `claude`/`codex` the
+runtime's request is rejected, and a turn the runtime gives up on ends with
+an `I stopped here: …` note (section 2). Log lines:
+
+- `agent <a>: tool <tool>: asked, <outcome>` (ACP) / `built-in <tool> of agent
+  <a>: asked, <outcome>` (pi) — `allowed`, `denied`, `unanswered`,
+  `no_approver`, `nobody_waits`.
+- `agent <a>: tool <tool>: the turn was stopped while a person was asked;
+  cancelled` — a stop mid-card; the card was withdrawn.
+- `built-in <tool> of agent <a> needs a confirmation and there is nobody to
+  ask` (warning) — interactivity is off. Such a built-in is not dropped from
+  the agent's list as a confirmed typed tool is: every call the runtime asks
+  about is refused.
+  Turn interactivity on, or take it out of `confirm`.
+- `agent <a> asked about built-in <tool>, which its profile does not ask
+  about; refused` (warning) — the confirm route was called for a tool the
+  profile does not list; the caller read `forbidden`.
+- `agent <a>: tool <tool>: the runtime offers no way to allow it once;
+  refused unasked` (warning, ACP) — the adapter's request had no "allow
+  once"; a yes is never answered "always", so the call was refused and the
+  turn ends with `I stopped here: "<title>" needs a person's yes, and the
+  runtime offered no way to allow it just once.`
+- `built-in <tool> of agent <a>: conversation <id> is on gateway <gw>, which
+  carries no card; refused` (any runtime) — the turn runs on a gateway that
+  puts no card up (a task another agent handed over, an MCP client); nobody
+  was asked and no window was read. On pi the model read `cannot be confirmed
+  here: there is nobody to ask`; on `claude`/`codex` the turn ends with `I
+  stopped here: "<title>" needs a person's yes, and there was nobody to ask.`
+- A confirmed tool on `claude` that ran without a card: only the calls Claude
+  Code itself would ask about wait — a shell command it judges read-only
+  (`ls`, `cat`, `git status`), a read or search inside the agent's working
+  folder and a fetch from a host it preapproves run without the engine being
+  asked; an edit or write, a command that is not read-only and a read outside
+  the working folder do wait. Not a fault.
+- Refusals at start — `runtime.confirm 'X' is not a built-in tool of this
+  runtime …`, `runtime.confirm 'X' is never asked about on this runtime: …`
+  (`web_search` on `codex`, `ask_user_confirm` on `claude`: the runtime runs
+  it without asking the engine) — and the load errors (`runtime.confirm names
+  'X', which runtime.tools does not …`) are in the **agent-builder** skill.
+  The agent does not start; `impi health` says why, and a reload keeps the
+  profile that ran.
+
 And from the session check:
 
 - `session required` — the call named no session at all. Every process the
@@ -741,7 +813,16 @@ none by default; another word stops the engine at start once the hub is
 built, i.e. some agent runs on `ws`) allows — the hello's
 answer lists what was granted; thoughts come only from a model that shows
 them (Codex on a ChatGPT account may send none) and go nowhere but that
-frame. A ws turn writes no tool-trace record by design. A fire-and-forget
+frame. No `tool_output` frames: the feature is granted only beside `turns`
+and only with `WS_SERVICE_TOOL_OUTPUT__<NAME>=true` (a non-boolean value
+stops the engine at start), carries only the runtime's built-in tools (never
+the engine's typed tools, whose results stay in the engine), each text cut at
+100 000 characters (`cut: true`), never journaled or replayed; a slow service
+loses it first (`ws service <name> reads too slowly: deltas and tool output
+are dropped while its outbox is full (1000 frames)`). `tool.started` carries
+`kind`, `title` and `locations` for a built-in; a `plan` event comes only
+from a runtime that keeps a plan (none of the three does today). A ws turn
+writes no tool-trace record by design. A fire-and-forget
 widget (`ask_user_buttons`/`ask_user_select`) on ws answers `not_found` when
 clicked — keep those off ws agents. `$IMPI_ROOT/docs/ws-gateway.md` has the
 frames.

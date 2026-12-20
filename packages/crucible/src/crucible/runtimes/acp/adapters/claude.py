@@ -7,8 +7,11 @@ points at the agent's home, so one agent's account is not another's and a
 process confined to its home can still run. Its built-in tools go by their own
 names (``Read``, ``Bash``, …); the port's words are translated here, so an
 ``agent.yaml`` reads the same whichever runtime runs it. The SDK's own tool
-list is kept to those names (``claudeCode.options.tools``), and every tool use
-is asked about (mode ``default``), so the engine's allowlist is the one gate.
+list is kept to those names (``claudeCode.options.tools``), so a tool the
+profile left out does not exist for the model; and the session runs in mode
+``default``, in which Claude Code asks the client about the calls it would ask
+a person about — an edit or a write, a command it does not judge read-only, a
+read outside the working directory — and runs the rest unasked.
 """
 
 import json
@@ -23,6 +26,7 @@ from acp.schema import InitialSessionConfigOption2
 
 from crucible.ports.agent import AgentSpec
 from crucible.private_files import write_private
+from crucible.runtimes.acp.adapters.base import never_asked_refusals
 from crucible.runtimes.common.homes import keep_only, link_skills
 from crucible.runtimes.common.packages import installed_package_dir
 
@@ -48,6 +52,14 @@ BUILTINS: Mapping[str, str] = {
     "web_search": "WebSearch",
     "web_fetch": "WebFetch",
     "ask_user_confirm": "AskUserQuestion",
+}
+# The built-ins Claude Code never asks the client about before a call, and
+# why: a person cannot be asked about their calls (``runtime.confirm``). Every
+# other one it asks about the way its default mode asks a person (``ASKING_MODE``).
+NEVER_ASKED_ABOUT: Mapping[str, str] = {
+    "ask_user_confirm": (
+        "Claude Code puts its question to the person as a form, never as a request for permission"
+    ),
 }
 # The tool that runs a skill: added when the agent has any, since a skill
 # that cannot be invoked is not a skill.
@@ -91,8 +103,11 @@ MODEL_META = "_claude/model"
 MODEL_USAGE_META = ("quota", "model_usage")
 # The session options the adapter exposes (``session/new`` names them): the
 # model, the effort, and the permission mode — ``default`` asks the client
-# about every tool use that is not read-only, which is how the engine's
-# allowlist gets its say.
+# about what Claude Code's default mode would ask a person: edits, shell
+# commands it does not judge read-only, reads outside the working directory.
+# That is how the engine's allowlist gets its say; a call it runs unasked (a
+# read-only command, a read or search inside the working directory, a fetch
+# from a host it preapproves) has the allowlist's only.
 MODEL_OPTION = "model"
 EFFORT_OPTION = "effort"
 MODE_OPTION = "mode"
@@ -193,7 +208,7 @@ class ClaudeAdapter:
         return name in BUILTINS
 
     def refusals(self, spec: AgentSpec) -> list[str]:
-        return []
+        return never_asked_refusals(spec, NEVER_ASKED_ABOUT)
 
     def builtin_tools(self, names: Iterable[str], *, skills: bool) -> tuple[str, ...]:
         own = [BUILTINS[name] for name in names if name in BUILTINS]

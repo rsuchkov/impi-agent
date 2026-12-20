@@ -35,6 +35,7 @@ from acp.schema import InitialSessionConfigOption2
 
 from crucible.ports.agent import AgentSpec
 from crucible.ports.agent.spec import SYSTEM_PROMPT_OVERRIDE
+from crucible.runtimes.acp.adapters.base import never_asked_refusals
 from crucible.runtimes.common.homes import keep_only, link_skills
 from crucible.runtimes.common.packages import installed_package_dir
 
@@ -62,6 +63,13 @@ NO_TOOL_FOR: Mapping[str, str] = {
     "ask_user_confirm": (
         "Codex's own question tool is not one the engine maps to it, and the forms it puts are declined"
     ),
+}
+
+# The built-ins Codex runs without asking the client first, and why: a person
+# cannot be asked about their calls (``runtime.confirm``). Its patch tool is
+# the one it asks about.
+NEVER_ASKED_ABOUT: Mapping[str, str] = {
+    "web_search": "Codex runs its web search at OpenAI's side without asking the engine",
 }
 
 # Where Codex keeps its login, state and transcripts.
@@ -281,6 +289,7 @@ class CodexAdapter:
             f"runtime.tools {name!r} has no tool on this runtime: {NO_TOOL_FOR[name]}"
             for name in spec.tools if name in NO_TOOL_FOR
         ]
+        found += never_asked_refusals(spec, NEVER_ASKED_ABOUT)
         if spec.system_prompt_mode == SYSTEM_PROMPT_OVERRIDE:
             found.append(
                 "runtime.system_prompt 'override' is not available on this runtime: Codex takes SYSTEM.md "

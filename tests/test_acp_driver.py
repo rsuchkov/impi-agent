@@ -58,6 +58,7 @@ def test_the_profile_carries_what_the_spec_says_and_the_adapter_that_runs_it() -
     assert (profile.tools, profile.skills, profile.model, profile.thinking) == (("read", "bash", "whoami"), ("/skills/greeting",), "sonnet", "high")
     assert profile.system_prompt_mode == "override" and profile.envelope_note and profile.append_system_prompt == ""
     assert build_acp_profile(_spec(system_prompt_mode="append"), adapter=ClaudeAdapter()).system_prompt_mode == "append"
+    assert build_acp_profile(_spec(builtins_to_confirm=("bash",)), adapter=ClaudeAdapter()).builtins_to_confirm == ("bash",)
     assert require_acp_profile(profile) is profile
     with pytest.raises(TypeError):
         require_acp_profile(object())  # type: ignore[arg-type]
@@ -73,6 +74,7 @@ def test_the_profile_carries_what_the_spec_says_and_the_adapter_that_runs_it() -
         ({"thinking": "off"}, "thinking 'off'"),
         ({"thinking": "minimal"}, "thinking 'minimal'"),
         ({"models": (ModelOption(ref="anthropic/opus"),)}, "runtime.models"),
+        ({"builtins_to_confirm": ("whoami",)}, "runtime.confirm 'whoami' is not a built-in tool of this runtime"),
     ],
 )
 def test_what_this_runtime_has_not_is_refused_at_build(change: dict[str, Any], said: str) -> None:
@@ -119,6 +121,7 @@ def test_the_fingerprint_follows_what_is_baked_in_and_not_the_timeout() -> None:
         build_acp_profile(_spec(tools=("read",)), adapter=ClaudeAdapter()),
         build_acp_profile(_spec(model="opus"), adapter=ClaudeAdapter()),
         build_acp_profile(_spec(system_prompt_mode="append"), adapter=ClaudeAdapter()),
+        build_acp_profile(_spec(builtins_to_confirm=("bash",)), adapter=ClaudeAdapter()),
         narrow_acp_profile(base, tools=None, instructions="x", env=None),
         narrow_acp_profile(base, tools=None, instructions="", env={"A": "1"}),
         dataclasses.replace(base, tool_door=ToolDoor(url="http://127.0.0.1:8422", token="t")),
@@ -444,6 +447,28 @@ def test_what_codex_has_not_is_refused_at_build(change: dict[str, Any], said: st
     # Claude Code has every one of those tools, and both prompt modes.
     if "tools" in change or "system_prompt_mode" in change:
         assert refusals(_spec(**change), ClaudeAdapter()) == []
+
+
+def test_a_built_in_the_runtime_never_asks_about_cannot_be_confirmed() -> None:
+    from crucible.runtimes.acp import CodexAdapter
+
+    # Codex runs its web search unasked: no card could stand before it.
+    with pytest.raises(ValueError, match="agent assistant") as refused:
+        build_acp_profile(
+            _codex_spec(tools=("edit", "web_search"), builtins_to_confirm=("edit", "web_search")), adapter=CodexAdapter(),
+        )
+    assert (
+        "runtime.confirm 'web_search' is never asked about on this runtime: Codex runs its web search at OpenAI's side "
+        "without asking the engine (take it out of confirm, or out of tools)"
+    ) in str(refused.value)
+    assert "'edit'" not in str(refused.value)
+    # Claude Code puts its question as a form, never as a permission request.
+    spec = _spec(tools=("bash", "ask_user_confirm", "web_fetch"), builtins_to_confirm=("bash", "ask_user_confirm", "web_fetch"))
+    assert refusals(spec, ClaudeAdapter()) == [
+        "runtime.confirm 'ask_user_confirm' is never asked about on this runtime: Claude Code puts its question to the "
+        "person as a form, never as a request for permission (take it out of confirm, or out of tools)",
+    ]
+    assert refusals(_spec(tools=("bash", "web_search"), builtins_to_confirm=("bash", "web_search")), ClaudeAdapter()) == []
 
 
 def test_the_ports_words_become_codexs_tools_and_its_settings_keep_it_to_them(tmp_path: Path) -> None:

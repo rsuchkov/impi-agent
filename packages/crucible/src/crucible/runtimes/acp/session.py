@@ -49,6 +49,11 @@ from acp.schema import (
 )
 
 from crucible.confinement import ProcessScope
+from crucible.ports.agent.confirmation import (
+    BuiltinCall,
+    BuiltinConfirmation,
+    ConfirmOutcome,
+)
 from crucible.ports.agent.envelope import ENVELOPE_NOTE
 from crucible.ports.agent.events import ToolFinished
 from crucible.ports.agent.runtime import NO_DELTAS, Deltas, EventCallback, PromptImage
@@ -70,10 +75,19 @@ from crucible.runtimes.acp.events import (
     UPDATE_TOOL_CALL_UPDATE,
     AcpResult,
     PromptTurn,
+    call_changes,
+    call_kind,
+    call_locations,
 )
 from crucible.runtimes.acp.forms import form_questions
-from crucible.runtimes.acp.permissions import choose_permission, tool_name
+from crucible.runtimes.acp.permissions import (
+    ALLOW_ONCE,
+    choose_permission,
+    is_engine_tool,
+    tool_name,
+)
 from crucible.runtimes.acp.profiles import AcpProfile
+from crucible.runtimes.common.cancellation import is_being_cancelled
 from crucible.runtimes.common.limits import (
     ActiveClock,
     TurnLimits,
@@ -113,6 +127,20 @@ CANCEL_SETTLE_S = 5.0
 # What the person reads when the runtime gave a turn up because the engine
 # refused one of its tool uses: the request in the runtime's own words.
 REFUSED_NOTE = 'I stopped here: "{title}" is not something this agent is allowed to do.'
+# The same, for a call a person was to be asked about (``AcpProfile.builtins_to_confirm``)
+# and that did not get a yes: why, by how asking ended.
+UNCONFIRMED_NOTES = {
+    ConfirmOutcome.DENIED: 'I stopped here: "{title}" was declined.',
+    ConfirmOutcome.UNANSWERED: 'I stopped here: nobody answered whether "{title}" may run.',
+    ConfirmOutcome.NO_APPROVER: 'I stopped here: "{title}" needs a person\'s yes, and there was nobody to ask.',
+    ConfirmOutcome.NOBODY_WAITS: 'I stopped here: "{title}" needs a person\'s yes, and nobody waits on this turn.',
+}
+# The same, for a call a person was to be asked about that the runtime
+# offered no way to allow just once.
+NO_ALLOW_ONCE_NOTE = 'I stopped here: "{title}" needs a person\'s yes, and the runtime offered no way to allow it just once.'
+# The argument by which an edit says it replaces every occurrence of its old
+# text, not one (Claude Code's Edit).
+REPLACE_ALL_ARG = "replace_all"
 # The protocol's kinds of a tool call that change files: one that names no
 # file it touches cannot be checked against the runtime's home.
 WRITE_KINDS = ("edit", "delete", "move")
@@ -190,6 +218,7 @@ class AcpSession:
         engine_server: HttpMcpServer | None = None,
         proof_session_id: str = "",
         ui_bridge: UiBridge | None = None,
+        confirmation: BuiltinConfirmation | None = None,
     ) -> None:
         self._process = process
         self._profile = profile
@@ -220,6 +249,15 @@ class AcpSession:
         # The runtime's own names for the built-ins the profile allows: what a
         # permission request is answered from.
         self._allowed = frozenset(adapter.builtin_tools(profile.tools, skills=bool(profile.skills)))
+        # The runtime's own names for the built-ins a person is asked about
+        # before each call (``AcpProfile.builtins_to_confirm``) — asked only of a call the
+        # allowlist permits — and whom they are asked through; None = nobody,
+        # and such a call is refused.
+        self._to_confirm = frozenset(adapter.builtin_tools(profile.builtins_to_confirm, skills=False))
+        self._confirmation = confirmation
+        # The questions up for a call of the turn's, withdrawn when the turn
+        # is stopped (their requests are then answered as cancelled).
+        self._asking: set[asyncio.Task[ConfirmOutcome]] = set()
         self._conn: ClientSideConnection | None = None
         self._acp_session_id = ""
         self._can_delete = False
@@ -238,10 +276,12 @@ class AcpSession:
         # any the runtime started under it (its subagents): a permission
         # request may name its call by the id alone.
         self._calls: dict[str, dict[str, Any]] = {}
-        # The title of a tool use the engine refused on the conversation's
-        # session during the turn, and whether the engine asked to cancel the
-        # turn: a turn the runtime ends as cancelled after the first and
-        # without the second was given up because of the refusal.
+        # What the person reads of a tool use the engine refused on the
+        # conversation's session during the turn — the request in the
+        # runtime's own words, in the note that says why — and whether the
+        # engine asked to cancel the turn: a turn the runtime ends as
+        # cancelled after the first and without the second was given up
+        # because of the refusal.
         self._refused = ""
         self._cancel_requested = False
 
@@ -299,6 +339,7 @@ class AcpSession:
         if self._closed:
             return
         self._closed = True
+        self._withdraw_questions()
         turn = self._turn
         if turn is not None and not turn.future.done():
             turn.future.set_exception(AcpProcessError("Session closed during an in-flight turn"))
@@ -462,7 +503,15 @@ class AcpSession:
         its call by id alone: what the call is, is what it said when it
         started. One asked on a session the runtime started under the
         conversation's — a subagent's — is answered from the same allowlist:
-        the process is the conversation's, whoever in it asks."""
+        the process is the conversation's, whoever in it asks.
+
+        A built-in the profile asks about (``AcpProfile.builtins_to_confirm``) and the
+        allowlist permits is put to a person first, the turn's clock stopped
+        meanwhile: their yes is allowed once (a window they open is the
+        engine's to remember), anything else refused — and the turn stopped
+        meanwhile answers the request as cancelled, the question withdrawn.
+        Never allowed always: a request that offers no "allow once" is refused
+        without asking."""
         asked = tool_call.model_dump(exclude_none=True, by_alias=True)
         call = {**self._calls.get(str(asked.get("toolCallId") or ""), {}), **asked}
         offered = [option.model_dump(exclude_none=True, by_alias=True) for option in options]
@@ -478,13 +527,57 @@ class AcpSession:
             allowed = frozenset()
         chosen = choose_permission(call, offered, allowed=allowed, adapter=self._adapter)
         kind = next((option.get("kind") for option in offered if option.get("optionId") == chosen), "")
+        note = REFUSED_NOTE
+        asks_a_person = name in self._to_confirm and not is_engine_tool(call, self._adapter) and str(kind).startswith("allow")
+        if asks_a_person and kind != ALLOW_ONCE:
+            # A person's yes is for this call: "always" would have the
+            # adapter remember it past every window the person opened.
+            logger.warning("agent %s: tool %s: the runtime offers no way to allow it once; refused unasked", self._profile.name, name)
+            note = NO_ALLOW_ONCE_NOTE
+            chosen = choose_permission(call, offered, allowed=frozenset(), adapter=self._adapter)
+            kind = next((option.get("kind") for option in offered if option.get("optionId") == chosen), "")
+        elif asks_a_person:
+            try:
+                outcome = await self._ask(name, call)
+            except asyncio.CancelledError:
+                if self._closed or is_being_cancelled():
+                    raise
+                logger.info("agent %s: tool %s: the turn was stopped while a person was asked; cancelled", self._profile.name, name)
+                return RequestPermissionResponse(outcome=DeniedOutcome())
+            logger.info("agent %s: tool %s: asked, %s", self._profile.name, name, outcome.name.lower())
+            if outcome is not ConfirmOutcome.ALLOWED:
+                note = UNCONFIRMED_NOTES[outcome]
+                chosen = choose_permission(call, offered, allowed=frozenset(), adapter=self._adapter)
+                kind = next((option.get("kind") for option in offered if option.get("optionId") == chosen), "")
         if own and (chosen is None or str(kind).startswith("reject")):
-            self._refused = str(call.get("title") or name)
+            self._refused = note.format(title=str(call.get("title") or name))
         if chosen is None:
             logger.warning("agent %s: tool %s: no option to answer with; denied", self._profile.name, name)
             return RequestPermissionResponse(outcome=DeniedOutcome())
         logger.info("agent %s: tool %s: %s", self._profile.name, name, kind)
         return RequestPermissionResponse(outcome=AllowedOutcome(option_id=chosen))
+
+    async def _ask(self, name: str, call: Mapping[str, Any]) -> ConfirmOutcome:
+        """Put a built-in call to a person and wait for how it ended, the
+        turn's clock stopped meanwhile; nobody to ask (no way to, or a
+        memoryless run with no conversation to ask in) is ``NO_APPROVER``.
+        The question is the turn's: stopping the turn withdraws it
+        (``CancelledError``)."""
+        if self._confirmation is None or not self._session_id:
+            return ConfirmOutcome.NO_APPROVER
+        asking = asyncio.ensure_future(self._confirmation.confirm(
+            self._profile.name, requested_call(name, call), runtime_session_id=self._session_id,
+        ))
+        self._asking.add(asking)
+        try:
+            async with self.pause_clock():
+                return await asking
+        finally:
+            self._asking.discard(asking)
+
+    def _withdraw_questions(self) -> None:
+        for asking in list(self._asking):
+            asking.cancel()
 
     async def form(self, message: str, mode: Any) -> AcceptElicitationResponse | DeclineElicitationResponse:
         """A form the adapter asks the person to fill. Put to them only when it
@@ -614,11 +707,11 @@ class AcpSession:
             del turn.tool_started[call_id]
             await turn.notify(ToolFinished(call_id=call_id, tool=tool, is_error=True, duration_s=now - began))
         logger.info("agent %s: the runtime gave the turn up after a refused tool use (%s)", self._profile.name, self._refused)
-        note = REFUSED_NOTE.format(title=self._refused)
-        return dataclasses.replace(result, text="\n\n".join(part for part in (result.text, note) if part))
+        return dataclasses.replace(result, text="\n\n".join(part for part in (result.text, self._refused) if part))
 
     async def _request_cancel(self) -> None:
         self._cancel_requested = True
+        self._withdraw_questions()
         if self._conn is None:
             return
         try:
@@ -660,6 +753,28 @@ class AcpSession:
             "cwd": str(self._cwd),
             "updatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }))
+
+
+def requested_call(name: str, call: Mapping[str, Any]) -> BuiltinCall:
+    """A permission request's call (merged with what the call said when it
+    started) as the port tells it: its input, kind, title and files, the
+    changes its content shows — the adapter may send them with the call and
+    not with the request, and its files may name more than its changes do —
+    and the command it runs, for one that runs one."""
+    raw = call.get("rawInput")
+    args = dict(raw) if isinstance(raw, Mapping) else {}
+    changes = call_changes(call.get("content"))
+    if args.get(REPLACE_ALL_ARG) is True:
+        # An edit that replaces every occurrence (Claude Code's Edit says so
+        # in its input): its diff shows one.
+        changes = tuple(dataclasses.replace(change, every_occurrence=True) for change in changes)
+    command = args.get("command")
+    if isinstance(command, list):
+        command = " ".join(str(part) for part in command)
+    return BuiltinCall(
+        tool=name, args=args, kind=call_kind(call.get("kind")), title=str(call.get("title") or ""),
+        locations=call_locations(call), changes=changes, command=command if isinstance(command, str) else "",
+    )
 
 
 def _steering_supported(response: Mapping[str, Any], caps: Mapping[str, Any]) -> bool:

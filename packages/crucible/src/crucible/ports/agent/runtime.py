@@ -48,17 +48,20 @@ EventCallback = Callable[[AgentEvent], Awaitable[None] | None]
 
 @dataclass(frozen=True)
 class Deltas:
-    """What a turn asks its runtime to send as it is written, besides the
-    finished text: the text in pieces (``text``, as ``TextDelta``) and the
-    model's reasoning in pieces (``thoughts``, as ``ThoughtDelta``). Asked by
-    whoever watches the turn live, and only then: asked nothing, a runtime
-    sends no delta at all."""
+    """What a turn asks its runtime to send as it happens, for the one watching
+    it live, besides what every turn reports: the text in pieces as it is
+    written (``text``, as ``TextDelta``), the model's reasoning in pieces
+    (``thoughts``, as ``ThoughtDelta``), and what the runtime's built-in tools
+    did (``tool_output``, as ``ToolOutput`` — the one result that ever crosses
+    the port). Asked by whoever watches the turn live, and only then: asked
+    nothing, a runtime sends none of it."""
 
     text: bool = False
     thoughts: bool = False
+    tool_output: bool = False
 
     def __bool__(self) -> bool:
-        return self.text or self.thoughts
+        return self.text or self.thoughts or self.tool_output
 
 
 # A turn that asks for no delta — every turn nobody watches live.
@@ -155,8 +158,9 @@ class AgentRuntime(Protocol):
     the same session gets the callback it passed, not the first one's. Tool
     activity arrives as the neutral ``ToolStarted``/``ToolFinished`` events;
     the rest is the runtime's own vocabulary and promises only a ``type``.
-    ``deltas`` says which pieces of the turn's writing go to ``on_event`` as
-    they come (``TextDelta``, ``ThoughtDelta``); with nothing asked, none do.
+    ``deltas`` says what goes to ``on_event`` as it comes beside that — the
+    pieces of the turn's writing (``TextDelta``, ``ThoughtDelta``), what its
+    built-in tools did (``ToolOutput``); with nothing asked, none of it does.
     """
 
     async def run_stateful(

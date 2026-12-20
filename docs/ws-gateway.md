@@ -22,6 +22,7 @@ addressee per message, and every agent keeps its own profile/personality.
    WS_SERVICE_TOKEN__MY_BRIDGE=<secret>
    WS_SERVICE_AGENTS__MY_BRIDGE=helper,scribe   # optional; unset = all ws agents
    WS_SERVICE_DELTAS__MY_BRIDGE=text            # optional; text, thoughts — unset = none (protocol 2)
+   WS_SERVICE_TOOL_OUTPUT__MY_BRIDGE=true       # optional; what built-in tools did — unset = no (protocol 2)
    WS_SERVICE_ROOTS__MY_BRIDGE=/srv/projects    # optional; folders a message may name as `cwd`
    ```
 3. Restart the engine. The hub starts only when some agent runs on `ws`,
@@ -33,12 +34,19 @@ answer as the model writes it, and `thoughts`, the model's reasoning. Unset
 or empty grants none; any other word stops the engine at start, once the hub
 is built — some agent runs on `ws`
 (`WS_SERVICE_DELTAS__MY_BRIDGE: <word> is not one of text, thoughts`).
+`WS_SERVICE_TOOL_OUTPUT__<NAME>=true` lets the service be granted
+`tool_output` ([below](#protocol-2-following-turns-whole)): what the
+runtime's built-in tools did — the one result that leaves a turn, so it is
+off unless set. A value that is not a boolean stops the engine at start the
+same way (`WS_SERVICE_TOOL_OUTPUT__MY_BRIDGE: 'v' is not a boolean
+(true/false)`).
 `WS_SERVICE_ROOTS__<NAME>` lists the folders a message may name for the agent
 to work in ([below](#the-folder-the-agent-works-in)): absolute paths separated
 by the system's path separator (`:`; `;` on Windows). Unset, the service may
 name none; a relative path stops the engine at start, once the hub is built
 (`…: a root must be an absolute path`). Both are read only for a service that
-has a token, and only when some agent runs on `ws`.
+has a token, and only when some agent runs on `ws`; so is the tool-output
+setting.
 
 The service connects OUT to the engine, so it needs no inbound port of its
 own — it works from behind NAT, from a laptop, from anywhere that can reach
@@ -142,7 +150,7 @@ to answer, the answer as the model writes it — opens the connection with
 
 ```jsonc
 // service → engine, the first frame
-{"type": "hello", "protocol": 2, "features": ["turns", "deltas.text", "deltas.thoughts"]}
+{"type": "hello", "protocol": 2, "features": ["turns", "deltas.text", "deltas.thoughts", "tool_output"]}
 
 // engine → service: what was granted, and the agents this service may address
 {"type": "hello", "protocol": 2, "features": ["turns", "deltas.text"],
@@ -154,9 +162,11 @@ to answer, the answer as the model writes it — opens the connection with
 | `turns` | each conversation as a journal of `event` frames; `subscribe` to catch up; `action` to answer a card |
 | `deltas.text` | the answer as the model writes it, as `delta` frames (kind `text`) |
 | `deltas.thoughts` | the model's reasoning as it thinks (kind `thought`) |
+| `tool_output` | what the runtime's built-in tools did, as `tool_output` frames |
 
 A delta is granted only beside `turns`, and only as far as
-`WS_SERVICE_DELTAS__<NAME>` allows the service; a feature the engine does
+`WS_SERVICE_DELTAS__<NAME>` allows the service; `tool_output` only beside
+`turns` and only with `WS_SERVICE_TOOL_OUTPUT__<NAME>=true`; a feature the engine does
 not know is ignored, not refused. Another `protocol` number, or `features`
 that are not a list of strings, is answered `{"type": "error", "code":
 "protocol", "detail": "…"}`. A hello without `turns` changes nothing from
@@ -171,7 +181,8 @@ payloads:
 ```jsonc
 {"type": "event", "agent": "helper", "conversation_id": "user-42", "turn_id": "…", "seq": 7,
  "event": {"seq": 7, "at": "2026-12-19T10:00:00+00:00", "type": "tool.started",
-           "callId": "…", "tool": "read", "caption": "Reading notes.md"}}
+           "callId": "…", "tool": "read", "caption": "Reading notes.md",
+           "kind": "read", "title": "", "locations": ["notes.md"]}}
 ```
 
 `seq` grows across turns, per conversation — the service's conversation id,
@@ -180,8 +191,11 @@ to catch up. `turn_id` names the turn the event belongs to, `""` for one said
 outside a turn. A turn opens with `turn.started` (`startedBy`: `caller`, or
 `engine` for a turn the engine started itself) and ends with `turn.finished`
 (`outcome`, `durationS`, `calls`, `failedCalls`; there is no `traceToken`
-here, and no `next`); between them come `tool.started`, `tool.finished`,
-`tool.awaiting`, `progress`, `message` (the reply), `notice` (with its
+here, and no `next`); between them come `tool.started` (with `kind`,
+`title` and `locations` — what kind of call a built-in made, the runtime's
+own line for it and the files it names; empty for the engine's own tools),
+`tool.finished`, `tool.awaiting`, `progress`, `plan` (the model's plan, whole,
+where the runtime keeps one), `message` (the reply), `notice` (with its
 `code`, and `link`/`label` when it carries them), `file` and the cards.
 `message.joined` and `message.read` are http's alone. A reply, a notice and
 a file are events for such a service, never protocol-1 frames.
@@ -202,6 +216,30 @@ connected. Thoughts come only from a model that shows its reasoning (Codex
 on a ChatGPT account may send none), and go nowhere but this frame: not into
 a journal, a chat, a trace, the telemetry or the conversation's history.
 
+**Tool output.** With `tool_output` granted, what a built-in tool of the
+runtime's did arrives as it happens:
+
+```jsonc
+{"type": "tool_output", "agent": "helper", "conversation_id": "user-42", "turn_id": "…",
+ "call_id": "…", "tool": "bash", "form": "terminal", "text": "3 files changed\n"}
+{"type": "tool_output", "agent": "helper", "conversation_id": "user-42", "turn_id": "…",
+ "call_id": "…", "tool": "edit", "form": "diff",
+ "path": "notes.md", "old": "draft", "new": "final"}
+```
+
+`form` is `text` (what the tool returned), `terminal` (what a command
+printed) or `diff` (a change to `path`: `old` replaced by `new`; `old` is
+`null` when the file was written whole). `call_id` is the `callId` of the
+call's `tool.started`; a call may send several frames. Each text — `text`,
+`old`, `new` — is cut at 100 000 characters, and the frame then says `"cut":
+true`. Only the runtime's built-ins send it (pi's, Claude Code's, Codex's
+patch tool), never the engine's typed tools, whose results the engine keeps
+to itself. Like a delta it has no `seq`, is never journaled or replayed, is
+dropped while the service is away, and goes nowhere else — not a chat, the
+trace or the telemetry. Codex may send a patch's change before a person was
+asked about it (`runtime.confirm`); a patch then declined ends with
+`tool.finished` `ok: false`.
+
 **Catching up.** A service that reconnects says where it left off:
 
 ```jsonc
@@ -220,7 +258,8 @@ conversations go on being journaled (its last hello's grant is kept), and
 the 200-frame buffer of protocol 1 is not used.
 
 **Cards.** A card is an event with live controls — `confirmation`
-(the tool gate's request for a yes, as data), `actions` (a question the turn
+(the tool gate's request for a yes, as data — a typed tool's, or a runtime
+built-in's the profile asks about, `runtime.confirm`), `actions` (a question the turn
 waits on), `cards` (a screen; the same `postId` again redraws it), then
 `confirmation.updated` and `actions.retired` once it is answered, withdrawn or
 gone. The service answers a control with an `action` frame:
@@ -257,7 +296,9 @@ service speaks protocol 1.
 **One writer, bounded.** Once a hello grants protocol 2, every frame the
 connection gets — events, deltas, answers, refusals — is sent in the order it
 was written. A service that reads too slowly is held to 1000 frames waiting:
-past that, deltas are dropped (the log says so once per connection, at info),
+past that, deltas and tool output are dropped (the log says `ws service
+<name> reads too slowly: deltas and tool output are dropped while its outbox
+is full (1000 frames)` once per connection, at info),
 and an event that finds no room closes the connection with code 1013 (try
 again later) — the event is in the journal, and the service catches up with
 `subscribe` after reconnecting. An event is never dropped while the

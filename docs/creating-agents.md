@@ -62,6 +62,8 @@ runtime:
                           # omit for its default). An answer that comes back cut short, or not at
                           # all, after long reasoning is the sign to lower it.
   tools: [read, bash]     # the single capability allowlist (see "Tool gating")
+  confirm: [bash]         # optional; built-ins of `tools` a person is asked about before a call
+                          #   (see "Asking before a built-in runs")
   tools_by_gateway:       # optional; a gateway named here gets only these of `tools`
     slack: [read]         #   (a subset), or {except: [bash]} for all but some;
     http: {except: [bash]} #   one not named gets them all
@@ -437,6 +439,83 @@ Two rules to remember:
     the engine: see "Handing a task on" below. `delegation_status` asks
     after a task by its id, `cancel_delegation` calls one off — three tools,
     each named in `runtime.tools`; all need `INTEGRATIONS_ENABLED=true` (the card).
+
+### Asking before a built-in runs (`runtime.confirm`)
+
+A typed tool asks a person by its own declaration (`requires_confirmation`).
+A runtime's built-in — its shell, its file edits — asks when the profile says
+so:
+
+```yaml
+runtime:
+  tools: [read, bash, edit]
+  confirm: [bash, edit]   # their calls wait on a person's yes (on claude: those Claude Code asks about)
+```
+
+Each call of a tool named there that the runtime asks the engine about puts
+up the card a confirmed typed tool puts up, in the conversation, and the call
+runs only on a yes — on `pi` every call, on `codex` every patch, on `claude`
+the calls Claude Code itself would ask about (below): the same people
+answer it (`TOOL_APPROVERS`, else the person whose message the turn answers),
+it expires after `INTEGRATIONS_UI_TIMEOUT`, "allow for…" opens a window on
+that tool in that conversation up to `TOOL_MAX_GRANT_S` (a gateway's own
+ceiling in `TOOL_MAX_GRANT_S_BY_GATEWAY`), and the answer is in the ledger. The turn's clock stands while it
+waits; stopping the turn withdraws the card. The card is headed `wants to run
+<tool>.` with the runtime's own name for the tool (`bash` on pi, `Bash` on
+Claude Code, `apply_patch` on Codex) and shows what the call would do: a
+change to a file as a diff (`Change a file`), a file written whole as its
+path and its first 40 lines (`Write a file`), a command as the line it runs
+(`Run a command`, marked dangerous), anything else as its arguments — under
+the runtime's own title for the call when it gives one. Every file a change
+names is listed: one whose change the runtime did not show (Codex leaves out
+the diff of a file over 1 MiB and the source of a move) is a row `File, no
+diff shown`, and the card is marked dangerous; an edit that replaces every
+occurrence says `Replaces: every occurrence`.
+
+Names are written as `runtime.tools` writes them, each once (a repeat is
+dropped); no `confirm` means nothing is asked, as before. The profile fails
+to load on `runtime.confirm must be a list of tool names`, `runtime.confirm
+has an empty tool name`, or `runtime.confirm names 'bash', which runtime.tools
+does not: a person is asked about the calls of a tool the agent has`. A name
+that is not a built-in of the agent's runtime is refused at start:
+`runtime.confirm 'create_agent' is not a built-in tool of this runtime: a
+typed tool asks by its own declaration, and only a built-in's calls are asked
+about here`. The built-ins are pi's `read`, `bash`, `edit`, `write`, `grep`,
+`find`, `ls`; on `claude` those and `web_search`, `web_fetch`,
+`ask_user_confirm`; on `codex` `edit`, `write` and `web_search` — and since
+`edit` and `write` are both Codex's patch tool there, naming either asks about
+every patch.
+
+A built-in the runtime runs without asking the engine cannot wait on a card,
+so naming it is refused at start too: `web_search` on `codex` —
+`runtime.confirm 'web_search' is never asked about on this runtime: Codex runs
+its web search at OpenAI's side without asking the engine (take it out of
+confirm, or out of tools)` — and `ask_user_confirm` on `claude`, whose
+question reaches the person as a form, never as a permission request. A
+profile refused at start does not run: the reason is in the log and in `impi
+health`, and a reload keeps the profile that ran before.
+
+On `claude` the other built-ins are accepted, but only the calls Claude Code
+itself would ask about wait: a shell command it judges read-only (`ls`,
+`cat`, `git status`), a read or search inside the agent's working folder and
+a fetch from a host it preapproves run without the engine being asked; an
+edit or write, a command that is not read-only and a read outside the
+working folder do wait. `confirm: [read]` on `claude` therefore asks only
+about reads outside the working folder.
+
+What a person is never asked about: a call `runtime.tools` does not allow
+(refused, as ever), a call in a conversation narrowed so it no longer has the
+tool (`tools_by_gateway`, `tools_in_channels`, an application's entitlement),
+on `claude` and `codex` a write into the runtime's own home or one that
+names no file — each refused without a card — and on `claude` and `codex` a
+request that offers no "allow once": a yes is never answered "always", so the
+call is refused unasked. Where nobody can be asked —
+interactivity off (`INTEGRATIONS_ENABLED=false`), a turn nobody waits in, a
+memoryless run, an MCP client's `read` token — the call is refused and the
+model told why. Unlike a typed tool that must be confirmed, a built-in named
+here is not taken out of the agent's tool list where nobody can be asked: the
+agent keeps it, and every call of it is refused. What the model reads on a no,
+per runtime, is in [runtime-notes.md](runtime-notes.md#asking-before-a-built-in-runs).
 
 ## Programs over many records (`run_python`)
 

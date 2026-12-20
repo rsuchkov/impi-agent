@@ -55,7 +55,10 @@ a breach fails the lint instead of surfacing at review. The rules:
    or `ward`, and the two applications never import each other.
 2. **The core is platform-blind** — only the gateway adapters (and the app's
    composition root) may import a chat-platform SDK (`mattermostautodriver`,
-   `slack_bolt`).
+   `slack_bolt`) — and the gateways beside them (the factory, ws, http, mcp,
+   the journal) import neither the SDKs nor the platform adapters: a
+   platform's library is an extra (`crucible[slack]`, `crucible[mattermost]`),
+   loaded when an agent is given its gateway.
 3. **A gateway** depends on chat ports only — not the runtime, flows, store, or profiles.
 4. **The `pi` driver** depends only on the agent ports.
 5. **chat ports are a pure vocabulary** — a leaf layer depending on nothing else.
@@ -84,7 +87,10 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   file into the conversation as keyed).
 - **Agent** (`ports/agent`): `AgentRuntime` (drives a conversation), `AgentSpec`
   (an agent's neutral config), `AgentProfile` (opaque per-agent runtime config),
-  `UiBridge` (surface a mid-turn confirm/select to a human), `TurnClock` (stop a
+  `UiBridge` (surface a mid-turn confirm/select to a human),
+  `BuiltinConfirmation` (`ports/agent/confirmation`: ask a person whether a
+  call of one of the runtime's own built-ins may run — a `BuiltinCall`, its
+  `FileChange`s — answered with a `ConfirmOutcome`), `TurnClock` (stop a
   turn's timeout while a person is being waited on), `RuntimeControl` (operate
   the runtime from outside its turns: does it still remember a conversation,
   forget one, interrupt a turn, how full is it).
@@ -216,7 +222,10 @@ conversation's ACP session — the handshake, the system prompt (the profile's
 `SYSTEM.md`, in place of the program's own or after it), a prompt and its
 updates read into the port's turn events (`events`), the program's permission
 questions answered from the engine's allowlist once either way (`permissions`)
-— a question asked on a session the program started under the conversation's
+— or, for a built-in the profile asks about (`AcpProfile.builtins_to_confirm`), put to a
+person first through the `BuiltinConfirmation` port and allowed once on a
+yes, never always —
+a question asked on a session the program started under the conversation's
 (a subagent's) answered the same way, and a write into the runtime's own home
 refused whatever the allowlist says,
 a form the model puts to the person (an ACP elicitation) asked through the
@@ -301,7 +310,8 @@ channel; with several agents present, only an explicit mention) and the
   as a journal of events numbered across turns, replayed from a number on
   `subscribe`, its cards answered through the same dispatcher, and the text
   as it is written (`TextDelta`/`ThoughtDelta`, asked by the turn through
-  `run_stateful(deltas=)`) sent straight to it. See
+  `run_stateful(deltas=)`) and what a built-in tool did (`ToolOutput`, asked
+  the same way, for a service the operator allows) sent straight to it. See
   [ws-gateway.md](ws-gateway.md).
 - **http** is a request/turn API: a message starts a turn, the turn's journal
   is polled by cursor, a card is a journal event answered through the same
@@ -344,7 +354,12 @@ text for a channel — that is the adapter's call.
 | `delete_post` | a post the engine made, now over | adapter | the progress message when the turn ends (`TOOL_TRACE_AFTER=nothing`) |
 
 The `GatewayFactory` that builds these lives in `crucible.gateways`; it takes a
-neutral `GatewayConfig` (which transport, which tokens). `impi` only resolves that
+neutral `GatewayConfig` (which transport, which tokens), builds the engine's
+own transports itself and a chat platform's handle through that platform's
+adapter (`crucible.gateways.<kind>.handle`), imported the first time an agent
+is given that gateway. What both read — `GatewayConfig`, `GatewayHandle`,
+the `PlatformCollaborators` a platform's handle is built with — is
+`crucible.gateways.handle`, which loads no platform. `impi` only resolves that
 config from its own settings (`impi/gateways.py` — `resolve_gateways`), so the
 composition root never branches on transport inline.
 
@@ -494,8 +509,10 @@ enabled). A tool the agent can't back is dropped from its manifest and allowlist
 
 ## Asking a human (`crucible.approvals`)
 
-One primitive, two consumers: a tool call that needs confirming, and a request
-for a credential. It is a leaf layer — it imports only the chat vocabulary
+One primitive, two consumers: a tool call that needs confirming — a typed
+tool's, or a runtime built-in's the profile asks about, which
+`interactions/builtin_gate` (`BuiltinCallGate`) puts through the same tool
+gate — and a request for a credential. It is a leaf layer — it imports only the chat vocabulary
 (`ports.chat.types`) and `containment`, never the engine — and holds three
 things: a registry of waiting requests (`token -> Future`, with
 the set of people entitled to answer — the broker's approvers for a credential,

@@ -6,7 +6,95 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+**Breaks:**
+
+- **`crucible` no longer installs the chat platforms' libraries.**
+  `slack-bolt` and `mattermostautodriver` are extras now: an application on a
+  bare crucible install that runs an agent on Slack or Mattermost installs
+  `crucible[slack]` and/or `crucible[mattermost]`. Without one it fails when
+  it builds that agent's gateway: `the slack gateway needs crucible[slack]:
+  pip install 'crucible[slack]' (No module named …)`. `impi` and `ward`
+  depend on `crucible[slack,mattermost]`, so the application, its image and a
+  deployment do not change. `import crucible.gateways` (ws, http, mcp) loads
+  no chat platform; a platform's adapter (`crucible.gateways.<kind>.handle`,
+  built with the factory's `PlatformCollaborators`) is loaded the first time
+  an agent is given its gateway. `GatewayConfig`, `GatewayHandle` and
+  `needs_http_receiver` moved from `crucible.gateways.factory` to
+  `crucible.gateways.handle` (exported by `crucible.gateways` as before); the
+  two Slack defaults `DEFAULT_COMMAND_SHORTCUT_PREFIX` and `REPLY_BLOCKS`
+  live there too.
+
+**Added:**
+
+- **A person asked before a built-in runs, on every runtime.**
+  `runtime.confirm: [bash, edit]` names built-ins of `runtime.tools` whose
+  calls wait on a yes: the card a typed tool that must be confirmed puts
+  up, to the same people (`TOOL_APPROVERS`), with the same timeout
+  (`INTEGRATIONS_UI_TIMEOUT`), "allow for…" windows on the tool in that
+  conversation up to `TOOL_MAX_GRANT_S` (and a gateway's own ceiling), audit
+  and "nobody waits"; the turn's clock stands while it waits, and stopping the
+  turn withdraws the card. The card shows a change as a diff — every file the
+  call names listed, one whose diff the runtime did not show (too large, the
+  source of a move) as `File, no diff shown` under a danger marker, an edit of
+  every occurrence saying so — a file written whole as its path and beginning,
+  a command as the line it runs, anything else as its arguments, under the
+  runtime's own title. A name outside `runtime.tools` fails the profile; one
+  that is no built-in of the runtime (a typed tool asks by its own
+  declaration) is refused at start, and so is one the runtime never asks
+  about: `web_search` on `codex` (Codex runs its web search at OpenAI's side
+  without asking the engine) and `ask_user_confirm` on `claude` (its question
+  reaches the person as a form). On `claude` only the calls Claude Code itself
+  would ask about wait: a shell command it judges read-only (`ls`, `cat`,
+  `git status`), a read or search inside the agent's working folder and a
+  fetch from a host it preapproves run without the engine being asked; an
+  edit or write, a command that is not read-only and a read outside the
+  working folder do wait. On `pi` the
+  tool bridge holds the call and asks the tool server (`POST /confirm/<tool>`),
+  the model reading the refusal a typed tool gets (`declined by the user`, …);
+  on `claude` and `codex` the runtime's own permission request waits on the
+  card, a yes is answered "allow once" and never "always" (a request that
+  offers no "allow once" is refused unasked), and a turn the runtime gives up
+  on a no ends with `I stopped here: "<title>" was declined.` (or why nobody
+  said yes). On `codex`, `edit` and `write` are one patch tool: naming either
+  asks about every patch; a subagent's patch is asked about too. For an application:
+  `crucible.ports.agent.confirmation` (`BuiltinConfirmation`, `BuiltinCall`,
+  `FileChange`), `crucible.interactions.builtin_gate.BuiltinCallGate(tool_gate, carries_cards=)` over the
+  `ToolGate`, `AcpRuntime(builtin_confirmation=)`,
+  `ToolWiring.build_runner(builtin_confirmation=)`, `ToolRunner(builtin_confirmation=,
+  builtins_to_confirm=)`, `AgentSpec.builtins_to_confirm`.
+- **What kind of call a built-in made.** `tool.started` in the http and ws
+  journals carries `kind` (`read`, `edit`, `delete`, `move`, `search`,
+  `execute`, `fetch`, `other`, or `""`), `title` (the runtime's own line for
+  the call) and `locations` (the files it names) — empty for the engine's own
+  tools. `ToolStarted.kind/title/locations`, `TOOL_KINDS`
+  (`crucible.ports.agent`).
+- **The model's plan**, where the runtime keeps one, as a `plan` journal event
+  (`entries`: `content`, `status`, `priority`; each replaces the one before)
+  and `PlanUpdated`/`PlanEntry` on the port. None of the three runtimes sends
+  one today: Codex keeps none, Claude Code's comes from `TodoWrite`, which the
+  allowlist does not offer, and pi has none.
+- **What a built-in tool did, live, to a ws service.** A protocol-2 service
+  that asks for `tool_output` in its hello, and that the operator allows
+  (`WS_SERVICE_TOOL_OUTPUT__<NAME>=true`; none by default), gets `tool_output`
+  frames: the text a built-in returned, a command's output, a change to a file
+  (`form`: `text`, `terminal` or `diff` with `path`, `old`, `new`) — each
+  text cut at 100 000 characters (`cut: true`).
+  Only the runtime's built-ins, never the engine's typed tools; never
+  journaled, replayed, put in a chat, the trace or the telemetry; dropped
+  while the service is away. `ToolOutput` on the port, asked through
+  `Deltas(tool_output=True)`; `Settings.ws_service_deltas()` reads the
+  setting into it, and `WsHub(deltas=)` grants it.
+
+**Changed:**
+
+- **`ConfirmOutcome` is defined in `crucible.ports.agent.confirmation`**,
+  beside the port a runtime asks through; `crucible.approvals` exports it with
+  the rest of its vocabulary.
+- **The log line for a slow ws service** says `deltas and tool output are
+  dropped while its outbox is full`; the line for a turn an ACP runtime gave
+  up after a refusal names the note the person read (`… after a refused tool
+  use (I stopped here: "Edit files" is not something this agent is allowed to
+  do.)`).
 
 ## v0.70.0 — 2026-12-19
 

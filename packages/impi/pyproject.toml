@@ -5,7 +5,9 @@ description = "Multi-agent Mattermost assistant built on crucible."
 requires-python = ">=3.13"
 dependencies = [
     # run_python is one of the engine's tools: the interpreter comes with it.
-    "crucible[run-python]",
+    # Slack and Mattermost are the application's chat platforms (and its
+    # provisioning drives Mattermost's API), so their libraries come with it too.
+    "crucible[run-python,slack,mattermost]",
 ]
 
 [project.optional-dependencies]

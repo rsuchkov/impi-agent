@@ -21,7 +21,11 @@ buffer. Its cards are live: an ``action`` frame answers a control the way an
 http caller does. With ``deltas.text`` / ``deltas.thoughts``, granted only as
 far as the operator allows the service (``deltas``), the text as the model
 writes it and its reasoning arrive as ``delta`` frames — never journaled,
-never replayed, dropped while the service is away. A ``message`` frame may
+never replayed, dropped while the service is away. With ``tool_output``,
+granted only to a service the operator allows it (``deltas`` again), what the
+runtime's built-in tools did — the text they returned, the changes they made,
+what a command printed — arrives as ``tool_output`` frames, live the same way:
+the one result that leaves a turn, so off unless said. A ``message`` frame may
 name the folder the agent works in (``cwd``) when the operator gave the
 service roots to name it within; the conversation keeps it for the messages
 that name none.
@@ -30,7 +34,8 @@ Each connection has one writer. Protocol 1 writes as it always did; once a
 hello grants protocol 2, every frame of the connection — events, deltas,
 answers and refusals alike — goes through its outbox, so the service reads
 them in the order they were written. The outbox is bounded: a service that
-reads too slowly loses deltas first (they were for the moment), and when even
+reads too slowly loses deltas and tool output first (they were for the
+moment), and when even
 an event finds no room the connection is closed, for the service to come back
 and catch up with ``subscribe`` — an event is never dropped while the
 connection carries on as if it were not.
@@ -70,6 +75,7 @@ from crucible.gateways.ws.events import (
 from crucible.gateways.ws.turns import (
     CONVERSATION_EVENTS_KEPT,
     FRAME_DELTA,
+    FRAME_TOOL_OUTPUT,
     WsFollowedTurn,
     WsTurns,
     event_frame,
@@ -93,6 +99,7 @@ PROTOCOL_TURNS = 2
 FEATURE_TURNS = "turns"  # the conversation as a journal of events (``event``, ``subscribe``, ``action``)
 FEATURE_TEXT_DELTAS = "deltas.text"  # the text as the model writes it (``delta`` frames, kind ``text``)
 FEATURE_THOUGHT_DELTAS = "deltas.thoughts"  # the model's reasoning as it thinks (kind ``thought``)
+FEATURE_TOOL_OUTPUT = "tool_output"  # what the runtime's built-in tools did (``tool_output`` frames)
 # What an ``error`` frame of the protocol says went wrong, for the service to act on.
 ERROR_PROTOCOL = "protocol"  # a frame of protocol 2 without the hello that grants it
 # How many frames a protocol-2 connection's outbox holds while the service
@@ -102,6 +109,9 @@ OUTBOX_FRAMES = 1000
 # The frames of protocol 1 that wait in the service's reconnect buffer when
 # they cannot be sent: what the agent said, journaled nowhere else.
 _BUFFERED_FRAMES = ("reply", "notice", "file")
+# The frames that were for the moment: dropped, not a reason to close the
+# connection, when the outbox has no room.
+_LIVE_FRAMES = (FRAME_DELTA, FRAME_TOOL_OUTPUT)
 
 
 @dataclass(frozen=True)
@@ -120,9 +130,10 @@ class _Outbox:
         self.ws = ws
         self.frames: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=limit)
         self.writer: asyncio.Task[None] | None = None
-        # Whether a delta was dropped for want of room (said once), and
-        # whether the connection is being closed for an event that found none.
-        self.dropped_deltas = False
+        # Whether a frame for the moment (``_LIVE_FRAMES``) was dropped for
+        # want of room (said once), and whether the connection is being closed
+        # for an event that found none.
+        self.dropped_live = False
         self.overflowed = False
 
 
@@ -148,8 +159,9 @@ class WsHub:
         self._port = port
         # Where a card's answer goes (None: interactivity is off, nothing answers).
         self._dispatcher = dispatcher
-        # Per service: the deltas it may be granted (none unless the operator
-        # says), and the folders a message of its may name (none: no folder).
+        # Per service: what it may be granted live — deltas, tool output; none
+        # unless the operator says — and the folders a message of its may name
+        # (none: no folder).
         self._deltas_allowed = dict(deltas or {})
         self._roots = dict(roots or {})
         # Per service: what its last hello was granted — kept while it is away,
@@ -291,11 +303,11 @@ class WsHub:
                 outbox.frames.put_nowait(frame)
                 return
             except asyncio.QueueFull:
-                if frame.get("type") == FRAME_DELTA:
-                    if not outbox.dropped_deltas:
-                        outbox.dropped_deltas = True
+                if frame.get("type") in _LIVE_FRAMES:
+                    if not outbox.dropped_live:
+                        outbox.dropped_live = True
                         logger.info(
-                            "ws service %s reads too slowly: deltas are dropped while its outbox is full (%d frames)",
+                            "ws service %s reads too slowly: deltas and tool output are dropped while its outbox is full (%d frames)",
                             service, self._outbox_frames,
                         )
                     return
@@ -525,9 +537,10 @@ class WsHub:
 
     async def _hello(self, service: str, allow: tuple[str, ...] | None, ws: web.WebSocketResponse, data: dict) -> None:
         """Agree on the protocol: 2 with what the service asks of ``turns``,
-        ``deltas.text`` and ``deltas.thoughts`` — deltas only beside turns, and
-        only as far as the operator allows the service. The answer names what
-        was granted, and the agents the service may address."""
+        ``deltas.text``, ``deltas.thoughts`` and ``tool_output`` — each of the
+        others only beside turns, and only as far as the operator allows the
+        service. The answer names what was granted, and the agents the service
+        may address."""
         features = data.get("features")
         if data.get("protocol") != PROTOCOL_TURNS:
             await self._error(
@@ -543,11 +556,13 @@ class WsHub:
         deltas = Deltas(
             text=turns and allowed.text and FEATURE_TEXT_DELTAS in features,
             thoughts=turns and allowed.thoughts and FEATURE_THOUGHT_DELTAS in features,
+            tool_output=turns and allowed.tool_output and FEATURE_TOOL_OUTPUT in features,
         )
         self._granted[service] = _Granted(turns, deltas)
         granted = [
             name for name, given in (
                 (FEATURE_TURNS, turns), (FEATURE_TEXT_DELTAS, deltas.text), (FEATURE_THOUGHT_DELTAS, deltas.thoughts),
+                (FEATURE_TOOL_OUTPUT, deltas.tool_output),
             ) if given
         ]
         logger.info("ws service %s: protocol %d, features %s", service, PROTOCOL_TURNS, ", ".join(granted) or "none")

@@ -7,6 +7,8 @@ asks for.
                               with the headers the session was given: discover,
                               list, call; a tool_call/tool_call_update around it
     run builtin <Name>     -> asks permission for <Name>, runs or not by the answer
+    run builtin-always <Name> -> the same, offering no "allow once": allow
+                              always or reject once
     sleep <seconds>        -> waits; a cancel ends it as "cancelled"
     max_tokens             -> a chunk, then stop reason max_tokens
     die                    -> exits with code 3 mid-turn
@@ -22,13 +24,22 @@ asks for.
                               header, options, multiSelect; ``tool``: the
                               call's tool, null for a form of no call;
                               ``flag``: a yes/no field beside); says what came
+    run output             -> built-in calls whose updates carry output: an Edit
+                              (kind edit, its diff on the call and again on the
+                              update, with a text block), a Bash (kind execute,
+                              raw output only), an engine tool (text content),
+                              then a plan, all allowed without asking
     codex edit <path>      -> a patch as Codex's adapter reports one: the call
-                              (kind edit, its files), then a permission naming
+                              (kind edit, its files, the change as a diff), then a permission naming
                               it by id and kind; allowed, writes the file;
                               refused, ends the prompt as cancelled, as Codex's
                               adapter answers a refused write
     codex edit-unnamed     -> the same patch naming no file it touches (no
                               locations on the call or the permission)
+    codex move <from> <to> -> a patch that moves a file as Codex's adapter
+                              reports one: both paths in the locations, the
+                              diff only under the new one, its texts empty;
+                              allowed, moves the file
     codex engine <name>    -> a call of the engine's tool as Codex's adapter
                               reports one (titled "engine: <name>"), then a
                               permission naming it by id alone
@@ -61,16 +72,20 @@ from acp import RequestError, run_agent
 from acp.schema import (
     AgentCapabilities,
     AgentMessageChunk,
+    AgentPlanUpdate,
+    ContentToolCallContent,
     Cost,
     DeleteSessionResponse,
     ElicitationFormSessionMode,
     ElicitationSchema,
+    FileEditToolCallContent,
     Implementation,
     InitializeResponse,
     LoadSessionResponse,
     McpCapabilities,
     NewSessionResponse,
     PermissionOption,
+    PlanEntry,
     PromptResponse,
     ResumeSessionResponse,
     SessionCapabilities,
@@ -228,6 +243,10 @@ class FakeAgent:
         session = self._sessions[session_id]
         if text.startswith("use tool "):
             return await self._use_tool(session_id, session, text[len("use tool "):])
+        if text == "run output":
+            return await self._run_output(session_id)
+        if text.startswith("run builtin-always "):
+            return await self._run_builtin(session_id, text[len("run builtin-always "):].strip(), once=False)
         if text.startswith("run builtin "):
             return await self._run_builtin(session_id, text[len("run builtin "):].strip())
         if text.startswith("sleep "):
@@ -352,6 +371,7 @@ class FakeAgent:
             locations = [ToolCallLocation(path=path)]
             await self._conn.session_update(session_id=session_id, update=ToolCallStart(
                 tool_call_id="exec-e", title="Editing files", kind="edit", status="in_progress", locations=locations,
+                content=[FileEditToolCallContent(path=path, old_text="before\n", new_text="edited\n")],
             ))
             if not await ask(session_id, ToolCallUpdate(tool_call_id="exec-e", kind="edit", status="pending", title="Edit files", locations=locations)):
                 return PromptResponse(stop_reason="cancelled")
@@ -359,6 +379,19 @@ class FakeAgent:
                 f.write("edited\n")
             await self._conn.session_update(session_id=session_id, update=ToolCallProgress(tool_call_id="exec-e", status="completed"))
             await self._say(session_id, f"edited {path}")
+            return self._end()
+        if verb == "move":
+            source, _, target = rest.partition(" ")
+            locations = [ToolCallLocation(path=source), ToolCallLocation(path=target)]
+            await self._conn.session_update(session_id=session_id, update=ToolCallStart(
+                tool_call_id="exec-v", title="Editing files", kind="edit", status="in_progress", locations=locations,
+                content=[FileEditToolCallContent(path=target, old_text="", new_text="")],
+            ))
+            if not await ask(session_id, ToolCallUpdate(tool_call_id="exec-v", kind="edit", status="pending", title="Edit files", locations=locations)):
+                return PromptResponse(stop_reason="cancelled")
+            os.rename(source, target)
+            await self._conn.session_update(session_id=session_id, update=ToolCallProgress(tool_call_id="exec-v", status="completed"))
+            await self._say(session_id, f"moved {source}")
             return self._end()
         if verb == "engine":
             await self._conn.session_update(session_id=session_id, update=ToolCallStart(
@@ -383,16 +416,48 @@ class FakeAgent:
             return self._end()
         raise RequestError.invalid_params({"command": command})
 
-    async def _run_builtin(self, session_id: str, name: str) -> PromptResponse:
+    async def _run_output(self, session_id: str) -> PromptResponse:
+        diff = FileEditToolCallContent(path="/w/a.txt", old_text="one\n", new_text="two\n")
+        await self._conn.session_update(session_id=session_id, update=ToolCallStart(
+            tool_call_id="out-e", title="Edit a.txt", name="Edit", kind="edit", status="in_progress",
+            locations=[ToolCallLocation(path="/w/a.txt")], raw_input={"file_path": "/w/a.txt"}, content=[diff],
+        ))
+        await self._conn.session_update(session_id=session_id, update=ToolCallProgress(
+            tool_call_id="out-e", status="completed",
+            content=[diff, ContentToolCallContent(content=TextContentBlock(text="The file was updated."))],
+        ))
+        await self._conn.session_update(session_id=session_id, update=ToolCallStart(
+            tool_call_id="out-b", title="ls -1", name="Bash", kind="execute", status="in_progress", raw_input={"command": "ls -1"},
+        ))
+        await self._conn.session_update(session_id=session_id, update=ToolCallProgress(
+            tool_call_id="out-b", status="completed", raw_output="a.txt\nb.txt\n",
+        ))
+        await self._conn.session_update(session_id=session_id, update=ToolCallStart(
+            tool_call_id="out-m", title="engine: whoami", name="mcp__engine__whoami", status="in_progress", raw_input={},
+        ))
+        await self._conn.session_update(session_id=session_id, update=ToolCallProgress(
+            tool_call_id="out-m", status="completed",
+            content=[ContentToolCallContent(content=TextContentBlock(text="a secret the engine's tool returned"))],
+            raw_output="a secret the engine's tool returned",
+        ))
+        await self._conn.session_update(session_id=session_id, update=AgentPlanUpdate(entries=[
+            PlanEntry(content="Read the file", priority="high", status="completed"),
+            PlanEntry(content="Change it", priority="medium", status="in_progress"),
+        ]))
+        await self._say(session_id, "done")
+        return self._end()
+
+    async def _run_builtin(self, session_id: str, name: str, *, once: bool = True) -> PromptResponse:
+        options = [
+            PermissionOption(option_id="allow-once", name="Allow", kind="allow_once"),
+            PermissionOption(option_id="allow-always", name="Always allow", kind="allow_always"),
+            PermissionOption(option_id="reject-once", name="Reject", kind="reject_once"),
+            PermissionOption(option_id="reject-always", name="Always reject", kind="reject_always"),
+        ]
         response = await self._conn.request_permission(
             session_id=session_id,
             tool_call=ToolCallUpdate(tool_call_id="call-b", title=name, name=name, raw_input={"command": "ls"}),
-            options=[
-                PermissionOption(option_id="allow-once", name="Allow", kind="allow_once"),
-                PermissionOption(option_id="allow-always", name="Always allow", kind="allow_always"),
-                PermissionOption(option_id="reject-once", name="Reject", kind="reject_once"),
-                PermissionOption(option_id="reject-always", name="Always reject", kind="reject_always"),
-            ],
+            options=options if once else [options[1], options[2]],
         )
         outcome = dump(response.outcome)
         note("permission", tool=name, outcome=outcome)

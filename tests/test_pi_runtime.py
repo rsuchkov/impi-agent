@@ -1281,3 +1281,25 @@ def test_the_bridge_gives_up_on_a_call_when_the_engine_says_it_does() -> None:
     found = re.search(r"export const CALL_DEADLINE_MS = ([\d_]+);", source)
     assert found is not None
     assert int(found.group(1).replace("_", "")) == TOOL_CALL_DEADLINE_S * 1000
+
+
+async def test_the_built_ins_a_person_is_asked_about_reach_the_bridge_for_the_tools_still_allowed(monkeypatch) -> None:
+    from crucible.runtimes.pi.runtime import CONFIRM_ENV
+
+    captured: list = []
+
+    async def fake_open(self, request):
+        captured.append(request)
+        return SimpleNamespace()
+
+    monkeypatch.setattr("crucible.runtimes.pi.hosts.local.LocalHost.open", fake_open)
+    rt = PiRuntime(extra_extensions=["/bridge/index.ts"])
+    asking = dataclasses.replace(_profile(), tools=("bash", "edit", "read"), builtins_to_confirm=("bash", "edit"))
+    async with asyncio.timeout(5.0):
+        await rt._spawn_session(asking, "assistant--c1")
+        # Narrowed for a conversation that may not edit: only bash is asked about.
+        await rt._spawn_session(dataclasses.replace(asking, tools=("bash", "read")), "assistant--c2")
+        await rt._spawn_session(_profile(), "assistant--c3")
+    both, narrowed, plain = captured
+    assert both.env[CONFIRM_ENV] == "bash,edit" and narrowed.env[CONFIRM_ENV] == "bash"
+    assert CONFIRM_ENV not in plain.env

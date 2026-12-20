@@ -4,7 +4,8 @@ gateway, offline (nothing connects at construction)."""
 
 import pytest
 
-from crucible.gateways.factory import GatewayConfig, GatewayFactory
+from crucible.gateways.factory import GatewayFactory
+from crucible.gateways.handle import GatewayConfig
 from crucible.gateways.mattermost import MattermostGateway
 from crucible.gateways.reactions import ReactionCommands
 from crucible.gateways.slack import SlackGateway

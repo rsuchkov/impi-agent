@@ -62,6 +62,7 @@ runtime:
   #                          #   stopped at tokens_per_turn, a day's rules (UTC) let no turn run once spent (budget_spent)
   # thinking: medium         # optional; off | minimal | low | medium | high | xhigh | max — lower it when answers get truncated
   tools: [read, bash]        # the ONE allowlist (see "Tool gating")
+  # confirm: [bash]          # optional; built-ins of `tools` a person is asked about before a call (on claude: the calls Claude Code asks about; see "Tool gating")
   # tools_in_channels: [...]   # optional; a channel or a thread, on any gateway, gets only these of `tools` ({except: [...]} too)
   # tools_by_gateway:        # optional; an agent on several gateways allowed less on one:
   #   slack: [read]          #   a gateway named here gets only these of `tools`, or
@@ -181,6 +182,52 @@ repeating the list — the whole list for one not named; a name the agent's list
 lacks (in a list or an `except`), or a gateway that is not one of those,
 fails the profile. A tool refused with `not available in this
 conversation` on one gateway and fine on another is this map.
+
+**Asking before a built-in runs: `runtime.confirm`.** A typed tool asks by its
+own declaration; a built-in asks when the profile lists it in
+`runtime.confirm` — a subset of `tools`, e.g. `confirm: [bash, edit]`. A
+call of such a tool that the runtime asks the engine about then waits on the
+card a confirmed typed tool puts up — on pi every call, on `codex` every
+patch, on `claude` only the calls Claude Code itself would ask about (below):
+headed `wants to run <tool>.` (the runtime's own name: `bash` on pi, `Bash` on
+`claude`, `apply_patch` on `codex`), showing a change as a diff, a written file
+as its path and first lines, a command as the line it runs, every file a
+change names (one whose diff the runtime did not show as `File, no diff
+shown`, marked dangerous); the same
+approvers (`TOOL_APPROVERS`), expiry (`INTEGRATIONS_UI_TIMEOUT`) and "allow
+for…" windows (`TOOL_MAX_GRANT_S`). Recommend it for a shell or file edits an
+agent should have but not use unseen — and say that a confirmation is per
+tool: `confirm: [edit]` with `bash` unasked still lets the shell change files.
+What fails:
+
+- `runtime.confirm must be a list of tool names`, `runtime.confirm has an
+  empty tool name`, `runtime.confirm names 'X', which runtime.tools does not:
+  …` — the profile does not load; add the tool to `tools` or drop it here.
+- `runtime.confirm 'X' is not a built-in tool of this runtime: a typed tool
+  asks by its own declaration, …` — the agent is not started. Built-ins: pi
+  `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`; `claude` those plus
+  `web_search`, `web_fetch`, `ask_user_confirm`; `codex` only `edit`, `write`,
+  `web_search` — and there `edit` and `write` are both the patch tool, so
+  either asks about every patch.
+- `runtime.confirm 'X' is never asked about on this runtime: … (take it out
+  of confirm, or out of tools)` — the agent is not started (the reason in the
+  log and `impi health`; a reload keeps the profile that ran): the runtime
+  runs that built-in without asking the engine. `web_search` on `codex`
+  (Codex runs its web search at OpenAI's side), `ask_user_confirm` on
+  `claude` (the question reaches the person as a form). Don't write either.
+- On `claude` the other built-ins are accepted, but only the calls Claude
+  Code itself would ask about wait: a shell command it judges read-only
+  (`ls`, `cat`, `git status`), a read or search inside the agent's working
+  folder and a fetch from a host it preapproves run without the engine being
+  asked; an edit or write, a command that is not read-only and a read outside
+  the working folder do wait. Say exactly that — don't promise a card before
+  every command or every read.
+- It needs `INTEGRATIONS_ENABLED=true` and a gateway where someone can click.
+  Unlike a confirmed typed tool, the built-in is NOT dropped where nobody can
+  be asked (interactivity off, a turn nobody waits in, a memoryless run with
+  no conversation, an MCP `read` token): the agent keeps it and every call
+  the runtime asks about is refused. On `codex` any no ends the turn (`I stopped here: "Edit files" was
+  declined.`).
 
 **Tables and charts** need nothing in the profile: an agent writes plain
 Markdown. A Markdown table is drawn as a table on Mattermost and on Slack (up

@@ -17,6 +17,18 @@ from typing import Any, Protocol
 from crucible.ports.agent import AgentSpec
 
 
+def never_asked_refusals(spec: AgentSpec, never_asked: Mapping[str, str]) -> list[str]:
+    """A refusal for each built-in ``spec`` asks a person about
+    (``runtime.confirm``) that the runtime runs without asking the client
+    first — ``never_asked`` maps such a port word to why — since no card could
+    ever stand before its calls."""
+    return [
+        f"runtime.confirm {name!r} is never asked about on this runtime: {never_asked[name]} "
+        "(take it out of confirm, or out of tools)"
+        for name in spec.builtins_to_confirm if name in never_asked
+    ]
+
+
 class Adapter(Protocol):
     # The word a profile names this adapter by (``AcpProfile.adapter``), and
     # the directory a home is kept under for it (``runtime_home``).
@@ -59,7 +71,7 @@ class Adapter(Protocol):
     def session_options(self, *, model: str | None, thinking: str) -> list[Any]:
         """The session options a new or resumed session is opened with: the
         model, the effort the port's thinking level maps to, and the mode in
-        which every tool is asked about."""
+        which the runtime asks the client before the calls it asks about."""
         ...
 
     def lay_out_skills(self, kit: Path, agent: str, skills: Sequence[str]) -> None:

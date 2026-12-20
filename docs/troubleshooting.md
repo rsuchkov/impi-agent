@@ -127,9 +127,14 @@ section above says of a container and of `impi escape` holds here too, with
   key stops working. Hand it a key again, or sign it in.
 - The person reads `I stopped here: "Edit files" is not something this agent
   is allowed to do.` and the log says `the runtime gave the turn up after a
-  refused tool use (Edit files)` — the model tried to write and the profile's
+  refused tool use (I stopped here: "Edit files" is not something this agent
+  is allowed to do.)` — the model tried to write and the profile's
   `tools` names neither `edit` nor `write`; Codex ends the turn there. Add
-  one if the agent is to change files.
+  one if the agent is to change files. `I stopped here: "Edit files" was
+  declined.` (or `nobody answered whether …`, `… there was nobody to ask`,
+  `… nobody waits on this turn`) is `runtime.confirm`: a person was asked
+  about the patch and did not say yes ([A built-in waits for a yes, or is
+  refused](#a-built-in-waits-for-a-yes-or-is-refused-runtimeconfirm)).
 - `tool apply_patch would write into the runtime's own home; refused` — the
   model tried to write into the agent's `CODEX_HOME`; refused on every
   runtime, whatever the allowlist says. `… would write without saying where;
@@ -276,7 +281,7 @@ started, and the fix is a deployment one rather than a model one:
 ## The model says a tool was denied / "blocked by security policy"
 
 On a `claude` agent this is the engine's allowlist: the adapter asks the engine
-about every call, and the log says `agent <name>: tool <tool>: reject_once` for
+before each call Claude Code would ask a person about, and the log says `agent <name>: tool <tool>: reject_once` for
 a tool `runtime.tools` does not name (Claude Code's name for a built-in —
 `Bash`, `Read`, …). Add the engine's name for it (`bash`, `read`, …). A
 `codex` agent's refused write ends its turn instead (the `codex` section
@@ -298,6 +303,63 @@ to a denial. Check, in order:
 3. **pi version drift**: behavior differs across pi versions — align the local
    `pi --version` with the version the engine was verified against
    (see [runtime-notes.md](runtime-notes.md)).
+
+## A built-in waits for a yes, or is refused (`runtime.confirm`)
+
+A built-in named in the profile's `runtime.confirm` puts a card up before
+each call the runtime asks about — on `pi` every call, on `codex` every
+patch, on `claude` the calls Claude Code itself would ask about
+([creating-agents.md](creating-agents.md#asking-before-a-built-in-runs-runtimeconfirm)).
+The log says `agent <name>: tool <tool>: asked, <outcome>` (`claude`,
+`codex`) or `built-in <tool> of agent <name>: asked, <outcome>` (pi), the
+outcome one of `allowed`, `denied`, `unanswered`, `no_approver`,
+`nobody_waits`.
+
+- The agent is refused at start with `runtime.confirm '<name>' is not a
+  built-in tool of this runtime …` — the name is a typed tool (which asks by
+  its own declaration) or a built-in this runtime does not have (Codex has
+  `edit`, `write`, `web_search`). The profile fails to load on `runtime.confirm
+  names '<name>', which runtime.tools does not …` — add it to `tools` too.
+- The agent is refused at start with `runtime.confirm '<name>' is never asked
+  about on this runtime: …` — the runtime runs that built-in without asking
+  the engine, so no card could stand before it: `web_search` on `codex`
+  (Codex runs its web search at OpenAI's side), `ask_user_confirm` on
+  `claude` (the question reaches the person as a form). Take it out of
+  `confirm`, or out of `tools`. Until then the agent does not start (the
+  reason is in `impi health` too), and a reload keeps the profile that ran.
+- `agent <name>: tool <tool>: the runtime offers no way to allow it once;
+  refused unasked` (`claude`, `codex`) — the adapter's permission request had
+  no "allow once" option; a person's yes is never answered "always", so the
+  call was refused and the turn ends with `I stopped here: "<title>" needs a
+  person's yes, and the runtime offered no way to allow it just once.`
+- The log says `built-in <tool> of agent <name>: conversation <id> is on
+  gateway <gateway>, which carries no card; refused` — the turn runs on a
+  gateway that puts no card up (a task another agent handed over, an MCP
+  client); nobody was asked and no window was read. On pi the model reads
+  `tool error: cannot be confirmed here: there is nobody to ask`; on `claude`
+  and `codex` the turn ends with `I stopped here: "<title>" needs a person's
+  yes, and there was nobody to ask.`
+- Every call is refused and nobody was asked — on pi the model reads
+  `tool error: cannot be confirmed here` and the log warns `built-in <tool> of
+  agent <name> needs a confirmation and there is nobody to ask`: interactivity
+  is off (`INTEGRATIONS_ENABLED=false`). Unlike a confirmed typed tool, the
+  built-in stays in the agent's list. `tool error: <tool> cannot be confirmed
+  here: there is no tool server to ask` — the engine's tools are off
+  (`TOOL_ENABLED=false`).
+- `agent <name> asked about built-in <tool>, which its profile does not ask
+  about; refused` — the confirm route was called for a tool the profile does
+  not name (a process started before the profile changed, or something else
+  holding the agent's token); nothing was asked, and the caller read
+  `forbidden`.
+- On `claude` some calls of a confirmed tool run without a card: only the
+  calls Claude Code itself would ask about wait — a shell command it judges
+  read-only (`ls`, `cat`, `git status`), a read or search inside the agent's
+  working folder and a fetch from a host it preapproves run without the
+  engine being asked; an edit or write, a command that is not read-only and a
+  read outside the working folder do wait.
+- `agent <name>: tool <tool>: the turn was stopped while a person was asked;
+  cancelled` — someone stopped the turn while the card was up; the card was
+  withdrawn.
 
 ## A reaction does nothing
 
@@ -368,14 +430,18 @@ A ws service is told why in an `error` frame with a `code`
   over; `not_available` — a form, or the engine runs with interactivity off.
 - The connection closed with code 1013 — the service read too slowly and an
   event found its outbox full (1000 frames); reconnect, say `hello`, and
-  `subscribe` from the last `seq` seen. Deltas are dropped first (the log
-  says `ws service <name> reads too slowly: deltas are dropped …` once per
-  connection).
+  `subscribe` from the last `seq` seen. Deltas and tool output are dropped
+  first (the log says `ws service <name> reads too slowly: deltas and tool
+  output are dropped …` once per connection).
 - No `delta` frames although the hello asked for them — the hello's answer
   lists what was granted: deltas need `turns` beside them and the operator's
   `WS_SERVICE_DELTAS__<NAME>`. The log says `ws service <name>: protocol 2,
   features …` at every hello. Thoughts come only from a model that shows its
   reasoning.
+- No `tool_output` frames although the hello asked for them — the feature
+  needs `turns` beside it and `WS_SERVICE_TOOL_OUTPUT__<NAME>=true`; it
+  carries only the runtime's built-in tools (none for the engine's typed
+  tools), and nothing while the service is away.
 
 ## A chart came as a table in Slack, or a reply was posted as text
 

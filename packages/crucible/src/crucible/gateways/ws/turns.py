@@ -14,7 +14,9 @@ until answered, retired or the conversation's journal is let go, so an
 ``action`` frame can name one.
 
 The deltas a turn sends — the text as it is written, the reasoning — are not
-journaled: they go to the service while it is connected and nowhere else.
+journaled: they go to the service while it is connected and nowhere else. Nor
+is what the runtime's built-in tools did (``tool_output`` frames), sent only to
+a service granted it.
 """
 
 import time
@@ -34,7 +36,7 @@ from crucible.gateways.journal import (
     journal_call_event,
 )
 from crucible.gateways.ws.events import split_conversation
-from crucible.ports.agent.events import TextDelta, ThoughtDelta
+from crucible.ports.agent.events import OUTPUT_DIFF, TextDelta, ThoughtDelta, ToolOutput
 from crucible.ports.agent.runtime import Deltas
 from crucible.ports.chat.flow import TurnOutcome
 from crucible.ports.chat.types import Action, IncomingMessage
@@ -51,6 +53,11 @@ _CURSORS_REMEMBERED = 10_000
 FRAME_DELTA = "delta"
 DELTA_KIND_TEXT = "text"
 DELTA_KIND_THOUGHT = "thought"
+# The frame a built-in tool's output travels in, and how much of each of its
+# texts (``text``, ``old``, ``new``) it carries: past it the text is cut and
+# the frame says so (``cut``) — a file read whole is not a frame's to carry.
+FRAME_TOOL_OUTPUT = "tool_output"
+TOOL_OUTPUT_TEXT_MAX = 100_000
 
 
 @dataclass
@@ -145,7 +152,7 @@ class WsTurns:
 
     def follow(
         self, agent: str, msg: IncomingMessage, turn_id: str, deltas: Deltas,
-        send_delta: Callable[[str, dict[str, Any]], None],
+        send_live: Callable[[str, dict[str, Any]], None],
     ) -> "WsFollowedTurn":
         """Open the turn ``turn_id`` of ``agent`` in the message's conversation."""
         conversation = msg.conversation_id
@@ -155,7 +162,7 @@ class WsTurns:
             agent, conversation, turn_id, EV_TURN_STARTED,
             startedBy=STARTED_BY_ENGINE if msg.engine_started else STARTED_BY_CALLER,
         )
-        return WsFollowedTurn(self, agent, conversation, turn_id, deltas, send_delta)
+        return WsFollowedTurn(self, agent, conversation, turn_id, deltas, send_live)
 
     def finish(self, agent: str, conversation: str, turn_id: str, /, **account: Any) -> None:
         self._emit(agent, conversation, turn_id, EV_TURN_FINISHED, **account)
@@ -200,14 +207,14 @@ class WsFollowedTurn:
 
     def __init__(
         self, turns: WsTurns, agent: str, conversation: str, turn_id: str, deltas: Deltas,
-        send_delta: Callable[[str, dict[str, Any]], None],
+        send_live: Callable[[str, dict[str, Any]], None],
     ) -> None:
         self._turns = turns
         self._agent = agent
         self._conversation = conversation
         self._turn_id = turn_id
         self._deltas = deltas
-        self._send_delta = send_delta
+        self._send_live = send_live
         self._calls = TurnCalls()
         self._started = time.monotonic()
 
@@ -224,14 +231,32 @@ class WsFollowedTurn:
             if self._deltas.thoughts:
                 self._delta(DELTA_KIND_THOUGHT, event.message_id, event.text)
             return
+        if isinstance(event, ToolOutput):
+            if self._deltas.tool_output:
+                self._tool_output(event)
+            return
         self._turns.call_event(self._agent, self._conversation, self._turn_id, self._calls, event)
 
     def _delta(self, kind: str, message_id: str, text: str) -> None:
         _, client_id = split_conversation(self._conversation)
-        self._send_delta(self._conversation, {
+        self._send_live(self._conversation, {
             "type": FRAME_DELTA, "agent": self._agent, "conversation_id": client_id, "turn_id": self._turn_id,
             "message_id": message_id, "kind": kind, "text": text,
         })
+
+    def _tool_output(self, output: ToolOutput) -> None:
+        _, client_id = split_conversation(self._conversation)
+        frame: dict[str, Any] = {
+            "type": FRAME_TOOL_OUTPUT, "agent": self._agent, "conversation_id": client_id, "turn_id": self._turn_id,
+            "call_id": output.call_id, "tool": output.tool, "form": output.form,
+        }
+        texts = {"path": output.path, "old": output.old, "new": output.new} if output.form == OUTPUT_DIFF else {"text": output.text}
+        for key, value in texts.items():
+            if isinstance(value, str) and len(value) > TOOL_OUTPUT_TEXT_MAX and key != "path":
+                value = value[:TOOL_OUTPUT_TEXT_MAX]
+                frame["cut"] = True
+            frame[key] = value
+        self._send_live(self._conversation, frame)
 
     async def end(self, outcome: TurnOutcome) -> None:
         self._turns.finish(

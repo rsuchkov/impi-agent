@@ -1909,7 +1909,7 @@ async def test_a_tool_that_finds_the_call_impossible_stops_the_question_before_t
             self.asked: list[str] = []
 
         async def confirm(self, agent, tool, args, *, runtime_session_id, preview=None, display_name="", grantable=True):
-            from crucible.approvals.ports import ConfirmOutcome
+            from crucible.ports.agent.confirmation import ConfirmOutcome
 
             self.asked.append(tool)
             return ConfirmOutcome.ALLOWED

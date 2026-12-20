@@ -22,6 +22,7 @@ from slack_sdk.webhook.async_client import AsyncWebhookClient
 
 from crucible.approvals import ApprovalOutcome, decide, verdict_of
 from crucible.gateways.dispatch import GatewayDispatcher
+from crucible.gateways.handle import DEFAULT_COMMAND_SHORTCUT_PREFIX
 from crucible.gateways.slack.client import MESSAGE_ID_SEP, WHISPER_LINK_ACTION_ID
 from crucible.gateways.slack.events import conversation_of, is_direct_channel
 from crucible.gateways.slack.rendering import (
@@ -73,13 +74,6 @@ async def _replace_from_click(webhook: AsyncWebhookClient, text: str) -> None:
 # interactive elements via the ack (unlike Mattermost's callback response), so the
 # gateway updates the message itself.
 _CHOSE_PREFIX = "Selected: "
-
-# Default prefix for message shortcuts an agent answers as commands: the callback
-# id starts with it and the rest is the command name (crux_summarize ->
-# "summarize"). Slack forbids custom slash commands inside threads, so a shortcut
-# is the thread-aware entry. Configurable per deployment (SLACK_COMMAND_PREFIX) —
-# a workspace may already have its own naming convention.
-DEFAULT_COMMAND_SHORTCUT_PREFIX = "crux_"
 
 # What a slash command's `respond` looks like from here: text in, an ephemeral
 # answer to whoever typed the command.

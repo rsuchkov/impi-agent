@@ -141,6 +141,12 @@ class AgentSpec:
     # The unified capability allowlist: built-in tool names (e.g. read/bash),
     # extension tool names, and typed tool names alike.
     tools: tuple[str, ...] = ()
+    # The built-in tools of ``tools`` a person is asked about before each call
+    # (``runtime.confirm``): the agent has them, and every call waits on a
+    # yes — the card a typed tool that must be confirmed puts up, with its
+    # windows. A subset of ``tools``, checked when the profile loads; a
+    # runtime refuses a name it has no built-in tool of.
+    builtins_to_confirm: tuple[str, ...] = ()
     # What of ``tools`` a conversation on a gateway may use, by gateway kind
     # (``ports.chat.gateway.GATEWAY_*``): a gateway named here gets only these
     # (a subset of ``tools``, checked when the profile loads); one not named

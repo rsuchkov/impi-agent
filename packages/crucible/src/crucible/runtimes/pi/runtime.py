@@ -72,6 +72,10 @@ MODEL_PROXY_EXTENSION_PATH = Path(__file__).with_name("extension") / "modelproxy
 LOOP_GUARD_ENV = "RUNTIME_LOOP_GUARD"
 FALLBACK_MODELS_ENV = "RUNTIME_FALLBACK_MODELS"
 FALLBACK_ON_ENV = "RUNTIME_FALLBACK_ON"
+# The built-ins a person is asked about before each call (CSV of names, of the
+# tools the profile still allows): the tool bridge asks the tool server about
+# each call of one, and blocks it short of a yes. Set only when there are any.
+CONFIRM_ENV = "TOOL_CONFIRM"
 # Granted to every process, wherever it runs. PI_OFFLINE stops the runtime's
 # own network calls — its version check, downloading rg/fd, installing a
 # package its settings name; a model call is not one of them.
@@ -107,6 +111,7 @@ def spawn_fingerprint(profile: PiProfile) -> str:
     baked = {
         "config_dir": str(profile.config_dir),
         "tools": list(profile.tools),
+        "builtins_to_confirm": list(profile.builtins_to_confirm),
         "skills": list(profile.skills),
         "provider": profile.provider,
         "model": profile.model,
@@ -406,6 +411,9 @@ class PiRuntime:
             extensions.append(str(LOOP_GUARD_EXTENSION_PATH))
         if MODEL_PROXY_ENV in env:
             extensions.append(str(MODEL_PROXY_EXTENSION_PATH))
+        to_confirm = [name for name in profile.builtins_to_confirm if name in profile.tools]
+        if to_confirm:
+            env[CONFIRM_ENV] = ",".join(to_confirm)
         scope = await self._scopes.scope_for(profile.name, safe_id, cwd=cwd) if self._scopes else None
         request = SpawnRequest(
             agent=profile.name,

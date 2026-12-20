@@ -156,10 +156,16 @@ Client services are dynamic keys (register with `impi ws add-service`):
 service may be granted when it speaks protocol 2 (the answer as the model
 writes it, the model's reasoning); unset or empty = none, another word stops
 the engine at start;
+`WS_SERVICE_TOOL_OUTPUT__<NAME>` — `true` lets the service be granted what
+the runtime's built-in tools did (`tool_output` frames, when it speaks
+protocol 2 and asks: the text a built-in returned, a command's output, a
+change to a file — never an engine tool's result); unset = no, a value that
+is not a boolean stops the engine at start (`WS_SERVICE_TOOL_OUTPUT__<NAME>:
+'<value>' is not a boolean (true/false)`);
 `WS_SERVICE_ROOTS__<NAME>` — the folders a message of the service may name
 as the agent's working folder (`cwd`), absolute paths separated by `:` (`;`
 on Windows); unset = it may name none, a relative path stops the engine at
-start. The last two are read only for a service with a token, and only when
+start. The last three are read only for a service with a token, and only when
 the hub is built (some agent runs on `ws`) — so only then does a bad value
 stop the engine.
 
@@ -567,6 +573,15 @@ application runs as a step nobody waits in (`TurnRequest.nobody_waits`) no
 card is raised at all: the model is told `needs a person's confirmation, and
 nobody can be asked in this turn`, and an `ask_user_*` tool `nobody can
 answer a question in this turn` — say what it needs and finish.
+
+A runtime's built-in named in a profile's `runtime.confirm`
+([creating-agents.md](creating-agents.md#asking-before-a-built-in-runs-runtimeconfirm))
+is asked about the same way, under the same settings: `TOOL_APPROVERS`
+answer its card, `INTEGRATIONS_UI_TIMEOUT` ends it, `TOOL_MAX_GRANT_S` and
+`TOOL_MAX_GRANT_S_BY_GATEWAY` cap its windows. With interactivity off it is
+not left out of the tool list as a typed tool is: every call of it the
+runtime asks about is refused (on `claude`, the calls Claude Code would ask a
+person about — a read-only command runs unasked).
 
 | Variable | Default | Purpose |
 |---|---|---|

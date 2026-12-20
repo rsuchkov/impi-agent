@@ -271,6 +271,7 @@ class FsProfileStore:
                     f"{manifest}: runtime.tools entry {tool!r}: name each tool — no patterns "
                     "(but `mcp__<server>__*`), no +/- edits of the runtime's defaults"
                 )
+        confirm = _confirm(manifest, runtime.get("confirm"), tuple(tools))
         tools_by_gateway = _tools_by_gateway(manifest, runtime.get("tools_by_gateway"), tuple(tools))
         tools_by_credential = _tools_by_credential(manifest, runtime.get("tools_by_credential"), tuple(tools))
         models = _models(manifest, runtime.get("models"))
@@ -376,6 +377,7 @@ class FsProfileStore:
             loop_guard=loop_guard,
             thinking=thinking,
             tools=tuple(tools),
+            builtins_to_confirm=confirm,
             tools_by_gateway=tools_by_gateway,
             tools_by_credential=tools_by_credential,
             tools_in_channels=tools_in_channels,
@@ -585,6 +587,29 @@ def _confinement_paths(runtime: dict, key: str, manifest: Path) -> tuple[Path, .
     if not isinstance(raw, list) or not all(isinstance(p, str) and p.strip() for p in raw):
         raise ProfileError(f"{manifest}: runtime.{key} must be a list of paths")
     return tuple((manifest.parent / p).resolve() if not Path(p).is_absolute() else Path(p) for p in raw)
+
+
+def _confirm(manifest: Path, raw: object, tools: tuple[str, ...]) -> tuple[str, ...]:
+    """``runtime.confirm``: the built-in tools of ``runtime.tools`` a person is
+    asked about before each call — each named as ``runtime.tools`` writes it,
+    once. Which of them are built-ins is the runtime's to say, when its
+    driver maps the profile."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(name, str) for name in raw):
+        raise ProfileError(f"{manifest}: runtime.confirm must be a list of tool names")
+    names: list[str] = []
+    for name in raw:
+        if not name.strip():
+            raise ProfileError(f"{manifest}: runtime.confirm has an empty tool name")
+        if name not in tools:
+            raise ProfileError(
+                f"{manifest}: runtime.confirm names {name!r}, which runtime.tools does not: "
+                "a person is asked about the calls of a tool the agent has"
+            )
+        if name not in names:
+            names.append(name)
+    return tuple(names)
 
 
 def _tools_by_credential(

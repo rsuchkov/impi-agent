@@ -10,6 +10,20 @@ this is the shape. For a much smaller one, read `ward`
 client, the approval primitive, the interaction receiver and the store, and no
 runtime at all — an app on this library does not have to run agents.
 
+**Installing it.** `pip install crucible` brings the engine's own transports
+(ws, http, mcp), the runtime drivers, the tools and SQLite. The rest is an
+extra, named when you install: `crucible[slack]` and `crucible[mattermost]`
+for the chat platforms (Bolt and the Slack SDK; `mattermostautodriver`),
+`mongo`, `postgres` or `mysql` for another store, `connections` for people's
+accounts, `run-python` for `run_python`, `otel` for OTLP tracing — say
+`pip install 'crucible[slack,run-python]'`. `import crucible.gateways` loads
+no chat platform: `GatewayFactory` loads a platform's adapter the first time
+an agent is given that gateway, and without its extra that raises
+`ImportError: the slack gateway needs crucible[slack]: pip install
+'crucible[slack]' (No module named 'slack_bolt')`. Importing
+`crucible.gateways.slack` or `crucible.gateways.mattermost` yourself (a Slack
+app of your own, `MattermostCallbackCodec`) needs the extra too.
+
 ## The division of labour
 
 - **crucible provides**: the building blocks and cohesive wiring helpers —
@@ -31,7 +45,7 @@ compose differently.
 
 | Helper | Takes (neutral config) | Gives you |
 |---|---|---|
-| `GatewayFactory.create(agent, GatewayConfig)` | which transport + tokens | a `GatewayHandle` (chat client, admin, a gateway builder, prompt hint, needs-receiver) |
+| `GatewayFactory.create(agent, GatewayConfig)` | which transport + tokens | a `GatewayHandle` (chat client, admin, a gateway builder, prompt hint, needs-receiver); a chat platform's handle is built by its adapter (`crucible.gateways.<kind>.handle`, given the factory's `PlatformCollaborators`), loaded on first use |
 | `InteractionWiring(IntegrationsSettings, sessions, presence, codec=…, needs_receiver=…)` | the interactivity config, an `AgentPresence`, a `CallbackCodec` | the UI bridge, the dispatcher, the interaction service, and (when `needs_receiver`) the HTTP receiver — all built up front, all reading the presence lazily |
 | `ToolWiring(ToolSettings, registry=build_registry(…), data_dir=…, interactivity_on=…)` | the tool-server config and the registry over the tool modules the root names | per-agent `enroll`/`profile_env` and `build_server` |
 
@@ -179,7 +193,8 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   history_message_max_chars=8000)`.
 
 - **Widget-free bots: turn interactivity off.** If your agents declare no
-  `ask_user_*`/form tools and nothing `requires_confirmation`, don't wire
+  `ask_user_*`/form tools, nothing `requires_confirmation` and no
+  `runtime.confirm`, don't wire
   `InteractionWiring` (or set `INTEGRATIONS_ENABLED=false`). With interactivity
   on, any interactive request the runtime emits makes the UI bridge try to post
   a real widget — on Slack that additionally requires the app's Interactivity
@@ -201,6 +216,37 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   `httpIdleTimeoutMs`), so your gate's own timeout has to end before that; and when the caller hangs up — the turn was aborted, or the extension
   gave up — the server withdraws the card (`abandoned` in the ledger) and a
   late click runs nothing.
+- **A runtime's built-in asked about, too.** `AgentSpec.builtins_to_confirm`
+  (`runtime.confirm` in a profile, a subset of `tools`) names built-ins whose
+  calls wait on a person — each call the runtime asks about (on `claude` only
+  the calls Claude Code itself would ask about); the runtime asks through the
+  `BuiltinConfirmation` port (`crucible.ports.agent.confirmation`:
+  `confirm(agent, call, *, runtime_session_id)` answering a
+  `ConfirmOutcome`, defined there and exported by `crucible.approvals` with
+  the rest of its vocabulary), handed a `BuiltinCall` — the tool by the
+  runtime's own name, its arguments, kind, title, files, the `FileChange`s it
+  would make (`path`, `old`, `new`; `old` None for a file written whole;
+  `every_occurrence` for an edit of every place `old` occurs) and the command
+  it runs. Its files may name more than its changes: a file named with no
+  change shown is one the runtime did not show the change of, and the card
+  says so. `crucible.interactions.builtin_gate.BuiltinCallGate` is
+  the port over your `ToolGate` (`InteractionWiring.tool_gate`, None with
+  interactivity off), drawing the card's preview from the call
+  (`builtin_preview`); build it with `carries_cards(agent, gateway)` — whether
+  the gateway the turn runs on puts a card up, e.g. `CAP_CONFIRMATION` in the
+  wiring's `gateway_caps` — and a turn on one that does not is nobody to ask,
+  before any window is read, on every runtime. Hand it to `AcpRuntime(builtin_confirmation=)` — the
+  ACP driver asks before it answers the runtime's permission request — and to
+  `ToolWiring.build_runner(builtin_confirmation=)`, where pi's bridge asks
+  (`POST /confirm/<tool>` on the tool server; the runner reads which
+  built-ins each agent asks about from the wiring's `enroll`, or
+  `ToolRunner(builtins_to_confirm=)` if you build the runner yourself).
+  Without it every such call is refused. `build_pi_profile` and the ACP
+  profile refuse a `confirm` name that is no built-in of their runtime, and
+  an ACP adapter's `refusals` one its runtime never asks about
+  (`never_asked_refusals` over its `NEVER_ASKED_ABOUT`: Codex's `web_search`,
+  Claude Code's `ask_user_confirm`). The ACP driver answers a yes with "allow
+  once" and refuses a request that offers none.
 - **Finding the conversation from inside a tool.** A tool call carries the
   runtime session id (`ToolContext.runtime_session_id`), and it is exactly the
   `runtime_session_id` of the conversation's `SessionRecord` — the engine sets
@@ -1103,13 +1149,16 @@ credential, is another user's credential.
   `McpGrantChanged`.
 - **Your own program, following its turns.** The ws gateway is
   `WsHub(host, port, services, directory=…, attachments=…, keying=…,
-  dispatcher=…, deltas=…, roots=…, journal_retention_s=600, events_kept=500,
-  outbox_frames=1000)`
+  dispatcher=…, deltas=…, roots=…, journal_retention_s=600,
+  events_kept=500, outbox_frames=1000)`
   (`crucible.gateways.ws`) plus, per agent, `WsChatClient(hub, name)`;
   `GatewayFactory(ws_hub=hub)` does this for a `GatewayConfig(kind="ws")`.
   `dispatcher` answers the cards of a service that speaks protocol 2 (`None`:
   interactivity off, every `action` answered `not_available`); `deltas` is the
-  `Deltas` each service may be granted, by name (none when absent); `roots`
+  `Deltas` each service may be granted, by name (none when absent) — its
+  text, its thoughts and its built-in tools' output (`tool_output`), as
+  `Settings.ws_service_deltas()` reads them from `WS_SERVICE_DELTAS__<NAME>`
+  and `WS_SERVICE_TOOL_OUTPUT__<NAME>`; `roots`
   the folders each service's message may name as `cwd`
   (`crucible.gateways.working_dir.working_dir_within` is the check, a
   `WorkingDirRefused` with code `cwd_not_allowed` or `cwd_refused` its
@@ -1117,8 +1166,9 @@ credential, is another user's credential.
   conversation's folder in); `journal_retention_s` and `events_kept` bound
   each conversation's journal, in seconds per event and in events;
   `outbox_frames` bounds what waits to be sent on a protocol-2 connection
-  (past it deltas are dropped, and an event that finds no room closes the
-  connection, for the service to catch up with `subscribe`). `TokenCallers(callers, roots=…)` does the same for
+  (past it deltas and tool output are dropped, and an event that finds no
+  room closes the connection, for the service to catch up with `subscribe`).
+  `TokenCallers(callers, roots=…)` does the same for
   an http caller, `Caller.roots` for an authenticator of your own. The
   journal both gateways — and mcp — keep is `crucible.gateways.journal`
   (`TurnJournal`, the `EV_*` words, `STARTED_BY_*`, `wire_card`,
@@ -1144,7 +1194,17 @@ credential, is another user's credential.
   finished text still arriving as `TextProgress` and the result — and the
   flow hands them to the follower alone: not the trace, the turn's log, the
   telemetry or a chat. A runtime of your own must accept the parameter; one
-  that sends no delta honours it. Since such a client follows its turns
+  that sends no delta honours it. `Deltas(tool_output=True)` asks for what
+  the runtime's built-in tools did, as `ToolOutput(call_id, tool, form, …)`
+  — `OUTPUT_TEXT` and `OUTPUT_TERMINAL` with `text`, `OUTPUT_DIFF` with
+  `path`, `old`, `new` (`crucible.ports.agent.events`) — the one result that crosses the port, sent only for
+  the runtime's built-ins (never an engine tool's) and handed, like a delta,
+  to the follower alone. Every turn's events also say more about a built-in
+  call: `ToolStarted.kind` (one of `TOOL_KINDS`, `""` when the runtime
+  cannot say), `title` and `locations`, empty for the engine's tools; and a
+  runtime that keeps a plan for the model sends `PlanUpdated(entries)`
+  (`PlanEntry(content, status, priority)`, the whole plan each time), which
+  `journal_call_event` writes as a `plan` event. Since such a client follows its turns
   itself, give its gateway no trace: `TracerByGateway({"ws": None, …},
   default=…)` names a gateway that gets none, the default notwithstanding.
 - **A server on a port the system picks.** `WsHub`, `HttpHub`, `McpHub`

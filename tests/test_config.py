@@ -159,6 +159,22 @@ def test_the_deltas_a_ws_service_may_be_granted_are_the_operators_to_say(monkeyp
         settings.ws_service_deltas()
 
 
+def test_the_ws_services_that_may_be_granted_tool_output_are_the_operators_to_say(monkeypatch) -> None:
+    monkeypatch.setenv("WS_SERVICE_TOKEN__DESK_APP", "t1")
+    monkeypatch.setenv("WS_SERVICE_TOOL_OUTPUT__DESK_APP", "true")
+    monkeypatch.setenv("WS_SERVICE_TOKEN__CHAT", "t2")
+    monkeypatch.setenv("WS_SERVICE_DELTAS__CHAT", "text")
+    monkeypatch.setenv("WS_SERVICE_TOOL_OUTPUT__CHAT", "false")
+    monkeypatch.setenv("WS_SERVICE_TOKEN__QUIET", "t3")  # unset: no
+    monkeypatch.setenv("WS_SERVICE_TOOL_OUTPUT__NOBODY", "true")  # no such service: not read
+    settings = _settings(dotenv_path="/dev/null")
+    # One place says what a service may have live: its deltas and its tools' output.
+    assert settings.ws_service_deltas() == {"desk-app": Deltas(tool_output=True), "chat": Deltas(text=True)}
+    monkeypatch.setenv("WS_SERVICE_TOOL_OUTPUT__QUIET", "sometimes")
+    with pytest.raises(ValueError, match="WS_SERVICE_TOOL_OUTPUT__QUIET: 'sometimes' is not a boolean"):
+        settings.ws_service_deltas()
+
+
 def test_the_roots_a_client_may_name_a_folder_within(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("WS_SERVICE_TOKEN__DESK", "t1")
     monkeypatch.setenv("WS_SERVICE_ROOTS__DESK", f"{tmp_path / 'a'}{os.pathsep}{tmp_path / 'b'}{os.pathsep}")

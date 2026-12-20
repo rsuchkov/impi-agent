@@ -10,6 +10,8 @@
 //   RUNTIME_SESSION_ID — the store's session key for the current conversation
 //   TOOL_SESSION_PROOF — a secret for THIS session; sent beside the id so the
 //                        engine believes the id (the token alone names only the agent)
+//   TOOL_CONFIRM       — built-ins a person is asked about before each call (CSV);
+//                        the engine answers through its confirm route (confirm.ts)
 //
 // Type.Unsafe wraps the raw JSON Schema into a typebox schema so pi is happy
 // whether or not it relies on typebox metadata.
@@ -17,6 +19,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { readFileSync } from "node:fs";
 
+import { askEngine, toolsToConfirm } from "./confirm.ts";
 import { NotLoadedYetAnswers, type ResultMessage } from "./deferred.ts";
 import { postJson } from "./request.ts";
 
@@ -31,6 +34,7 @@ const MANIFEST_PATH = process.env.TOOL_MANIFEST || "";
 const DEFERRED = new Set((process.env.TOOL_DEFERRED || "").split(",").filter((n) => n.length > 0));
 const SESSION_ID = process.env.RUNTIME_SESSION_ID || "";
 const SESSION_PROOF = process.env.TOOL_SESSION_PROOF || "";
+const TO_CONFIRM = toolsToConfirm(process.env.TOOL_CONFIRM || "");
 
 interface ManifestEntry {
   name: string;
@@ -141,6 +145,26 @@ export default function (pi: ExtensionAPI) {
   // A tool that must be confirmed is confirmed by the engine, inside the tool
   // server, before it runs — there is no gate here, so nothing in this
   // process (or anything else holding the token) can be the one that asked.
+  // A built-in the profile asks about runs in this process, so the hook below
+  // is where it waits: on the engine's answer, the turn's abort signal with
+  // it, and blocked short of a yes.
+  if (TO_CONFIRM.size > 0) {
+    pi.on("tool_call", async (event, ctx) => {
+      if (!TO_CONFIRM.has(event.toolName)) return undefined;
+      return await askEngine(
+        postJson,
+        TOOL_URL && TOOL_TOKEN ? TOOL_URL : "",
+        {
+          "X-Tool-Token": TOOL_TOKEN,
+          "X-Runtime-Session": SESSION_ID,
+          "X-Session-Proof": SESSION_PROOF,
+        },
+        event.toolName,
+        event.input as Record<string, unknown>,
+        (ctx as { signal?: AbortSignal }).signal,
+      );
+    });
+  }
 
   pi.registerTool({
     name: "ask_user_confirm",

@@ -14,6 +14,14 @@ Asked for deltas (``Deltas``), the turn also reports each piece of text
 id of the driver's for the stretch it belongs to — a new one after each call
 and each new message of the adapter's. Asked nothing, it reports neither.
 
+A call of a built-in tool says what kind of call it is, the adapter's title
+for it and the files it names (``ToolStarted.kind``/``title``/``locations``,
+the protocol's kinds put in the port's words), and the model's plan, where the
+adapter keeps one, is a ``PlanUpdated``. Asked for tool output, what a built-in
+call's updates carry — the text it returned, a change to a file, what a command
+printed — goes out as ``ToolOutput``, each piece once; a call of the engine's
+own tools never does.
+
 A message put to the turn (steering) is not echoed back: the model answers it
 in a message of its own after the one it was writing, which the adapter names
 by a new ``messageId`` — the moment it is read, and what the model wrote before
@@ -27,17 +35,27 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from crucible.ports.agent.confirmation import FileChange
 from crucible.ports.agent.events import (
+    OUTPUT_DIFF,
+    OUTPUT_TERMINAL,
+    OUTPUT_TEXT,
+    TOOL_KIND_EXECUTE,
+    TOOL_KIND_OTHER,
+    TOOL_KINDS,
     Answered,
     MessageRead,
     ModelCallEnded,
+    PlanEntry,
+    PlanUpdated,
     TextProgress,
     ToolFinished,
+    ToolOutput,
     ToolStarted,
 )
 from crucible.ports.agent.runtime import NO_DELTAS, Deltas, EventCallback, TokenUsage
 from crucible.runtimes.acp.adapters import Adapter
-from crucible.runtimes.acp.permissions import tool_name
+from crucible.runtimes.acp.permissions import is_engine_tool, tool_name
 from crucible.runtimes.common.deltas import DeltaStretches
 
 logger = logging.getLogger(__name__)
@@ -53,7 +71,30 @@ UPDATE_THOUGHT = "agent_thought_chunk"
 UPDATE_TOOL_CALL = "tool_call"
 UPDATE_TOOL_CALL_UPDATE = "tool_call_update"
 UPDATE_USAGE = "usage_update"
+UPDATE_PLAN = "plan"
 CALL_ENDED = ("completed", "failed")
+# The protocol's content of a call: a block of content (text), a change to a
+# file, a terminal the client runs (never here: the engine offers none).
+CONTENT_BLOCK = "content"
+CONTENT_DIFF = "diff"
+
+
+def call_kind(kind: Any) -> str:
+    """The port's word for the protocol's kind of a call: the same word where
+    the port has it, ``other`` for the rest (thinking, a mode switch), "" when
+    the call names none."""
+    if not kind:
+        return ""
+    return str(kind) if kind in TOOL_KINDS else TOOL_KIND_OTHER
+
+
+def call_locations(call: Mapping[str, Any]) -> tuple[str, ...]:
+    """The paths a call names (its ``locations``), in order, each once."""
+    locations = call.get("locations")
+    if not isinstance(locations, list):
+        return ()
+    paths = [str(item["path"]) for item in locations if isinstance(item, Mapping) and isinstance(item.get("path"), str) and item["path"]]
+    return tuple(dict.fromkeys(paths))
 
 
 @dataclass
@@ -97,6 +138,12 @@ class PromptTurn:
         # When each in-flight tool call began, by its id, with the engine's
         # name for it — the driver measures duration itself.
         self.tool_started: dict[str, tuple[str, float]] = {}
+        # The built-in calls of the turn, by id: the engine's name for each
+        # and its kind — whose output may go out when asked — and the pieces
+        # of output already sent for each, so a piece repeated by a later
+        # update goes once.
+        self.builtin_calls: dict[str, tuple[str, str]] = {}
+        self.outputs_sent: dict[str, set[tuple[Any, ...]]] = {}
         self.last_event_at = asyncio.get_running_loop().time()
         self.wrapped_up = False
         # Messages put to the turn and not yet read by the model, the message
@@ -186,12 +233,25 @@ class PromptTurn:
             self.tool_started[call_id] = (name, asyncio.get_running_loop().time())
             self.tool_calls.append(name)
             raw = update.get("rawInput")
-            await self.notify(ToolStarted(call_id=call_id, tool=name, args=dict(raw) if isinstance(raw, Mapping) else {}))
+            args = dict(raw) if isinstance(raw, Mapping) else {}
+            if is_engine_tool(update, self._adapter):
+                await self.notify(ToolStarted(call_id=call_id, tool=name, args=args))
+            else:
+                self.builtin_calls[call_id] = (name, call_kind(update.get("kind")))
+                await self.notify(ToolStarted(
+                    call_id=call_id, tool=name, args=args, kind=call_kind(update.get("kind")),
+                    title=str(update.get("title") or ""), locations=call_locations(update),
+                ))
+                await self._send_outputs(call_id, update)
             # A call can arrive already over (a tool server that failed to
             # start is announced as a failed call): it ends where it began.
             await self._end_call(call_id, update.get("status"))
         elif kind == UPDATE_TOOL_CALL_UPDATE:
-            await self._end_call(str(update.get("toolCallId") or ""), update.get("status"))
+            call_id = str(update.get("toolCallId") or "")
+            await self._send_outputs(call_id, update)
+            await self._end_call(call_id, update.get("status"))
+        elif kind == UPDATE_PLAN:
+            await self.notify(PlanUpdated(_plan_entries(update.get("entries"))))
         elif kind == UPDATE_USAGE:
             model = self._adapter.model_named(update.get("_meta"))
             if model:
@@ -199,7 +259,27 @@ class PromptTurn:
             cost = update.get("cost")
             if isinstance(cost, Mapping) and cost.get("amount") is not None:
                 self.cost_usd = float(cost["amount"])
-        # A thought, a plan, a mode change: a sign of life, nothing to keep.
+        # A thought, a mode change: a sign of life, nothing to keep.
+
+    async def _send_outputs(self, call_id: str, update: Mapping[str, Any]) -> None:
+        """What a built-in call's update carries, as ``ToolOutput`` — when the
+        turn asked for tool output — each piece once: the content the update
+        lists, else its raw output. A call of the engine's tools (not among
+        the built-in calls) sends none."""
+        if not self.stretches.asked.tool_output or call_id not in self.builtin_calls:
+            return
+        name, kind = self.builtin_calls[call_id]
+        text_form = OUTPUT_TERMINAL if kind == TOOL_KIND_EXECUTE else OUTPUT_TEXT
+        pieces = _content_outputs(call_id, name, update.get("content"), text_form)
+        if not pieces and update.get("rawOutput") is not None:
+            text = _raw_output_text(update.get("rawOutput"))
+            pieces = [ToolOutput(call_id=call_id, tool=name, form=text_form, text=text)] if text else []
+        sent = self.outputs_sent.setdefault(call_id, set())
+        for piece in pieces:
+            key = (piece.form, piece.text, piece.path, piece.old, piece.new)
+            if key not in sent:
+                sent.add(key)
+                await self.notify(piece)
 
     async def _end_call(self, call_id: str, status: Any) -> None:
         if status not in CALL_ENDED or call_id not in self.tool_started:
@@ -237,6 +317,67 @@ class PromptTurn:
             index=1, model=result.model, usage=result.usage, stop_reason=result.stop_reason or "",
             duration_s=result.duration_s,
         )
+
+
+def call_changes(content: Any) -> tuple[FileChange, ...]:
+    """The changes to files a call's content shows (its ``diff`` items), in
+    order: ``oldText`` replaced by ``newText`` in ``path``, no ``oldText`` for
+    a file written whole. Not every file a call changes need have one — an
+    adapter may leave out a diff too large or that it could not read, and the
+    source of a move — so its ``locations`` name more."""
+    if not isinstance(content, list):
+        return ()
+    return tuple(
+        FileChange(
+            path=item["path"], old=item["oldText"] if isinstance(item.get("oldText"), str) else None,
+            new=str(item.get("newText") or ""),
+        )
+        for item in content
+        if isinstance(item, Mapping) and item.get("type") == CONTENT_DIFF and isinstance(item.get("path"), str)
+    )
+
+
+def _content_outputs(call_id: str, name: str, content: Any, text_form: str) -> list[ToolOutput]:
+    """The pieces of a call's content: changes to files, then text blocks (as
+    ``text_form``); a terminal (which the engine never offers) is left out."""
+    if not isinstance(content, list):
+        return []
+    pieces = [
+        ToolOutput(call_id=call_id, tool=name, form=OUTPUT_DIFF, path=change.path, old=change.old, new=change.new)
+        for change in call_changes(content)
+    ]
+    pieces += [
+        ToolOutput(call_id=call_id, tool=name, form=text_form, text=text)
+        for item in content
+        if isinstance(item, Mapping) and item.get("type") == CONTENT_BLOCK and (text := _text_of(item.get("content")))
+    ]
+    return pieces
+
+
+def _raw_output_text(raw: Any) -> str:
+    """A call's raw output as text: a string, text blocks joined, or what a
+    command printed (``stdout``/``output``); "" for any other shape."""
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, list):
+        return "".join(_text_of(block) for block in raw)
+    if isinstance(raw, Mapping):
+        for key in ("stdout", "output"):
+            if isinstance(raw.get(key), str):
+                return raw[key]
+    return ""
+
+
+def _plan_entries(entries: Any) -> tuple[PlanEntry, ...]:
+    if not isinstance(entries, list):
+        return ()
+    return tuple(
+        PlanEntry(
+            content=str(entry.get("content") or ""), status=str(entry.get("status") or ""),
+            priority=str(entry.get("priority") or ""),
+        )
+        for entry in entries if isinstance(entry, Mapping)
+    )
 
 
 def _text_of(content: Any) -> str:

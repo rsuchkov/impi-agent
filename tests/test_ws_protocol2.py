@@ -18,9 +18,11 @@ from crucible.gateways.ws.client import WsChatClient
 from crucible.gateways.ws.hub import WsHub
 from crucible.ports.admission import ClickNotAdmitted, NotAdmitted
 from crucible.ports.agent.events import (
+    OUTPUT_TERMINAL,
     TextDelta,
     ThoughtDelta,
     ToolFinished,
+    ToolOutput,
     ToolStarted,
 )
 from crucible.ports.agent.runtime import Deltas
@@ -423,7 +425,7 @@ async def test_a_slow_reader_loses_deltas_first_and_is_closed_rather_than_lose_a
         # Nothing yields to the writer in between: the outbox fills.
         for n in range(5):
             followed.on_event(TextDelta("m1", f"d{n}"))
-        assert caplog.text.count("deltas are dropped") == 1
+        assert caplog.text.count("deltas and tool output are dropped") == 1
         frames = [await ws.receive_json(timeout=2) for _ in range(3)]
         assert [f["type"] for f in frames] == ["event", "delta", "delta"]
         # Room again: the next delta goes.
@@ -432,6 +434,42 @@ async def test_a_slow_reader_loses_deltas_first_and_is_closed_rather_than_lose_a
         # An event that finds no room closes the connection; it is in the journal.
         for n in range(3):
             followed.on_event(TextDelta("m1", f"e{n}"))
+        stack.hub.emit("helper", "svc:c1", "notice", code="kept", text="in the journal")
+        received = []
+        while (msg := await ws.receive(timeout=2)).type == aiohttp.WSMsgType.TEXT:
+            received.append(msg.json())
+        assert msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING)
+        assert ws.close_code == aiohttp.WSCloseCode.TRY_AGAIN_LATER
+        assert "kept" not in repr(received) and "closing the connection" in caplog.text
+        ws = await stack.connect()
+        await _hello(ws, "turns")
+        await ws.send_json({"type": "subscribe", "conversation_id": "c1", "after": 1})
+        assert (await ws.receive_json(timeout=2))["event"]["code"] == "kept"
+        await ws.close()
+
+
+async def test_a_slow_reader_loses_tool_output_first_and_is_closed_rather_than_lose_an_event(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", logger="crucible.gateways.ws.hub")
+    output = Deltas(tool_output=True)
+    async with asyncio.timeout(10), _Stack(tmp_path, deltas={"svc": output}, outbox_frames=3) as stack:
+        ws = await stack.connect()
+        await _hello(ws, "turns", "tool_output")
+        followed = _followed(stack, output)  # turn.started: 1 of 3
+        # Nothing yields to the writer in between: the outbox fills.
+        for n in range(5):
+            followed.on_event(ToolOutput(call_id="c1", tool="bash", form=OUTPUT_TERMINAL, text=f"o{n}"))
+        assert caplog.text.count("deltas and tool output are dropped") == 1
+        frames = [await ws.receive_json(timeout=2) for _ in range(3)]
+        assert [f["type"] for f in frames] == ["event", "tool_output", "tool_output"]
+        assert [f["text"] for f in frames[1:]] == ["o0", "o1"]
+        # Room again: the next piece goes.
+        followed.on_event(ToolOutput(call_id="c1", tool="bash", form=OUTPUT_TERMINAL, text="later"))
+        assert (await ws.receive_json(timeout=2))["text"] == "later"
+        # An event that finds no room closes the connection; it is in the journal.
+        for n in range(3):
+            followed.on_event(ToolOutput(call_id="c1", tool="bash", form=OUTPUT_TERMINAL, text=f"e{n}"))
         stack.hub.emit("helper", "svc:c1", "notice", code="kept", text="in the journal")
         received = []
         while (msg := await ws.receive(timeout=2)).type == aiohttp.WSMsgType.TEXT:

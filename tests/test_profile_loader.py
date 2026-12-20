@@ -424,6 +424,24 @@ def test_tools_in_shared_narrows_what_a_room_may_use_in_the_same_forms(tmp_path:
             spec_of(block, name=f"bad{n}")
 
 
+def test_runtime_confirm_names_tools_the_agent_has_once_each(tmp_path: Path) -> None:
+    def spec_of(block: str, name: str = "assistant"):
+        root = tmp_path / name
+        _write_agent(root, name, f"name: {name}\nrole: r\nruntime:\n" + block)
+        return FsProfileStore(root, library=None).get(name)
+
+    assert spec_of("  tools: [read, bash, edit]\n  confirm: [bash, edit, bash]\n", "a1").builtins_to_confirm == ("bash", "edit")
+    assert spec_of("  tools: [read]\n", "a2").builtins_to_confirm == ()  # not named: nothing is asked about
+    for n, (block, said) in enumerate([
+        ("  tools: [read]\n  confirm: [bash]\n", "runtime.confirm names 'bash', which runtime.tools does not"),
+        ("  tools: [read]\n  confirm: bash\n", "runtime.confirm must be a list of tool names"),
+        ("  tools: [read]\n  confirm: [1]\n", "runtime.confirm must be a list of tool names"),
+        ("  tools: [read]\n  confirm: [' ']\n", "runtime.confirm has an empty tool name"),
+    ]):
+        with pytest.raises(ProfileError, match=said):
+            spec_of(block, name=f"bad{n}")
+
+
 def test_models_a_conversation_may_run_on_and_the_tools_by_credential(tmp_path: Path) -> None:
     from crucible.ports.agent.spec import ModelOption
 

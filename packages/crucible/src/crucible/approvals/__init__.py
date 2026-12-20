@@ -34,7 +34,8 @@ from crucible.approvals.pending import (
     PendingApprovals,
     decide,
 )
-from crucible.approvals.ports import ConfirmOutcome, NotAsked
+from crucible.approvals.ports import NotAsked
+from crucible.ports.agent.confirmation import ConfirmOutcome
 
 __all__ = [
     "ANSWER_DENY",

@@ -24,6 +24,7 @@ from typing import Any
 
 from crucible.ports.agent.events import (
     CallAwaiting,
+    PlanUpdated,
     TextProgress,
     ToolFinished,
     ToolStarted,
@@ -40,6 +41,7 @@ EV_TURN_STARTED = "turn.started"
 EV_TOOL_STARTED = "tool.started"
 EV_TOOL_FINISHED = "tool.finished"
 EV_PROGRESS = "progress"  # the model's remark on the way to its next call
+EV_PLAN = "plan"  # the model's plan as it stands now, whole (entries: content, status, priority)
 EV_TOOL_AWAITING = "tool.awaiting"  # the call waits on the person: its card is up
 EV_MESSAGE = "message"
 EV_MESSAGE_JOINED = "message.joined"  # a message of yours was put to the running turn (clientMessageId)
@@ -164,12 +166,21 @@ def journal_call_event(
     journal: TurnJournal, calls: TurnCalls, event: object, about: Mapping[str, Any] | None = None,
 ) -> None:
     """What a runtime event of the turn's tool activity becomes in a journal:
-    a call started or finished, the model's remark on the way, a call now
-    waiting on the person — and nothing for any other event. ``calls`` is the
-    turn's record of its calls, fed here first."""
+    a call started (with what kind of call it is, its title and the files it
+    names, for a built-in) or finished, the model's remark on the way, its
+    plan, a call now waiting on the person — and nothing for any other event:
+    a delta or a tool's output is for the one following live, never written
+    here. ``calls`` is the turn's record of its calls, fed here first."""
     changed = calls.on_event(event)
     if isinstance(event, ToolStarted):
-        journal.emit(EV_TOOL_STARTED, about, callId=event.call_id, tool=event.tool, caption=event.caption)
+        journal.emit(
+            EV_TOOL_STARTED, about, callId=event.call_id, tool=event.tool, caption=event.caption,
+            kind=event.kind, title=event.title, locations=list(event.locations),
+        )
+    elif isinstance(event, PlanUpdated):
+        journal.emit(EV_PLAN, about, entries=[
+            {"content": entry.content, "status": entry.status, "priority": entry.priority} for entry in event.entries
+        ])
     elif isinstance(event, TextProgress):
         journal.emit(EV_PROGRESS, about, text=event.text)
     elif isinstance(event, ToolFinished):

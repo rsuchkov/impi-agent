@@ -4,8 +4,6 @@ version = "0.70.0"
 description = "Reusable agent runtime over the pi coding agent: gateways, tools, interactivity."
 requires-python = ">=3.13"
 dependencies = [
-    "mattermostautodriver>=2.0",
-    "slack-bolt>=1.20",
     "httpx>=0.27",
     "aiohttp>=3.10",
     "pydantic-settings>=2.6",
@@ -34,6 +32,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# The chat platforms: each one's library, loaded only when an agent is given
+# that gateway (crucible.gateways.factory). An application on the engine's own
+# transports (ws, http, mcp) carries neither.
+slack = [
+    "slack-bolt>=1.20",
+]
+mattermost = [
+    "mattermostautodriver>=2.0",
+]
 # A second inventory backend, for a deployment that wants its state outside the
 # pod. Optional because SQLite is the default — installing this is a choice, not
 # a tax on everyone. 4.9 is the floor because

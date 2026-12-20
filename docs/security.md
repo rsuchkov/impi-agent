@@ -47,6 +47,34 @@ runtime: the extension's token is in the agent's own environment, and a shell
 in that environment could call the server directly, so a gate anywhere else
 would be one that can be walked around.
 
+A runtime's built-in — its shell, its file edits — runs inside the runtime's
+process, so the engine cannot stand at its door; a profile can still have a
+person asked about its calls (`runtime.confirm`). The runtime holds
+the call where it can be held — pi's tool bridge in its `tool_call` hook,
+Claude Code's and Codex's own permission request — and the engine asks
+through the same gate a typed tool's confirmation goes through: the same
+approvers (`TOOL_APPROVERS`, else the asker), the same expiry, the same
+"allow for…" windows on the tool in that conversation under the same
+`TOOL_MAX_GRANT_S` ceilings, the same ledger. The runtime is answered "allow
+once" on a yes: a longer yes is the engine's window, which ends, never the
+runtime's own "always" (a request that offers no "allow once" is refused
+unasked). Short of a yes the call does not run. A confirmation is per tool:
+an agent that may run `bash` unasked can change a file without calling
+`edit`, so ask about the shell too, or leave it out.
+
+Only a call the runtime asks about can wait on a person. On `pi` that is
+every call of a tool `runtime.confirm` names. On `codex` it is every patch;
+its web search runs at OpenAI's side without asking the engine, so
+`runtime.confirm: [web_search]` is refused at start. On `claude` only the
+calls Claude Code itself would ask about wait: a shell command it judges
+read-only (`ls`, `cat`, `git status`), a read or search inside the agent's
+working folder and a fetch from a host it preapproves run without the engine
+being asked; an edit or write, a command that is not read-only and a read
+outside the working folder do wait. Its question tool reaches the person as a
+form, never as a permission request, so `runtime.confirm: [ask_user_confirm]`
+is refused at start. A refused profile does not start; the reason is in the
+log and `impi health`, and a reload keeps the profile that ran.
+
 A program the model writes (`run_python`) calls tools through the same
 runner, with the same checks, and only tools that declare `read_only` —
 nothing that changes a record, posts, asks a person or starts another agent's
@@ -64,12 +92,18 @@ Does not hold against: the model doing something harmful *with a tool it
 legitimately has*. `bash` is `bash`. A prompt-injected agent with a shell and
 no confirmation on the shell does what the text told it to, inside whatever
 its process can reach — which is what the next three boundaries are about.
+`runtime.confirm: [bash]` puts each command in front of a person first (on
+`claude`, each one Claude Code does not judge read-only: `ls`, `cat` or
+`git status` runs unasked); a person who allows a while (a window) or does
+not read the command lets it through.
 
 ### The agent's process and the engine
 
 What crosses: tool calls, over HTTP, from the runtime's bridge extension to
-the engine's tool server; the answer to a confirmation; files in the
-per-agent file root.
+the engine's tool server; the answer to a confirmation; on pi, a built-in
+call the bridge holds for a person's yes (`POST /confirm/<tool>`, behind the
+same token and proof, asked only for a tool the agent's profile names in
+`runtime.confirm`); files in the per-agent file root.
 
 Enforced by: a per-agent **token** (which agent is calling) and a per-session
 **proof** (which conversation), both issued by the engine at spawn and carried
@@ -545,7 +579,9 @@ deployment configured; the engine makes no model calls itself.
 | tool results (a channel's posts, a ticket, a file's content) | the provider, as the model reads them | the session file, as part of the conversation | as above |
 | tool **arguments** | nowhere beyond the engine | the inventory, as the [tool trace](tool-trace.md) | `TOOL_TRACE_RETENTION_DAYS`, 14 by default |
 | tool **results** | — | **never stored** by the engine | — |
+| a built-in call's `title` and `locations` on `tool.started` — the runtime's own line for the call, which may be a whole command line (Claude Code's `Bash`) or the URL it fetches, and the paths it names | an http caller or a ws service (protocol 2) following the conversation — journaled like a card's arguments, which its `confirmation` event carries | the turn's journal, in the engine's memory | ten minutes past the turn (500 events per conversation on ws) |
 | telemetry (a turn ended, a tool ran, what it cost — names, ids, numbers, outcome words) | the log, and with `TELEMETRY_OTLP_ENDPOINT` the tracing collector named | the collector's | the collector's retention |
+| what a runtime's built-in tool did — the text it returned, a command's output, a change to a file (`ToolOutput`) | a ws service that speaks protocol 2, asked for `tool_output`, and is allowed it by the operator (`WS_SERVICE_TOOL_OUTPUT__<NAME>=true`; none by default) — the one path a tool's result takes out of a turn, so a value the agent was granted may be in it; only the runtime's built-ins, never the engine's typed tools; never a chat, a journal, the tool trace, the telemetry, OTLP or the history | nowhere: not journaled, not replayed, dropped while the service is away; each text cut at 100 000 characters | — |
 | the text as the model writes it, and the model's reasoning (`TextDelta`, `ThoughtDelta`) | a ws service that speaks protocol 2 and was granted them — each kind only as far as the operator allows the service (`WS_SERVICE_DELTAS__<NAME>`: `text`, `thoughts`; none by default); never a chat, a journal, the tool trace, the telemetry, OTLP or the history | nowhere: not journaled, not replayed, dropped while the service is away | — |
 | telemetry **content** — what the person wrote, what the agent answered, tool arguments — only with `TELEMETRY_CONTENT=text`, scrubbed of the turn's secrets and of what looks like one (a heuristic, as the log scrub is: a secret in prose or under an innocent name passes), cut at 8000 characters; tool results and the model's thinking never as fields, though an answer may quote one | the same log and collector | the collector's | the collector's retention |
 | a scheduled task's prompt, who set it, the application's note on it (`data`) | the provider, at each run (the prompt) | the inventory | until the task is removed, or thirty days after a one-off finished |
@@ -603,6 +639,7 @@ decisions an operator makes.
 | explicit skills (`--no-skills` + the profile's list) | no ambient discovery; a skill's scripts run only for agents given it |
 | explicit extensions (`RUNTIME_EXTENSIONS`) | an `_extensions/<name>` loads into every agent only when the operator names it; a directory any agent with `write` can add to decides nothing |
 | server-side confirmation (`requires_confirmation`) | asked in the engine, before the tool runs; fails closed with no gate |
+| a built-in asked about (`runtime.confirm`) | held by the runtime, asked through the same gate, windows and ledger; fails closed with no gate, nobody to ask, or no tool server |
 | per-agent token + per-session proof | a call names an agent and proves a conversation; constant-time checks; a call naming no session is refused |
 | which agents a conversation may ask (`Entitlement.agents`) | the application names, per person, the agents a conversation may hand a task to; an agent outside the list does not exist for that turn — `list_agents` leaves it out and asking it is refused as asking an agent that does not run here — so a team's agent answers its team alone, and its words and model never reach anyone else. `None` leaves the agent's profile (`trusted_agents`, the roster) to decide |
 | a tool's confirmation is addressed to the person who asked | a stranger who talked the model into a call in a shared channel cannot approve it; `TOOL_APPROVERS` names people instead. Where other people read, the card is shown to the asker alone (an ephemeral post, on Slack and Mattermost, on the gateway they spoke through): the call's arguments — what the model wants to do with the person's rights — are not put in front of the room; a copy on another gateway, and a Mattermost bot without `create_post_ephemeral`, still get it in the open, the latter with a warning in the log |
@@ -626,7 +663,8 @@ decisions an operator makes.
 
 | decision | default | when to change it |
 |---|---|---|
-| a shell (`bash`, `read`) in an agent's allowlist | the profile's choice | give it only to agents whose input you trust, or isolate them |
+| a shell (`bash`, `read`) in an agent's allowlist | the profile's choice | give it only to agents whose input you trust, or isolate them — or have a person asked about its calls (`runtime.confirm: [bash]`; on `claude`, a command Claude Code judges read-only runs unasked) |
+| a ws service's tool output (`WS_SERVICE_TOOL_OUTPUT__<NAME>`) | off | a client that shows what a command printed or a file changed, run by people who may see what the agent's tools return |
 | [confinement](configuration.md) (`RUNTIME_CONFINEMENT`, `runtime.confinement`) | `conversation`; `support` `off` | `agent` when an agent's conversations must share files; `off` only for an agent you trust with everything its user can reach |
 | [a container per agent](agent-containers.md) | off | more than one agent, and not all of them equally trusted |
 | [the secret broker](secrets.md) | off | any credential an agent should use on your behalf |
@@ -651,7 +689,8 @@ Things the design does not solve, stated so nobody relies on them by accident.
   keeps every such call read; a `read` token gets the agent without the tools
   that ask — not without a runtime's built-ins that act without asking
   (`bash`, `write`, `edit`), which `tools_by_gateway: {mcp: [...]}` takes
-  away where `read` tokens are handed out. A grant lasts twelve hours
+  away where `read` tokens are handed out (a built-in in `runtime.confirm`
+  asks, and is refused on a `read` token like any call that needs a yes). A grant lasts twelve hours
   unused and a week at most, and ends with `/revoke`, the application's
   `revoke(subject, grant_id)`, or its word at a refresh; a turn a replica was running when it stopped is failed,
   its conversation is not.

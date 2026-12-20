@@ -21,13 +21,13 @@ from tests.test_acp_runtime import _noted, _profile, _wrapper
 TURN_BOUND_S = 30.0
 
 
-def _codex_runtime(tmp_path: Path, *, env: dict[str, str] | None = None) -> tuple[AcpRuntime, Path]:
+def _codex_runtime(tmp_path: Path, *, env: dict[str, str] | None = None, **kwargs: Any) -> tuple[AcpRuntime, Path]:
     log = tmp_path / "fake.log"
     runtime = AcpRuntime(
         CodexAdapter(program=str(_wrapper(tmp_path))),
         session_dir=str(tmp_path / "sessions"), homes_dir=str(tmp_path / "homes"),
         extra_env={"FAKE_ACP_LOG": str(log), "LLM_API_KEY": "k-123", **(env or {})},
-        acquire_timeout=5.0, cancel_grace=2.0, version="test",
+        acquire_timeout=5.0, cancel_grace=2.0, version="test", **kwargs,
     )
     return runtime, log
 

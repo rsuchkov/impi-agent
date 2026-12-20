@@ -51,7 +51,6 @@ from typing import Any
 
 from crucible.approvals import (
     Approval,
-    ConfirmOutcome,
     PendingApprovals,
     approval_actions,
     humanize,
@@ -60,6 +59,7 @@ from crucible.approvals import (
 )
 from crucible.interactions.presence import AgentPresence
 from crucible.interactions.service import turn_ref
+from crucible.ports.agent.confirmation import ConfirmOutcome
 from crucible.ports.agent.events import CallAwaiting
 from crucible.ports.chat.client import ChatClient, ConversationView, WhisperedCards
 from crucible.ports.chat.keying import PersonKey, PlatformPerson
@@ -224,7 +224,7 @@ class ToolGate:
         record = await self._sessions.get_by_runtime_session(runtime_session_id)
         place = self._places.place(runtime_session_id) if self._places is not None else None
         # The turn runs on one gateway; its ceiling is that gateway's.
-        running_on = place.gateway if place is not None else (record.last_gateway if record is not None else "")
+        running_on = _running_on(place, record)
         ceiling_s = self._ceiling(running_on)
         grantable = grantable and ceiling_s > 0
         grant = await self._ledger.live_grant(KIND_TOOL, agent, scope, now=_now()) if grantable else None
@@ -284,6 +284,13 @@ class ToolGate:
         )
         self._tell(agent, tool, "allowed_for" if answer.grant_s > 0 else "allowed_once", started, turn_id, parent_turn_id, answer.grant_s)
         return ConfirmOutcome.ALLOWED
+
+    async def running_gateway(self, runtime_session_id: str) -> str:
+        """The gateway the conversation's turn runs on — where its card would
+        be put up — or "" when nothing says."""
+        record = await self._sessions.get_by_runtime_session(runtime_session_id)
+        place = self._places.place(runtime_session_id) if self._places is not None else None
+        return _running_on(place, record)
 
     async def grant_call(
         self, agent: str, conversation_id: str, tool: str, args: Mapping[str, Any], *, granted_by: str,
@@ -560,6 +567,10 @@ class ToolGate:
             await poster.update_confirmation(post_id, card)
         except Exception:
             logger.warning("tool gate: could not retire %s", post_id, exc_info=True)
+
+
+def _running_on(place: TurnPlace | None, record: SessionRecord | None) -> str:
+    return place.gateway if place is not None else (record.last_gateway if record is not None else "")
 
 
 def tool_scope(tool: str, runtime_session_id: str) -> str:

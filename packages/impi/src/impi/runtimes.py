@@ -31,6 +31,7 @@ from crucible.config import RUNTIME_CLAUDE, RUNTIME_CODEX, RUNTIME_PI
 from crucible.gateways import GatewayConfig
 from crucible.ports.agent import AgentProfile, AgentSpec
 from crucible.ports.agent.confinement import ProcessScopes
+from crucible.ports.agent.confirmation import BuiltinConfirmation
 from crucible.ports.agent.runtime import (
     NO_DELTAS,
     AgentResult,
@@ -361,6 +362,7 @@ def build_runtime(
     *,
     session_proofs: SessionProofs,
     ui_bridge: UiBridge | None,
+    builtin_confirmation: BuiltinConfirmation | None,
     hosts: HostRouter,
     scopes: ProcessScopes,
     runtime_of: Callable[[str], str | None],
@@ -368,7 +370,9 @@ def build_runtime(
 ) -> RuntimeRouter:
     """The runtime every agent runs on: both drivers over one pool, behind the
     router, both proving their processes' sessions to the tool server with
-    ``session_proofs``."""
+    ``session_proofs``. A built-in call a profile asks about is asked about
+    through ``builtin_confirmation`` by the drivers that ask the engine
+    themselves; the tool bridge asks through the tool server."""
     pool = build_session_pool(settings, session_proofs=session_proofs, scopes=scopes)
     pi = PiRuntime(
         pi_bin=settings.pi_bin,
@@ -396,6 +400,7 @@ def build_runtime(
             pool=pool,
             profile_of=profile_of,
             ui_bridge=ui_bridge,
+            builtin_confirmation=builtin_confirmation,
         )
     return RuntimeRouter(drivers, pool=pool, default=settings.default_runtime, runtime_of=runtime_of)
 

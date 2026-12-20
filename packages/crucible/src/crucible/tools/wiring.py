@@ -20,7 +20,7 @@ from pathlib import Path
 from crucible.approvals.ports import ToolApproving
 from crucible.config import ToolSettings
 from crucible.model_proxy import ModelProxy, model_proxy_env
-from crucible.ports.agent import AgentSpec, TurnClock
+from crucible.ports.agent import AgentSpec, BuiltinConfirmation, TurnClock
 from crucible.ports.attachments import ReceivedFiles
 from crucible.ports.chat.admin import ChatAdmin
 from crucible.ports.chat.directory import AgentDirectory
@@ -165,6 +165,9 @@ class ToolWiring:
         self.gateway_caps: dict[str, dict[str, frozenset[str]]] = {}
         self._token_of: dict[str, str] = {}  # agent -> its one tool token
         self.allowlists: dict[str, frozenset[str]] = {}  # agent -> tools it may call
+        # agent -> the built-ins of its runtime a person is asked about before
+        # each call (``AgentSpec.builtins_to_confirm``): what the confirm route asks about.
+        self.builtins_to_confirm: dict[str, frozenset[str]] = {}
         # A conversation entitled to less than its agent: runtime session id ->
         # the tools it may call, out of the agent's. The runner checks it as a
         # second check behind the agent's; a session with no entry has the
@@ -236,6 +239,7 @@ class ToolWiring:
         # in the same process.
         self.gateway_admins.setdefault(spec.name, {})[gateway] = admin
         self._specs[spec.name] = spec
+        self.builtins_to_confirm[spec.name] = frozenset(spec.builtins_to_confirm)
         # base (widgets/forms) + chat-admin if this gateway has an admin client +
         # whatever extra capabilities its kind advertises (e.g. ephemeral)...
         # minus what the gateway cannot honour however the deployment is set
@@ -327,6 +331,7 @@ class ToolWiring:
             return dict(extra) if extra else None
         # Manifest re-derived here so a hot-reload re-filters the advertised tools.
         self._specs[spec.name] = spec
+        self.builtins_to_confirm[spec.name] = frozenset(spec.builtins_to_confirm)
         return {**self.envs[spec.name], MANIFEST_ENV: str(self._advertise(spec))}
 
     def _advertise(self, spec: AgentSpec) -> Path:
@@ -399,6 +404,7 @@ class ToolWiring:
         stash_for: Callable[[Path], Stash] | None = None,
         connections: ConnectionAccessFactory | None = None,
         tool_gate: ToolApproving | None = None,
+        builtin_confirmation: BuiltinConfirmation | None = None,
         clock: TurnClock | None = None,
         turns: TurnScopes | None = None,
         telemetry: Telemetry | None = None,
@@ -458,6 +464,8 @@ class ToolWiring:
             stash_for=stash_for,
             connections=connections,
             tool_gate=tool_gate,
+            builtin_confirmation=builtin_confirmation,
+            builtins_to_confirm=self.builtins_to_confirm,
             clock=clock,
             turns=turns,
             telemetry=telemetry,

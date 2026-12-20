@@ -1,14 +1,16 @@
-"""Gateway adapters. Mattermost (mattermostautodriver) first; others may follow.
+"""Gateway adapters: the chat platforms (Slack, Mattermost — each library an
+extra, ``crucible[slack]`` / ``crucible[mattermost]``) and the engine's own
+transports (ws, http, mcp).
 
 Each gateway normalizes its platform events into neutral message/action types and
 routes them to the agent runtime. ``GatewayFactory`` builds an agent's client +
 gateway from a neutral ``GatewayConfig``; an application resolves that config from
-its own settings.
+its own settings. Importing this package loads no chat platform's library.
 """
 
-from crucible.gateways.factory import (
+from crucible.gateways.factory import GatewayFactory
+from crucible.gateways.handle import (
     GatewayConfig,
-    GatewayFactory,
     GatewayHandle,
     needs_http_receiver,
 )

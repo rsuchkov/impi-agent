@@ -115,6 +115,64 @@ source_modules = [
 forbidden_modules = ["mattermostautodriver", "slack_bolt"]
 
 [[tool.importlinter.contracts]]
+name = "The gateways beside the chat platforms load neither — a platform's library is an extra"
+type = "forbidden"
+# Every module of the package but the two platforms' own; a module added
+# later is held to the same by tests/test_gateway_extras.py, which imports
+# them all in a fresh interpreter.
+source_modules = [
+    "crucible.gateways.factory",
+    "crucible.gateways.handle",
+    "crucible.gateways.ws",
+    "crucible.gateways.http",
+    "crucible.gateways.mcp",
+    "crucible.gateways.journal",
+    "crucible.gateways.controls",
+    "crucible.gateways.dispatch",
+    "crucible.gateways.delegation",
+    "crucible.gateways.leased",
+    "crucible.gateways.message_parts",
+    "crucible.gateways.reactions",
+    "crucible.gateways.working_dir",
+]
+forbidden_modules = [
+    "crucible.gateways.slack",
+    "crucible.gateways.mattermost",
+    "slack_bolt",
+    "slack_sdk",
+    "mattermostautodriver",
+]
+# The factory and the handle module name Slack's types for parameters under
+# TYPE_CHECKING only; a platform's adapter is loaded by the factory's registry
+# when an agent is given its gateway.
+ignore_imports = [
+    "crucible.gateways.factory -> slack_bolt",
+    "crucible.gateways.factory -> crucible.gateways.slack",
+    "crucible.gateways.handle -> slack_bolt",
+    "crucible.gateways.handle -> crucible.gateways.slack",
+]
+
+[[tool.importlinter.contracts]]
+name = "Importing the gateways package loads no chat platform"
+type = "forbidden"
+# The package's own module alone (its __init__), and whatever it imports in turn.
+as_packages = false
+source_modules = ["crucible.gateways"]
+forbidden_modules = [
+    "crucible.gateways.slack",
+    "crucible.gateways.mattermost",
+    "slack_bolt",
+    "slack_sdk",
+    "mattermostautodriver",
+]
+ignore_imports = [
+    "crucible.gateways.factory -> slack_bolt",
+    "crucible.gateways.factory -> crucible.gateways.slack",
+    "crucible.gateways.handle -> slack_bolt",
+    "crucible.gateways.handle -> crucible.gateways.slack",
+]
+
+[[tool.importlinter.contracts]]
 name = "Gateway is unaware of runtimes/flows/store/profiles (chat ports only)"
 type = "forbidden"
 source_modules = ["crucible.gateways"]

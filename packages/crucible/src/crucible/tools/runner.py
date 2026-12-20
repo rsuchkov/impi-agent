@@ -22,7 +22,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from crucible.approvals.ports import ConfirmOutcome, NotAsked, ToolApproving
+from crucible.approvals.ports import NotAsked, ToolApproving
+from crucible.ports.agent.confirmation import (
+    BuiltinCall,
+    BuiltinConfirmation,
+    ConfirmOutcome,
+)
 from crucible.ports.agent.runtime import TurnClock
 from crucible.ports.attachments import ReceivedFiles
 from crucible.ports.chat.admin import ChatAdmin
@@ -205,6 +210,8 @@ class ToolRunner:
         stash_for: Callable[[Path], Stash] | None = None,
         connections: ConnectionAccessFactory | None = None,
         tool_gate: ToolApproving | None = None,
+        builtin_confirmation: BuiltinConfirmation | None = None,
+        builtins_to_confirm: Mapping[str, frozenset[str]] | None = None,
         clock: TurnClock | None = None,
         turns: TurnScopes | None = None,
         telemetry: Telemetry | None = None,
@@ -255,6 +262,13 @@ class ToolRunner:
         # Asks a human before a tool that declares it runs — the only gate there
         # is; see interactions/toolgate.py for why it has to live here.
         self._tool_gate = tool_gate
+        # Asks a human before a built-in tool of the runtime's runs, for the
+        # runtime's tool extension that holds the call until it answers; and,
+        # by agent, the built-ins its profile has asked about (held by
+        # reference, like `allowlists`: a reload rewrites it). None = nobody
+        # to ask, and every such call is refused.
+        self._builtin_confirmation = builtin_confirmation
+        self._builtins_to_confirm: Mapping[str, frozenset[str]] = builtins_to_confirm if builtins_to_confirm is not None else {}
         # Pauses the calling turn's timeout while the gate waits: the person
         # deciding is not the runtime being stuck. None = the turn keeps counting.
         self._clock = clock
@@ -290,6 +304,28 @@ class ToolRunner:
 
     def _allowed(self, agent: str, runtime_session_id: str) -> frozenset[str]:
         return conversation_tools(self._allowlists, self._session_allowlists, agent, runtime_session_id)
+
+    async def confirm_builtin(self, agent: str, runtime_session_id: str, call: BuiltinCall) -> ToolAnswer:
+        """Ask a person whether a built-in call of the runtime's may run — the
+        door a runtime's tool extension holds such a call at. Only a built-in
+        the agent's profile asks about (``AgentSpec.builtins_to_confirm``) is asked about,
+        the turn's timeout paused meanwhile — where a card can be answered is
+        the port's to judge, for every runtime alike; OK for a yes, otherwise
+        the refusal the model reads, in the words a typed tool's gets."""
+        if call.tool not in self._builtins_to_confirm.get(agent, frozenset()):
+            logger.warning("agent %s asked about built-in %s, which its profile does not ask about; refused", agent, call.tool)
+            return _refused(OUTCOME_NOT_ALLOWED, FORBIDDEN_ERROR)
+        if self._builtin_confirmation is None:
+            logger.warning("built-in %s of agent %s needs a confirmation and there is nobody to ask", call.tool, agent)
+            return _refused(OUTCOME_UNCONFIRMABLE, UNCONFIRMABLE_ERROR)
+        pause = self._clock.human_wait(runtime_session_id) if self._clock is not None else contextlib.nullcontext()
+        async with pause:
+            outcome = await self._builtin_confirmation.confirm(agent, call, runtime_session_id=runtime_session_id)
+        logger.info("built-in %s of agent %s: asked, %s", call.tool, agent, outcome.name.lower())
+        if outcome is not ConfirmOutcome.ALLOWED:
+            word, error = _REFUSALS[outcome]
+            return _refused(word, error)
+        return ToolAnswer()
 
     async def call(
         self, agent: str, runtime_session_id: str, name: str, args: Mapping[str, Any],

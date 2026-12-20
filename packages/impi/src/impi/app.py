@@ -69,6 +69,7 @@ from crucible.interactions import (
     ToolTrace,
     TraceScreen,
 )
+from crucible.interactions.builtin_gate import BuiltinCallGate
 from crucible.interactions.delegation import (
     DelegationProgress,
     DelegationTurnTracer,
@@ -121,6 +122,7 @@ from crucible.skills import SkillLibrary
 from crucible.store import open_store
 from crucible.store.base import Store, TaskRecord
 from crucible.tools import SessionProofBook, ToolRunner, ToolServer, ToolWiring
+from crucible.tools.base import CAP_CONFIRMATION
 from crucible.turns import TurnRegistry
 from crucible.unit import AgentUnit
 from impi.config import ImpiSettings
@@ -770,6 +772,17 @@ def build_app(settings: ImpiSettings) -> App:
         delegation_on=delegation_on,
         connections_on=connections is not None,
     )
+    # The same gate in front of a runtime's built-in call the profile asks
+    # about, asked only where the turn's gateway carries a card — what the
+    # agent's tools were enrolled with, per gateway.
+    def _carries_cards(agent: str, gateway: str) -> bool:
+        caps = tools.gateway_caps.get(agent, {}).get(gateway)
+        return caps is None or CAP_CONFIRMATION in caps
+
+    builtin_gate = (
+        BuiltinCallGate(interactions.tool_gate, carries_cards=_carries_cards)
+        if interactions.tool_gate is not None else None
+    )
     profile_builder = ProfileBuilder(
         tools, engine_owned=frozenset(engine_names), model_env_for=settings.model_env_for,
         default_runtime=settings.default_runtime,
@@ -792,6 +805,7 @@ def build_app(settings: ImpiSettings) -> App:
     # conversation through comes from its running unit.
     runtime = build_runtime(
         settings, session_proofs=session_proofs, ui_bridge=interactions.ui_bridge,
+        builtin_confirmation=builtin_gate,
         hosts=hosts, scopes=process_scopes, runtime_of=runtime_lookup(_spec_of, _running_profile),
         profile_of=_running_profile,
     )
@@ -821,7 +835,8 @@ def build_app(settings: ImpiSettings) -> App:
             # through the dispatcher; the deltas and folders it may be granted
             # are the operator's to say, per service.
             dispatcher=interactions.dispatcher,
-            deltas=settings.ws_service_deltas(), roots=settings.ws_service_roots(),
+            deltas=settings.ws_service_deltas(),
+            roots=settings.ws_service_roots(),
         )
     # The http hub likewise: a request/turn API for programs that cannot hold a
     # socket; callers authenticate with their own tokens (HTTP_CALLER_TOKEN__*).
@@ -1013,6 +1028,7 @@ def build_app(settings: ImpiSettings) -> App:
         telemetry=telemetry, telemetry_content=settings.telemetry_content,
         connections=tool_access,
         tool_gate=interactions.tool_gate,
+        builtin_confirmation=builtin_gate,
         # While the gate waits for a person, the turn's timeout waits too.
         clock=runtime,
         turns=turns,

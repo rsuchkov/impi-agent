@@ -1,6 +1,12 @@
 """Ports (Protocols) between flows and a concrete agent runtime."""
 
 from crucible.ports.agent.captions import CallCaptions, ChainedCaptions
+from crucible.ports.agent.confirmation import (
+    BuiltinCall,
+    BuiltinConfirmation,
+    ConfirmOutcome,
+    FileChange,
+)
 from crucible.ports.agent.errors import (
     INTERNAL_ERROR_MESSAGE,
     NOTICE_EMPTY_ANSWER,
@@ -19,15 +25,21 @@ from crucible.ports.agent.errors import (
     notice_for,
 )
 from crucible.ports.agent.events import (
+    PLAN_UPDATED,
     TEXT_DELTA,
     TEXT_PROGRESS,
     THOUGHT_DELTA,
     TOOL_FINISHED,
+    TOOL_KINDS,
+    TOOL_OUTPUT,
     TOOL_STARTED,
+    PlanEntry,
+    PlanUpdated,
     TextDelta,
     TextProgress,
     ThoughtDelta,
     ToolFinished,
+    ToolOutput,
     ToolStarted,
 )
 from crucible.ports.agent.runtime import (
@@ -71,6 +83,16 @@ __all__ = [
     "WRAP_UP_NOTE",
     "check_system_prompt_mode",
     "check_thinking_level",
+    "BuiltinCall",
+    "BuiltinConfirmation",
+    "ConfirmOutcome",
+    "FileChange",
+    "PLAN_UPDATED",
+    "PlanEntry",
+    "PlanUpdated",
+    "TOOL_KINDS",
+    "TOOL_OUTPUT",
+    "ToolOutput",
     "TEXT_DELTA",
     "TEXT_PROGRESS",
     "THOUGHT_DELTA",

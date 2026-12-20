@@ -18,6 +18,7 @@ from acp.schema import HttpHeader, HttpMcpServer
 
 from crucible.ports.agent import AgentProfile
 from crucible.ports.agent.confinement import ProcessScopes
+from crucible.ports.agent.confirmation import BuiltinConfirmation
 from crucible.ports.agent.runtime import (
     NO_DELTAS,
     Deltas,
@@ -91,6 +92,7 @@ class AcpRuntime:
         pool: SessionPool[AcpSession] | None = None,
         profile_of: Callable[[str], AgentProfile | None] | None = None,
         ui_bridge: UiBridge | None = None,
+        builtin_confirmation: BuiltinConfirmation | None = None,
     ) -> None:
         if not session_dir or not homes_dir:
             raise ValueError("AcpRuntime needs session_dir (where it notes each conversation's session) and homes_dir (the adapters' homes)")
@@ -109,6 +111,10 @@ class AcpRuntime:
         # Where a form the model puts to the person is asked: a card in the
         # conversation. None = nobody to ask, and no form is offered.
         self._ui = ui_bridge
+        # Where a person is asked about a built-in call the profile names
+        # (``runtime.confirm``): a card in the conversation. None = nobody to
+        # ask, and every such call is refused.
+        self._confirmation = builtin_confirmation
         # Forwarded into every process: what the engine grants its agents (the
         # model key among it, which the adapter puts under its own name).
         self._extra_env = extra_env or {}
@@ -340,6 +346,7 @@ class AcpRuntime:
             process, profile=profile, adapter=self._adapter, session_id=safe_id or "",
             memory_dir=memory_dir, home=home, cwd=working_dir, skills_kit=kit, process_scope=scope, version=self._version,
             engine_server=engine_server, proof_session_id=proof_id, ui_bridge=self._ui,
+            confirmation=self._confirmation,
         )
         try:
             await session.open()

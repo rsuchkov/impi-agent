@@ -533,12 +533,10 @@ dependencies = [
     { name = "croniter" },
     { name = "httpx" },
     { name = "jsonschema" },
-    { name = "mattermostautodriver" },
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
     { name = "ruamel-yaml" },
-    { name = "slack-bolt" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "tzdata" },
 ]
@@ -546,6 +544,9 @@ dependencies = [
 [package.optional-dependencies]
 connections = [
     { name = "cryptography" },
+]
+mattermost = [
+    { name = "mattermostautodriver" },
 ]
 mongo = [
     { name = "pymongo" },
@@ -564,6 +565,9 @@ postgres = [
 run-python = [
     { name = "pydantic-monty" },
 ]
+slack = [
+    { name = "slack-bolt" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -578,7 +582,7 @@ requires-dist = [
     { name = "cryptography", marker = "extra == 'mysql'", specifier = ">=43.0" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "jsonschema", specifier = ">=4.23" },
-    { name = "mattermostautodriver", specifier = ">=2.0" },
+    { name = "mattermostautodriver", marker = "extra == 'mattermost'", specifier = ">=2.0" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = ">=1.27" },
     { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.27" },
     { name = "pydantic-monty", marker = "extra == 'run-python'", specifier = ">=1.7,<2" },
@@ -587,11 +591,11 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruamel-yaml", specifier = ">=0.18" },
-    { name = "slack-bolt", specifier = ">=1.20" },
+    { name = "slack-bolt", marker = "extra == 'slack'", specifier = ">=1.20" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
     { name = "tzdata", specifier = ">=2024.1" },
 ]
-provides-extras = ["mongo", "postgres", "mysql", "connections", "otel", "run-python"]
+provides-extras = ["slack", "mattermost", "mongo", "postgres", "mysql", "connections", "otel", "run-python"]
 
 [[package]]
 name = "cryptography"
@@ -895,7 +899,7 @@ name = "impi"
 version = "0.70.0"
 source = { editable = "packages/impi" }
 dependencies = [
-    { name = "crucible", extra = ["run-python"] },
+    { name = "crucible", extra = ["mattermost", "run-python", "slack"] },
 ]
 
 [package.optional-dependencies]
@@ -922,7 +926,7 @@ requires-dist = [
     { name = "crucible", extras = ["mysql"], marker = "extra == 'mysql'", editable = "packages/crucible" },
     { name = "crucible", extras = ["otel"], marker = "extra == 'otel'", editable = "packages/crucible" },
     { name = "crucible", extras = ["postgres"], marker = "extra == 'postgres'", editable = "packages/crucible" },
-    { name = "crucible", extras = ["run-python"], editable = "packages/crucible" },
+    { name = "crucible", extras = ["run-python", "slack", "mattermost"], editable = "packages/crucible" },
 ]
 provides-extras = ["mongo", "postgres", "mysql", "connections", "otel"]
 
@@ -2087,14 +2091,14 @@ name = "ward"
 version = "0.70.0"
 source = { editable = "packages/ward" }
 dependencies = [
-    { name = "crucible" },
+    { name = "crucible", extra = ["mattermost", "slack"] },
     { name = "cryptography" },
     { name = "wardline" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "crucible", editable = "packages/crucible" },
+    { name = "crucible", extras = ["slack", "mattermost"], editable = "packages/crucible" },
     { name = "cryptography", specifier = ">=43.0" },
     { name = "wardline", editable = "packages/wardline" },
 ]

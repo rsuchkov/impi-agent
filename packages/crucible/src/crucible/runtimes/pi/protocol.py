@@ -280,6 +280,12 @@ def tool_args(event: PiEvent) -> dict[str, Any]:
     return dict(value) if isinstance(value, dict) else {}
 
 
+def tool_result(event: PiEvent) -> Any:
+    """The call's result, on tool_execution_end only (``content``, ``details``),
+    as the runtime sent it; None when there is none."""
+    return event.raw.get("result")
+
+
 def tool_is_error(event: PiEvent) -> bool:
     """Whether a tool_execution_end reports failure. Absent means it succeeded:
     the runtime sets the flag only when it means it."""

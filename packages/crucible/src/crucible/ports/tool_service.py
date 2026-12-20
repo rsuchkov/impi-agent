@@ -10,7 +10,7 @@ the tool itself, the notes put beside its result. Here are the words both
 sides read: how a call ended (``OUTCOME_*``), a tool as a process is shown it
 (``DeclaredTool``), an answer as the model reads it (``ToolAnswer``), and the
 door as a driver hands it to its runtime (``ToolDoor`` and the headers a
-process presents), which the door reads the same.
+process presents, the routes), which the door reads the same.
 """
 
 import json
@@ -50,6 +50,12 @@ TOOL_TOKEN_HEADER = "X-Tool-Token"
 RUNTIME_SESSION_HEADER = "X-Runtime-Session"
 SESSION_PROOF_HEADER = "X-Session-Proof"
 TOOL_MCP_PATH = "/mcp"
+# The route a runtime's tool extension asks at, past the same three, whether a
+# call of one of the runtime's own built-in tools may run: ``<path>/<tool>``,
+# the call described in the body (``BuiltinCall``'s fields: ``args``,
+# ``locations``, ``changes`` of ``path``/``old``/``new``, ``command``). A yes
+# is a 200; anything else the refusal the model reads, as a call's is.
+TOOL_CONFIRM_PATH = "/confirm"
 
 
 @dataclass(frozen=True)

@@ -39,6 +39,10 @@ class AcpProfile:
     # names (read/bash/edit/write/...) the adapter translates into its own,
     # and typed tool names the engine serves. Empty = no tools at all.
     tools: tuple[str, ...] = ()
+    # The built-ins of ``tools`` (the port's words) a person is asked about
+    # before each call: a permission request for one waits on the engine's
+    # card instead of being answered from the allowlist alone.
+    builtins_to_confirm: tuple[str, ...] = ()
     # Skill directories (absolute) this agent gets; the runtime is pointed at
     # exactly these, nothing is discovered.
     skills: tuple[str, ...] = ()
@@ -89,6 +93,7 @@ def build_acp_profile(spec: AgentSpec, *, adapter: Adapter) -> AcpProfile:
         provider=adapter.provider,
         timeout=spec.timeout,
         tools=spec.tools,
+        builtins_to_confirm=spec.builtins_to_confirm,
         skills=spec.skills,
         model=spec.model,
         inherit=spec.inherit,
@@ -118,6 +123,11 @@ def refusals(spec: AgentSpec, adapter: Adapter) -> list[str]:
         found.append(f"runtime.thinking {spec.thinking!r} is not available on this runtime (low and above are)")
     if spec.models:
         found.append("runtime.models is not available on this runtime")
+    found += [
+        f"runtime.confirm {name!r} is not a built-in tool of this runtime: a typed tool asks by its own "
+        "declaration, and only a built-in's calls are asked about here"
+        for name in spec.builtins_to_confirm if not adapter.is_builtin(name)
+    ]
     return found + adapter.refusals(spec)
 
 
@@ -182,6 +192,7 @@ def spawn_fingerprint(profile: AcpProfile) -> str:
         "adapter": profile.adapter,
         "provider": profile.provider,
         "tools": list(profile.tools),
+        "builtins_to_confirm": list(profile.builtins_to_confirm),
         "skills": list(profile.skills),
         "model": profile.model,
         "env": sorted(profile.env.items()),

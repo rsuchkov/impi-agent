@@ -119,6 +119,9 @@ not installed yet.
   its allowed tools). Plus, per session, `RUNTIME_SESSION_ID` and
   `TOOL_SESSION_PROOF` — the secret that makes the server believe the id, since
   the token alone is the agent's and the same in every conversation's process.
+- `TOOL_CONFIRM` — the built-ins a person is asked about before each call
+  (`runtime.confirm`, those the conversation's profile still allows),
+  comma-separated; only when there are any.
 - `RUNTIME_FALLBACK_MODELS` — the agent's fallback models, `provider/model`
   comma-separated, without its own model and repeats; only for an agent that
   names some.
@@ -182,6 +185,76 @@ spawns `pi` with cwd = the agent's **profile directory** — that is what makes
   picking up an `AGENTS.md` or `CLAUDE.md` in the profile, the agents directory
   or anywhere above.
 
+## Asking before a built-in runs
+
+`runtime.confirm` ([creating-agents.md](creating-agents.md#asking-before-a-built-in-runs-runtimeconfirm))
+names built-ins whose calls wait on a person's yes — each call the runtime
+asks the engine about, which is not every call on every runtime (below). A
+built-in runs
+inside the runtime's process, where the engine has no door of its own, so
+each driver holds the call where its runtime lets it be held, and the engine
+asks through the tool gate a confirmed typed tool asks through — the same
+card, people, windows and ledger (`BuiltinCallGate`). How the wait looks to
+the model differs:
+
+- **pi.** The tool bridge reads `TOOL_CONFIRM` and holds a call of one of
+  those tools in pi's `tool_call` hook: it posts the call — its arguments,
+  the file it names, the change an `edit` or `write` would make, the command
+  a `bash` runs — to the tool server's `POST /confirm/<tool>`, with the token,
+  session and proof headers of a tool call, and waits. A yes lets the call
+  run; anything else blocks it, and the model reads the refusal a confirmed
+  typed tool gets: `tool error: declined by the user`, the unanswered text
+  (`nobody answered the confirmation in time, so the call did not run…`),
+  `cannot be confirmed here…` (nobody to ask), the nobody-waits text, or
+  `forbidden` (a tool the profile does not ask about). With the engine's
+  tools off (no tool server) every such call is blocked: `tool error: <tool>
+  cannot be confirmed here: there is no tool server to ask`. The model may go
+  on with its turn after a no. A stopped turn aborts the post, and the
+  engine withdraws the card. A turn on a gateway that puts no card up is
+  nobody to ask (`cannot be confirmed here: there is nobody to ask`), judged
+  before a window on the tool is read — on every runtime alike.
+- **`claude` and `codex`.** The adapter's own permission request is what
+  waits: for a built-in in `confirm` that the allowlist permits, the engine
+  puts the card up before it answers the request, and answers "allow once" on
+  a yes — a longer yes is the engine's window, never the runtime's "always";
+  a request that offers no "allow once" is refused unasked (`I stopped here:
+  "<title>" needs a person's yes, and the runtime offered no way to allow it
+  just once.`).
+  On anything else it answers a rejection; a runtime that gives the turn up
+  on it (Codex does, on every no) ends the turn with a note after what the
+  model wrote, by how asking ended:
+  `I stopped here: "<title>" was declined.`,
+  `I stopped here: nobody answered whether "<title>" may run.`,
+  `I stopped here: "<title>" needs a person's yes, and there was nobody to ask.`,
+  `I stopped here: "<title>" needs a person's yes, and nobody waits on this turn.`
+  The engine can ask only where the runtime asks it. Codex asks about every
+  patch; its web search runs at OpenAI's side without asking, so
+  `confirm: [web_search]` is refused at start (`runtime.confirm 'web_search'
+  is never asked about on this runtime: …`). On `claude` only the calls
+  Claude Code itself would ask about wait: a shell command it judges
+  read-only (`ls`, `cat`, `git status`), a read or search inside the agent's
+  working folder and a fetch from a host it preapproves run without the
+  engine being asked; an edit or write, a command that is not read-only and
+  a read outside the working folder do wait. Its question tool
+  (`ask_user_confirm`) reaches the person as a form, never as a permission
+  request, so naming it in `confirm` is refused at start.
+
+The card lists every file a call names: a runtime need not show every change
+(codex-acp leaves out the diff of a file over 1 MiB, a diff it cannot parse,
+and the source of a move), so a file named with no change shown is a row
+`File, no diff shown` and the card carries a danger marker. An edit that
+replaces every occurrence of its text (Claude Code's `Edit` with
+`replace_all`) says `Replaces: every occurrence`.
+
+The log says `agent <name>: tool <tool>: asked, <outcome>` on an ACP runtime
+and `built-in <tool> of agent <name>: asked, <outcome>` on pi (`allowed`,
+`denied`, `unanswered`, `no_approver`, `nobody_waits`); `agent <name>: tool
+<tool>: the turn was stopped while a person was asked; cancelled` when a turn
+stopped mid-question; at warning, `agent <name> asked about built-in <tool>,
+which its profile does not ask about; refused` and `built-in <tool> of agent
+<name> needs a confirmation and there is nobody to ask` (the engine was built
+without a gate — interactivity off).
+
 ## `pi` facts the engine relies on
 
 - **Built-in tools** are exactly `read`, `bash`, `edit`, `write`, `grep`, `find`,
@@ -208,6 +281,14 @@ spawns `pi` with cwd = the agent's **profile directory** — that is what makes
   file type (`@file` is an argv feature of the CLI, not of RPC), so the engine
   saves those to disk and names the path in the prompt text — see
   [files.md](files.md).
+- **No kind, title or plan of its own.** `pi` says only which tool a call
+  is, so the driver names its kind (`read`/`ls` read, `grep`/`find` search,
+  `edit`/`write` edit, `bash` execute) and takes the file from the call's
+  `path`; `tool.started` has no `title` on pi, and no `plan` comes. Asked for
+  tool output, a finished built-in call goes out as an `edit`'s changes
+  (each `oldText` → `newText` as a diff), a `write`'s file whole, what a
+  `bash` printed, or the text any other one returned — or, for a call that
+  failed, what it said.
 - **No web-search built-in.** `pi` provides web search as a *skill* (e.g. a
   Brave-search skill that needs an API key), not a typed tool. impi does not ship
   one yet.
@@ -385,8 +466,10 @@ on its command line; confined, the process connects to the tool server's port
 and binds none. (The adapter can also serve a server the engine answers on
 the ACP connection itself, but only through a local listener of its own on a
 random port — which confinement refuses, rightly.) Permission: the adapter runs in
-its `default` mode, which asks the client about every tool use that is not
-read-only, and the engine answers from the allowlist — allowed once for the
+its `default` mode, which asks the client about what Claude Code's default
+mode would ask a person — an edit or a write, a shell command it does not
+judge read-only, a read outside the working folder — and the engine answers
+from the allowlist — allowed once for the
 session, or refused — so the model is never asked a permission question and
 never answers one itself. A request asked on a session Claude Code started
 under the conversation's (a subagent's) is answered from the same allowlist.
@@ -396,6 +479,28 @@ touches is in the runtime's home, or when it is a write that reports no file
 tool use reports — the `Edit` and `Write` tools report theirs — so an agent
 allowed `bash` can still write in the home from its shell, inside its
 confinement.
+
+**A person asked first.** A built-in named in `runtime.confirm` that the
+allowlist permits waits on the engine's card before its request is answered
+([above](#asking-before-a-built-in-runs)) — a subagent's request too. The
+card is headed with Claude Code's name for the tool (`Bash`, `Edit`) and its
+own title of the call. Only the calls Claude Code itself would ask about
+wait: a shell command it judges read-only (`ls`, `cat`, `git status`), a read
+or search inside the agent's working folder and a fetch from a host it
+preapproves run without the engine being asked; an edit or write, a command
+that is not read-only and a read outside the working folder do wait.
+`ask_user_confirm` in `confirm` is refused at start: the question reaches the
+person as a form, never as a permission request.
+
+**What a call is about.** A built-in's `tool.started` carries the protocol's
+kind of the call (`read`, `edit`, `execute`, … — `other` for a kind the port
+has no word for), Claude Code's title for it and the files it names. Claude
+Code's plan comes from `TodoWrite`, its task tools and `ExitPlanMode`, none
+of which the engine's allowlist offers, so no `plan` event comes from it in
+practice. Asked for tool
+output (a ws service granted `tool_output`), what a built-in's updates carry
+— the text it returned, a change to a file, a command's output — goes out
+once each; an engine tool's result never does.
 
 **Model and effort.** `runtime.model` is handed as the session's model option
 (omit it for the adapter's default); `runtime.thinking` becomes Claude Code's
@@ -516,8 +621,28 @@ by giving the turn up. The engine then ends every call still open as failed
 reads what the model had written, then `I stopped here: "Edit files" is not
 something this agent is allowed to do.` — the request in Codex's own words.
 The turn's outcome is `replied`; the log says `agent <name>: the runtime gave
-the turn up after a refused tool use (Edit files)`. Name `edit` or `write`
-in `tools` for an agent that is to change files.
+the turn up after a refused tool use (I stopped here: "Edit files" is not
+something this agent is allowed to do.)`. Name `edit` or `write` in `tools`
+for an agent that is to change files.
+
+**A person asked first.** With `edit` or `write` in `runtime.confirm` —
+both are the patch tool, so either names every patch — each patch the
+allowlist permits waits on the engine's card before its request is answered
+([above](#asking-before-a-built-in-runs)): headed `wants to run apply_patch.`,
+Codex's title of the request, the changes as a diff. Codex waits for the
+answer (two minutes were checked; `INTEGRATIONS_UI_TIMEOUT` is 90 s by
+default). A no of any kind ends the turn as a refused write does, with the
+note that says why — `I stopped here: "Edit files" was declined.`, say — and
+a memoryless run (no conversation to ask in) has nobody to ask. A subagent's patch
+is asked about the same way. The card lists every file the patch names —
+Codex leaves out the diff of a file over 1 MiB, of a change whose diff it
+cannot parse, and the source of a move, so those are rows `File, no diff
+shown` under a danger marker. `web_search` in `confirm` is refused at start:
+`runtime.confirm 'web_search' is never asked about on this runtime: Codex
+runs its web search at OpenAI's side without asking the engine (take it out
+of confirm, or out of tools)`. Codex may send the change as tool output
+before the request is answered; a patch then declined ends with
+`tool.finished` `ok: false`.
 
 **The agent's home.** The adapter runs with `CODEX_HOME` at
 `{DATA_DIR}/homes/<agent>/codex/` (0700): the sign-in, Codex's state
@@ -572,7 +697,10 @@ agent, a `codex` agent cannot run in a container of its own yet.
 
 **Deltas.** For a ws service that asked for them, the text as it is written
 (`agent_message_chunk`) and the reasoning (`agent_thought_chunk`) go out as
-deltas; Codex on a ChatGPT account may send no reasoning at all.
+deltas; Codex on a ChatGPT account may send no reasoning at all. A patch's
+`tool.started` carries its kind, Codex's title and the files it names; asked
+for tool output, the patch's changes go out as `tool_output` frames. Codex
+sends no plan.
 
 **Notifications the engine does not handle.** Codex's adapter sends some
 of its own (`quota/status_update`, say). They are dropped quietly, at debug

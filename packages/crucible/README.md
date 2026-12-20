@@ -13,6 +13,26 @@ its own settings into a running engine. [`ward`](../ward), the secret broker, is
 the second and much smaller one — a chat client, the approval primitive, a
 receiver and a store, and no runtime at all.
 
+## Installing
+
+`pip install crucible` brings the engine's own transports (ws, http, mcp),
+both runtime drivers, the tools and the SQLite store. The rest are extras:
+
+| Extra | Brings |
+|---|---|
+| `slack` | the Slack gateway (Bolt, the Slack SDK) |
+| `mattermost` | the Mattermost gateway (`mattermostautodriver`) |
+| `mongo`, `postgres`, `mysql` | another store backend's driver |
+| `connections` | people's own accounts at a provider (sealing) |
+| `run-python` | `run_python`'s interpreter (Monty) |
+| `otel` | telemetry as OTLP spans |
+
+`import crucible.gateways` loads no chat platform: an application that runs
+an agent on Slack without `crucible[slack]` fails when that agent's gateway
+is built (`the slack gateway needs crucible[slack]: pip install
+'crucible[slack]' (…)`). `impi` and `ward` depend on
+`crucible[slack,mattermost]`.
+
 ## What's inside
 
 | Area | Package | Responsibility |
@@ -21,7 +41,7 @@ receiver and a store, and no runtime at all.
 | Runtime | `crucible.runtimes.pi` | Drives `pi --mode rpc` over line-delimited JSON, one subprocess per conversation. |
 | Runtime | `crucible.runtimes.acp` | Drives any program speaking the Agent Client Protocol over its stdio — Claude Code through `claude-agent-acp`, Codex through `codex-acp` — one subprocess per conversation, the engine's tools reached at the tool server as an MCP server. |
 | Runtime, shared | `crucible.runtimes.common` | What the drivers share and neither owns: the session pool, a turn's limits, memory and home layout, the child process, environment and scope. |
-| Gateways | `crucible.gateways` | The platform adapters (`mattermost`, `slack`) — the only code that imports a platform SDK — and three for your own programs: `ws` (a duplex socket; with protocol 2 the turn followed whole, deltas included), `http` (a request/turn API) and `mcp` (the engine as an MCP server for an agent outside), which share one journal vocabulary (`crucible.gateways.journal`). |
+| Gateways | `crucible.gateways` | The platform adapters (`mattermost`, `slack`) — the only code that imports a platform SDK, each SDK an extra (`crucible[mattermost]`, `crucible[slack]`) loaded the first time an agent is given that gateway — and three for your own programs: `ws` (a duplex socket; with protocol 2 the turn followed whole, deltas included), `http` (a request/turn API) and `mcp` (the engine as an MCP server for an agent outside), which share one journal vocabulary (`crucible.gateways.journal`). |
 | Flows | `crucible.flows` | Conversation orchestration: `AgentFlow` (a batch → one reply), `MessageCoalescer`. |
 | Tools | `crucible.tools` | The typed-tool framework: an explicit registry (`build_registry` over the modules the root names, `@tool` marking what each offers), capability gating, an HTTP tool-server. |
 | Interactions | `crucible.interactions` | The widget/form callback machinery (dispatcher, receiver, UI bridge). Stateless: reads an `AgentPresence` the app owns. |
@@ -47,6 +67,9 @@ An application depends only on these; concretes are swappable behind them.
 - `AgentProfile` — an opaque per-agent runtime config a flow holds and passes to
   the runtime untouched.
 - `UiBridge` — surface a runtime's mid-turn confirm/select/input to a human.
+- `BuiltinConfirmation` — ask a person whether a call of one of the
+  runtime's own built-in tools may run (`AgentSpec.builtins_to_confirm`); the tool gate
+  answers it (`crucible.interactions.builtin_gate.BuiltinCallGate`).
 
 **Chat ports** (`crucible.ports.chat`):
 - `ChatClient` — the agent's outbound platform surface: replies, reactions,

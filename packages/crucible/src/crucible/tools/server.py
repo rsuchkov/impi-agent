@@ -6,7 +6,10 @@ minted and handed to that agent's runtime). The token both authenticates the
 caller and identifies WHICH agent is calling, so a tool acts as that agent and
 a stray local process without the token can't reach the endpoint. `POST /mcp`
 is the same door for a model that speaks MCP (``mcp_route``): the same token,
-session and proof, the request a JSON-RPC one. Bound to 127.0.0.1 only. What
+session and proof, the request a JSON-RPC one. `POST /confirm/{name}` is where
+the extension holds a call of one of the runtime's own built-in tools that the
+agent's profile asks about, until the engine has asked a person (``TOOL_CONFIRM_PATH``).
+Bound to 127.0.0.1 only. What
 happens once the caller is known — the allowlists, the confirmation, the tool —
 is the ``ToolRunner``'s, shared with every other door.
 
@@ -24,6 +27,7 @@ from aiohttp import web
 
 from crucible.constant_time import find_by_secret
 from crucible.model_proxy import MODEL_PROXY_PATH, ModelProxy
+from crucible.ports.agent.confirmation import BuiltinCall, FileChange
 from crucible.ports.connections import ConnectionAccessFactory, acts_for_one_person
 from crucible.ports.conversation import ConversationResolver
 from crucible.ports.tool_service import (
@@ -35,6 +39,7 @@ from crucible.ports.tool_service import (
     OUTCOME_UNKNOWN_TOOL,
     RUNTIME_SESSION_HEADER,
     SESSION_PROOF_HEADER,
+    TOOL_CONFIRM_PATH,
     TOOL_MCP_PATH,
     TOOL_TOKEN_HEADER,
     ToolAnswer,
@@ -112,6 +117,7 @@ class ToolServer:
         app = web.Application()
         app.router.add_post("/tool/{name}", self._handle)
         app.router.add_post(TOOL_MCP_PATH, self._mcp)
+        app.router.add_post(TOOL_CONFIRM_PATH + "/{name}", self._confirm_builtin)
         if self._model_proxy is not None:
             app.router.add_route("*", MODEL_PROXY_PATH + "/{connection}/{tail:.*}", self._model_call)
         # A caller that hangs up cancels its handler: the runtime's extension
@@ -167,6 +173,24 @@ class ToolServer:
             abandoned=lambda: request.transport is None or request.transport.is_closing(),
         )
         return _response(answer)
+
+    async def _confirm_builtin(self, request: web.Request) -> web.Response:
+        """A built-in call the runtime's tool extension holds until a person has
+        said whether it may run: the door's checks, then the runner's. A
+        caller that hangs up (the turn was stopped) cancels the handler, and
+        with it the question."""
+        name = request.match_info["name"]
+        agent = self._agent_for_token(request.headers.get(TOOL_TOKEN_HEADER, ""))
+        if agent is None:
+            return _response(ToolAnswer(error=UNAUTHORIZED_ERROR, outcome=OUTCOME_UNAUTHORIZED))
+        runtime_session_id, refused = self._proven_session(request, agent, f"built-in {name}")
+        if refused is not None:
+            return _response(ToolAnswer(error=refused, outcome=OUTCOME_NO_SESSION))
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        return _response(await self._runner.confirm_builtin(agent, runtime_session_id, described_call(name, body)))
 
     async def _mcp(self, request: web.Request) -> web.Response:
         """A request from a model that speaks MCP: the door's checks, then the
@@ -254,3 +278,28 @@ class ToolServer:
         return await self._model_proxy.forward(
             request, agent=agent, connection=connection, tail=request.match_info["tail"], access=access, turn=turn,
         )
+
+
+def described_call(name: str, body: object) -> BuiltinCall:
+    """A built-in call as the runtime's tool extension describes it at the
+    confirm route; what is not of the expected shape is left out, never
+    guessed at — the person is then shown less, the arguments always."""
+    described = body if isinstance(body, Mapping) else {}
+    args = described.get("args")
+    locations = described.get("locations")
+    changes = described.get("changes")
+    command = described.get("command")
+    return BuiltinCall(
+        tool=name,
+        args=dict(args) if isinstance(args, Mapping) else {},
+        locations=tuple(path for path in locations if isinstance(path, str) and path) if isinstance(locations, list) else (),
+        changes=tuple(
+            FileChange(
+                path=change["path"], old=change.get("old") if isinstance(change.get("old"), str) else None,
+                new=change["new"],
+            )
+            for change in (changes if isinstance(changes, list) else [])
+            if isinstance(change, Mapping) and isinstance(change.get("path"), str) and isinstance(change.get("new"), str)
+        ),
+        command=command if isinstance(command, str) else "",
+    )

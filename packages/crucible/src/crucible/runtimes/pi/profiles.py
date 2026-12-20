@@ -15,6 +15,7 @@ from pathlib import Path
 from crucible.ports.agent import AgentProfile, AgentSpec
 from crucible.ports.agent.runtime import MODEL_PROXY_ENV
 from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S, SYSTEM_PROMPT_OVERRIDE
+from crucible.runtimes.pi.builtins import is_builtin
 from crucible.runtimes.pi.protocol import proxied_ref
 from crucible.tool_manifests import DEFERRED_ENV, MANIFEST_ENV, MCP_SERVER_TOOLS
 
@@ -29,6 +30,9 @@ class PiProfile:
     # alike. Empty = no tools at all. Naming a built-in is the only way to enable
     # it, so a coding agent lists read/bash/edit/write here.
     tools: tuple[str, ...] = ()
+    # The built-ins of ``tools`` a person is asked about before each call: the
+    # tool bridge blocks a call of one until the engine's card says yes.
+    builtins_to_confirm: tuple[str, ...] = ()
     # Skill dirs/files (absolute) this agent gets via --skill; ambient skill
     # discovery is disabled (--no-skills), so the set is exactly these.
     skills: tuple[str, ...] = ()
@@ -85,19 +89,27 @@ def build_pi_profile(spec: AgentSpec) -> PiProfile:
     """Map a neutral ``AgentSpec`` onto this driver's profile. The pi runtime
     owns its own spec->profile mapping, so the profile loader stays runtime-
     agnostic. Per-agent env (tool token/manifest) is layered on at the
-    composition root, not here. A spec naming ``codemode`` raises ValueError:
-    see ``CODEMODE``."""
+    composition root, not here. A spec naming ``codemode`` raises ValueError
+    (see ``CODEMODE``), and so does one asking about the calls of a tool that
+    is not one of pi's built-ins (``runtime.confirm``)."""
     named = {*spec.tools, *(name for _, names in (*spec.tools_by_gateway, *spec.tools_by_credential) for name in names)}
     if CODEMODE in named:
         raise ValueError(
             f"agent {spec.name}: {CODEMODE} is not offered — a program that calls the agent's tools "
             "is the engine's run_python, which every runtime has and which keeps a program to tools that only read"
         )
+    not_builtin = [name for name in spec.builtins_to_confirm if not is_builtin(name)]
+    if not_builtin:
+        raise ValueError(
+            f"agent {spec.name}: runtime.confirm {', '.join(map(repr, not_builtin))} is not a built-in tool of this "
+            "runtime: a typed tool asks by its own declaration, and only a built-in's calls are asked about here"
+        )
     return PiProfile(
         name=spec.name,
         config_dir=spec.profile_dir,
         timeout=spec.timeout,
         tools=spec.tools,
+        builtins_to_confirm=spec.builtins_to_confirm,
         skills=spec.skills,
         provider=spec.provider,
         model=spec.model,

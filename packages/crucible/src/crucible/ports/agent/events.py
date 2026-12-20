@@ -9,7 +9,15 @@ cross in a shape every runtime has to fill the same way.
 
 Arguments travel; results deliberately do not. A result is the one place a
 value the agent was granted could surface, and nothing built on these events is
-allowed to see it.
+allowed to see it — with one exception, asked for by name: the output of the
+runtime's own built-in tools (``ToolOutput``), sent only when the turn asked
+for it (``Deltas.tool_output``) and only to the one who asked, like a delta.
+Never the result of a typed tool of the engine's.
+
+What kind of call a tool made (``ToolStarted.kind``: it read, it edited, it
+ran a command), the runtime's own title for it and the files it names are
+not results but what the call is about, and travel with the arguments. So
+does the model's plan (``PlanUpdated``), where the runtime keeps one.
 
 The text as the model writes it (``TextDelta``) and its reasoning as it thinks
 (``ThoughtDelta``) cross only when the turn asked for them
@@ -34,6 +42,29 @@ MESSAGE_READ = "message_read"
 ANSWERED = "answered"
 TEXT_DELTA = "text_delta"
 THOUGHT_DELTA = "thought_delta"
+PLAN_UPDATED = "plan_updated"
+TOOL_OUTPUT = "tool_output"
+
+# What kind of call a built-in tool made, in words of the port's own (a runtime
+# maps its tools, or its own kinds, onto them; "" when it cannot say).
+TOOL_KIND_READ = "read"
+TOOL_KIND_EDIT = "edit"
+TOOL_KIND_DELETE = "delete"
+TOOL_KIND_MOVE = "move"
+TOOL_KIND_SEARCH = "search"
+TOOL_KIND_EXECUTE = "execute"
+TOOL_KIND_FETCH = "fetch"
+TOOL_KIND_OTHER = "other"
+TOOL_KINDS = (
+    TOOL_KIND_READ, TOOL_KIND_EDIT, TOOL_KIND_DELETE, TOOL_KIND_MOVE, TOOL_KIND_SEARCH, TOOL_KIND_EXECUTE,
+    TOOL_KIND_FETCH, TOOL_KIND_OTHER,
+)
+
+# What form a piece of a built-in tool's output takes (``ToolOutput.form``): text it
+# returned, a change to a file, or what a command printed.
+OUTPUT_TEXT = "text"
+OUTPUT_DIFF = "diff"
+OUTPUT_TERMINAL = "terminal"
 
 
 @dataclass(frozen=True)
@@ -43,12 +74,21 @@ class ToolStarted:
     ``caption`` is a short line for a person watching — "Reading PROJ-123" —
     written by whoever knows the tool (see ``ports.agent.captions``), never by
     the model and never the arguments themselves: an argument is a whole script
-    or a whole comment as often as it is a key. A runtime leaves it empty."""
+    or a whole comment as often as it is a key. A runtime leaves it empty.
+
+    For a built-in tool of the runtime's, the runtime says what kind of call it
+    is (``kind``, one of ``TOOL_KINDS``), its own one-line ``title`` of it
+    when it has one, and the files the call names (``locations``) — for a
+    client that shows a call by what it does to which file. A typed tool of
+    the engine's leaves the three empty: its caption says what it does."""
 
     call_id: str
     tool: str
     args: dict[str, Any] = field(default_factory=dict)
     caption: str = ""
+    kind: str = ""
+    title: str = ""
+    locations: tuple[str, ...] = ()
     type: str = field(default=TOOL_STARTED, init=False)
 
 
@@ -150,3 +190,46 @@ class ThoughtDelta:
     message_id: str
     text: str
     type: str = field(default=THOUGHT_DELTA, init=False)
+
+
+@dataclass(frozen=True)
+class PlanEntry:
+    """One step of the model's plan: what it is, how far along (the runtime's
+    word — ``pending``, ``in_progress``, ``completed``), and how much it
+    matters (``high``, ``medium``, ``low``; "" when not said)."""
+
+    content: str
+    status: str = ""
+    priority: str = ""
+
+
+@dataclass(frozen=True)
+class PlanUpdated:
+    """The model's plan as it stands now, whole: each update replaces the one
+    before. Sent by a runtime that keeps a plan for the model; one that keeps
+    none sends nothing (the model may still write its plan as text)."""
+
+    entries: tuple[PlanEntry, ...]
+    type: str = field(default=PLAN_UPDATED, init=False)
+
+
+@dataclass(frozen=True)
+class ToolOutput:
+    """A piece of what a built-in tool of the runtime's did, sent only when the
+    turn asked for tool output — and never for a typed tool of the engine's,
+    whose result is the engine's to keep. ``form`` says what it is:
+    ``OUTPUT_TEXT`` (``text``, what the tool returned), ``OUTPUT_DIFF`` (a
+    change to ``path``: ``old`` replaced by ``new``; ``old`` None when the
+    file was written whole) or ``OUTPUT_TERMINAL`` (``text``, what a command
+    printed). Like a delta it goes to the one who asked and nowhere else: not
+    into a chat, a journal, a trace or the telemetry — a result is where a
+    value the agent was granted could surface."""
+
+    call_id: str
+    tool: str
+    form: str
+    text: str = ""
+    path: str = ""
+    old: str | None = None
+    new: str = ""
+    type: str = field(default=TOOL_OUTPUT, init=False)
