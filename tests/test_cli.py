@@ -683,14 +683,14 @@ def test_store_migrate_moves_the_inventory_back_and_forward(tmp_path, monkeypatc
     monkeypatch.setenv("DOTENV_PATH", "/dev/null")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     assert cli.main(["store", "migrate"]) == 0
-    assert "moved from revision base to 0001" in capsys.readouterr().out
+    assert "moved from revision base to 0002" in capsys.readouterr().out
     assert cli.main(["store", "migrate"]) == 0
-    assert "at revision 0001; nothing to do" in capsys.readouterr().out
+    assert "at revision 0002; nothing to do" in capsys.readouterr().out
     monkeypatch.setattr("builtins.input", lambda _prompt: "n")
     assert cli.main(["store", "migrate", "--to", "base"]) == 1  # back drops data: asked, and refused
     assert "cancelled" in capsys.readouterr().out
     assert cli.main(["store", "migrate", "--to", "base", "--yes"]) == 0
-    assert "moved from revision 0001 to base" in capsys.readouterr().out
+    assert "moved from revision 0002 to base" in capsys.readouterr().out
     with closing(sqlite3.connect(tmp_path / "impi.db")) as conn:
         tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert "sessions" not in tables
@@ -700,7 +700,7 @@ def test_store_migrate_names_the_revisions_it_knows(tmp_path, monkeypatch, capsy
     monkeypatch.setenv("DOTENV_PATH", "/dev/null")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     assert cli.main(["store", "migrate", "--to", "9999"]) == 1
-    assert "no revision '9999': the revisions are 0001, or base" in capsys.readouterr().err
+    assert "no revision '9999': the revisions are 0001, 0002, or base" in capsys.readouterr().err
 
 
 def test_store_migrate_on_mongo_says_it_has_no_revisions(tmp_path, monkeypatch, capsys) -> None:

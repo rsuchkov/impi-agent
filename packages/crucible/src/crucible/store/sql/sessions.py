@@ -4,7 +4,9 @@ dedup, and the widgets and forms awaiting a click (InteractionStore,
 FormStore).
 
 A conversation is one ``sessions`` row, keyed by (agent, conversation_id); its
-runtime key is unique on its own, since a tool call names only that. "Is this
+runtime key is unique on its own, since a tool call names only that, and it is
+what a runtime driver's note of the conversation's session is written by
+(SessionNoteStore: three columns of the row, gone with it). "Is this
 new?" — a first sight of a conversation or of a post — is answered by an INSERT
 a unique key lets only one writer win, in a transaction of its own, so the
 loser's failed statement takes nothing else with it.
@@ -31,6 +33,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from crucible.ports.agent.session_notes import SessionNote
 from crucible.ports.chat.directory import AgentInfo
 from crucible.store import clock
 from crucible.store.base import (
@@ -60,6 +63,12 @@ sessions = Table(
     Column("cut_short", LONG_TEXT, nullable=False, server_default=text("('')")),  # what the engine knows about a turn here that was cut short
     Column("gateways", LONG_TEXT, nullable=False, server_default=text("('')")),  # JSON {gateway: address}: where this conversation is live
     Column("last_gateway", LONG_TEXT, nullable=False, server_default=text("('')")),  # the gateway the last message came through
+    # The runtime driver's note of the conversation's session (SessionNote):
+    # the id the runtime resumes it by, the mode a client chose, when the id
+    # was last noted. Not part of SessionRecord: only the driver reads them.
+    Column("resume_id", LONG_TEXT, nullable=False, server_default=text("('')")),
+    Column("session_mode", LONG_TEXT, nullable=False, server_default=text("('')")),
+    Column("resume_noted_at", LONG_TEXT, nullable=False, server_default=text("('')")),
     UniqueConstraint("agent", "conversation_id"),
 )
 # The runtime key is looked up on its own (a tool call names only it), so two
@@ -119,6 +128,7 @@ pending_forms = Table(
 
 # In the order of each record's fields, so a row is ``Record(*row)``.
 _SESSION_COLUMNS = [sessions.c[field.name] for field in fields(SessionRecord)]
+_NOTE_COLUMNS = [sessions.c[field.name] for field in fields(SessionNote)]
 _INTERACTION_COLUMNS = [pending_interactions.c[field.name] for field in fields(InteractionRecord)]
 _FORM_COLUMNS = [pending_forms.c[field.name] for field in fields(FormRecord)]
 # AgentInfo's fields the registry keeps; the model is the application's to say.
@@ -131,6 +141,10 @@ _ADDRESS_ATTEMPTS = 10
 
 def _one_session(agent: str, conversation_id: str) -> ColumnElement[bool]:
     return (sessions.c.agent == agent) & (sessions.c.conversation_id == conversation_id)
+
+
+def _one_runtime_session(agent: str, runtime_session_id: str) -> ColumnElement[bool]:
+    return (sessions.c.agent == agent) & (sessions.c.runtime_session_id == runtime_session_id)
 
 
 async def _read_session(connection: AsyncConnection, agent: str, conversation_id: str) -> SessionRecord | None:
@@ -279,6 +293,32 @@ class SessionStoreMixin(SqlBase):
         async with self._begin() as connection:
             pruned = await connection.execute(delete(processed_posts).where(processed_posts.c.seen_at < before))
         return pruned.rowcount
+
+    # -- SessionNoteStore -------------------------------------------------------
+
+    async def session_note(self, agent: str, runtime_session_id: str) -> SessionNote | None:
+        async with self._connect() as connection:
+            row = (
+                await connection.execute(select(*_NOTE_COLUMNS).where(_one_runtime_session(agent, runtime_session_id)))
+            ).first()
+        note = SessionNote(*row) if row is not None else None
+        return note if note is not None and (note.resume_id or note.session_mode) else None
+
+    async def note_resume_id(self, agent: str, runtime_session_id: str, resume_id: str) -> None:
+        await self._update_session_note(agent, runtime_session_id, resume_id=resume_id, resume_noted_at=clock.now_iso())
+
+    async def note_session_mode(self, agent: str, runtime_session_id: str, mode: str) -> None:
+        await self._update_session_note(agent, runtime_session_id, session_mode=mode)
+
+    async def forget_session_note(self, agent: str, runtime_session_id: str) -> None:
+        await self._update_session_note(agent, runtime_session_id, resume_id="", session_mode="", resume_noted_at="")
+
+    async def _update_session_note(self, agent: str, runtime_session_id: str, **changes: str) -> None:
+        check_no_nul(self._engine, "sessions", changes)
+        async with self._begin() as connection:
+            await connection.execute(
+                update(sessions).where(_one_runtime_session(agent, runtime_session_id)).values(**changes)
+            )
 
     # -- InteractionStore -------------------------------------------------------
 

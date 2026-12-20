@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from crucible.ports.agent.session_control import SessionModes
+
 
 @dataclass(frozen=True)
 class PromptImage:
@@ -161,6 +163,11 @@ class AgentRuntime(Protocol):
     ``deltas`` says what goes to ``on_event`` as it comes beside that — the
     pieces of the turn's writing (``TextDelta``, ``ThoughtDelta``), what its
     built-in tools did (``ToolOutput``); with nothing asked, none of it does.
+    ``as_command`` hands ``message`` to the runtime as its own command, to
+    run as written (``reads_as_command``) — the caller's decision that a
+    person typed it, on a profile that passes commands (``passes_commands``);
+    without it a message reading as a command is never run as one, whatever
+    the profile says. A memoryless run never hands one.
     """
 
     async def run_stateful(
@@ -173,6 +180,7 @@ class AgentRuntime(Protocol):
         cwd: str | None = None,
         images: Sequence[PromptImage] = (),
         deltas: Deltas = NO_DELTAS,
+        as_command: bool = False,
     ) -> AgentResult: ...
 
     async def run_stateless(
@@ -236,21 +244,23 @@ class RuntimeControl(Protocol):
     and a stand-in runtime in a test need not fake any of this.
     """
 
-    def has_memory(self, agent: str, session_id: str) -> bool:
+    async def has_memory(self, agent: str, session_id: str) -> bool:
         """Whether the runtime still remembers this conversation — a live
-        session, or its memory on disk — so a caller can tell a resumed
-        conversation from one that starts over, without knowing where or how
-        the runtime keeps it. False only when the runtime KNOWS the memory is
+        session, its memory on disk, or the id of a session it resumes noted
+        in the application's store (``SessionNotes``) — so a caller can tell
+        a resumed conversation from one that starts over, without knowing
+        where or how the runtime keeps it. False only when the runtime KNOWS the memory is
         gone; memory it cannot see (kept elsewhere) counts as remembered, so a
         caller may act on False without second-guessing it."""
         ...
 
-    def memory_updated_at(self, agent: str, session_id: str) -> datetime | None:
-        """When this process's memory of the conversation last changed, or None
-        when it cannot say (no memory here, or memory kept elsewhere). A
-        conversation that went on in another process meanwhile is older here
-        than the store knows it to be: the difference is what the next turn is
-        told."""
+    async def memory_updated_at(self, agent: str, session_id: str) -> datetime | None:
+        """When the runtime's memory of the conversation, as this process
+        reads it, last changed — its files' time, or when the id of the
+        session it resumes was last noted — or None when it cannot say (no
+        memory here, or memory kept out of reach). A conversation that went on
+        in another process meanwhile is older here than the store knows it to
+        be: the difference is what the next turn is told."""
         ...
 
     async def reset(self, agent: str, session_id: str) -> None:
@@ -282,6 +292,22 @@ class RuntimeControl(Protocol):
         makes a turn of it. The turn reports what the model read
         (``MessageRead``) and, when it ends, what it never got to
         (``AgentResult.unread``)."""
+        ...
+
+    def passes_commands(self, profile: AgentProfile) -> bool:
+        """Whether a turn on ``profile`` hands a person's message that reads
+        as the runtime's own command (``reads_as_command``) to the runtime as
+        written, for it to run — the profile's ``session_control``. False for
+        a runtime that has no commands of its own."""
+        ...
+
+    async def set_mode(self, agent: str, session_id: str, mode: str) -> SessionModes:
+        """Put the conversation's live session in ``mode``, one the runtime
+        offers there, and remember it for the conversation: a later process
+        of it is put back in the mode. Returns the modes as they stand after.
+        Raises ``ModeRefused``: the agent's profile hands no mode to a client
+        (``session_control``), the runtime offers no such mode, no session of
+        the conversation is live, or the runtime refused."""
         ...
 
     def stats(self) -> RuntimeStats: ...

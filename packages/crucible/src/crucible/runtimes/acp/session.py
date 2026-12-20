@@ -2,11 +2,21 @@
 
 One session = one conversation = one adapter process with one ACP session open
 in it. The engine is the ACP *client*: it opens the session (new, or resumed
-from the id it remembered for the conversation), sends each turn as a prompt,
+from the id noted for the conversation — ``SessionNotes``, where the process
+cannot write), sends each turn as a prompt,
 answers the adapter's questions on the way — may this tool run, what does the
 person say to a form the model put to them — and reads the turn's result off
 the prompt's response. Only one turn runs at a time; the pool serialises the
 rest.
+
+With the profile's ``session_control`` on, the session hands its modes and
+the adapter's own commands to the turns (``SessionModes``,
+``CommandsAvailable``), takes a mode a client chooses (``set_mode``, noted
+for the conversation beside the session's id and put back in a later
+process), and passes a prompt that reads as a command to the adapter when
+the call hands it as a person's (``as_command``); off, none of it, and such
+a prompt is refused — as it is, on, from any other call. A mode in which the adapter asks
+the engine nothing (``Adapter.asking_modes``) is said in the log as a warning.
 
 The engine's tools reach the model through the tool server, as an MCP server
 the session is told about (``engine_server``): the HTTP door pi's bridge posts
@@ -18,11 +28,9 @@ environment.
 import asyncio
 import base64
 import dataclasses
-import json
 import logging
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 
@@ -57,9 +65,21 @@ from crucible.ports.agent.confirmation import (
 from crucible.ports.agent.envelope import ENVELOPE_NOTE
 from crucible.ports.agent.events import ToolFinished
 from crucible.ports.agent.runtime import NO_DELTAS, Deltas, EventCallback, PromptImage
+from crucible.ports.agent.session_control import (
+    MODE_REFUSED_BY_RUNTIME,
+    MODE_REFUSED_NO_SESSION,
+    MODE_REFUSED_OFF,
+    MODE_REFUSED_UNKNOWN,
+    RUNTIME_COMMANDS,
+    SESSION_MODES,
+    CommandsAvailable,
+    ModeRefused,
+    SessionModes,
+    reads_as_command,
+)
+from crucible.ports.agent.session_notes import SessionNotes
 from crucible.ports.agent.spec import SYSTEM_PROMPT_FILE
 from crucible.ports.agent.ui import UiBridge, UiOutcome
-from crucible.private_files import private_dir, write_private
 from crucible.runtimes.acp.adapters import Adapter
 from crucible.runtimes.acp.errors import (
     AcpError,
@@ -71,6 +91,8 @@ from crucible.runtimes.acp.errors import (
 )
 from crucible.runtimes.acp.events import (
     STOP_CANCELLED,
+    UPDATE_COMMANDS,
+    UPDATE_CURRENT_MODE,
     UPDATE_TOOL_CALL,
     UPDATE_TOOL_CALL_UPDATE,
     AcpResult,
@@ -78,6 +100,8 @@ from crucible.runtimes.acp.events import (
     call_changes,
     call_kind,
     call_locations,
+    commands_of,
+    modes_of,
 )
 from crucible.runtimes.acp.forms import form_questions
 from crucible.runtimes.acp.permissions import (
@@ -99,16 +123,16 @@ from crucible.runtimes.common.process import RuntimeProcess
 logger = logging.getLogger(__name__)
 
 
-def is_slash_command(text: str) -> bool:
-    """Whether the program reads ``text`` as a command of its own — a slash
-    command, the adapter's or Claude Code's — rather than a message to the
-    model: as the adapter does, past the leading whitespace."""
-    return text.lstrip().startswith("/")
-
-# The engine's note of which ACP session a conversation is, in the
-# conversation's memory directory: the adapter keeps the transcript itself,
-# and this is how the next process finds it.
-SESSION_MAP_FILE = "acp-session.json"
+# What the log says of a session put in a mode in which the runtime asks the
+# engine nothing, by how it got there.
+UNASKED_MODE_WARNING = (
+    "agent %s: conversation %s is in mode %r (%s), in which the runtime does not ask the engine before it acts: "
+    "runtime.confirm and the refusals of writes into its home or naming no file no longer stand before its "
+    "built-ins' calls, nor the allowlist before a built-in the runtime cannot leave out — only its confinement does"
+)
+MODE_SET_BY_CLIENT = "chosen by a client"
+MODE_PUT_BACK = "restored in a new process"
+MODE_SET_BY_RUNTIME = "the runtime's own change"
 # What the engine calls itself to the adapter, and its version when the
 # composition gave none.
 CLIENT_NAME = "crucible"
@@ -209,7 +233,7 @@ class AcpSession:
         profile: AcpProfile,
         adapter: Adapter,
         session_id: str,
-        memory_dir: Path | None,
+        notes: SessionNotes | None = None,
         home: Path | None = None,
         cwd: Path,
         skills_kit: Path | None = None,
@@ -229,7 +253,11 @@ class AcpSession:
         # The engine's id for the conversation ("" for a memoryless run): what
         # the tool service is told the call is for.
         self._session_id = session_id
-        self._memory_dir = memory_dir
+        # Where the ACP session's id and the mode a client chose are noted for
+        # the conversation, and read back by a later process: never where the
+        # process can write — both decide what that process goes on from and
+        # may do unasked. None for a memoryless run: nothing is noted.
+        self._notes = notes
         # The runtime's own home: no tool use may write there, whatever the
         # allowlist says — what the runtime reads of its own lives there.
         self._home = home.resolve() if home is not None else None
@@ -284,6 +312,15 @@ class AcpSession:
         # because of the refusal.
         self._refused = ""
         self._cancel_requested = False
+        # The mode a client chose for the conversation, as noted when the
+        # session opened; the session's modes and the runtime's commands as
+        # it last said them (None until it says), and which of the two the
+        # turns have not been told since — told at the next turn's start when
+        # they changed between turns.
+        self._noted_mode = ""
+        self._modes: SessionModes | None = None
+        self._commands: CommandsAvailable | None = None
+        self._untold: set[str] = set()
 
     # -- RuntimeSession ---------------------------------------------------------
 
@@ -308,7 +345,7 @@ class AcpSession:
         turn = self._turn
         if turn is None or turn.future.done() or not self._steering or self._conn is None:
             return False
-        if is_slash_command(text):
+        if reads_as_command(text):
             logger.warning("agent %s: a message reading as a command is not put to the turn", self._profile.name)
             return False
         turn.steer_sent(text)
@@ -400,24 +437,27 @@ class AcpSession:
         # finding no options it knows, runs with every default.
         meta = self._adapter.session_meta(sorted(self._allowed), self._skills_kit)
         directories = self._adapter.additional_directories(self._skills_kit) or None
-        remembered = self._remembered()
+        note = await self._notes.session_note(self._profile.name, self._session_id) if self._notes is not None else None
+        remembered = note.resume_id if note is not None else ""
+        self._noted_mode = note.session_mode if note is not None else ""
         if remembered:
             try:
                 if session_caps.get("resume") is not None:
-                    await conn.resume_session(
+                    opened: Any = await conn.resume_session(
                         session_id=remembered, cwd=str(self._cwd), mcp_servers=servers,
                         additional_directories=directories, system_prompt=prompt, config_options=options, **meta,
                     )
                 elif caps.get("loadSession"):
                     # The history comes back as updates; no turn is in flight,
                     # so they are read as what they are — a replay.
-                    await conn.load_session(
+                    opened = await conn.load_session(
                         cwd=str(self._cwd), session_id=remembered, mcp_servers=servers,
                         additional_directories=directories, system_prompt=prompt, config_options=options, **meta,
                     )
                 else:
                     raise RequestError.method_not_found("session/resume")
                 self._acp_session_id = remembered
+                self._take_modes(opened)
             except RequestError as exc:
                 logger.warning(
                     "agent %s: session %s could not be resumed (%s); the conversation starts afresh",
@@ -437,25 +477,38 @@ class AcpSession:
                     raise AcpUnavailable(NOT_LOGGED_IN.format(agent=self._profile.name)) from exc
                 raise AcpUnavailable(f"agent {self._profile.name}: the adapter refused a session: {exc}") from exc
             self._acp_session_id = made.session_id
-            self._remember()
+            self._take_modes(made)
+            await self._note_resume_id()
+        await self._restore_mode()
 
     async def prompt(
         self, message: str, *, limits: TurnLimits, images: Sequence[PromptImage] = (),
-        on_event: EventCallback | None = None, deltas: Deltas = NO_DELTAS,
+        on_event: EventCallback | None = None, deltas: Deltas = NO_DELTAS, as_command: bool = False,
     ) -> AcpResult:
+        """Run a turn on ``message``. One reading as a command
+        (``reads_as_command``) goes to the program as written only when the
+        call hands it as a person's command (``as_command``) and the profile
+        passes commands (``session_control``); otherwise it is refused
+        (``AcpSlashCommandRefused``) — never sent to the model either, where
+        the program would run it all the same."""
         if self._closed:
             raise AcpProcessError("Session is closed")
         if self._poisoned:
             raise AcpProcessError("Session is poisoned after a timeout; discard it and spawn a fresh one")
         if self._turn is not None:
             raise RuntimeError("A turn is already in flight on this session")
-        if is_slash_command(message):
+        if reads_as_command(message) and not (as_command and self._profile.session_control):
+            why = "runtime.session_control is off" if not self._profile.session_control else "not handed as a person's command"
             raise AcpSlashCommandRefused(
                 f"agent {self._profile.name}: a prompt starting with '/' would be the program's own command, "
-                "not a message to the model; refused"
+                f"not a message to the model; refused ({why})"
             )
         turn = PromptTurn(self._adapter, on_event, deltas=deltas)
         self._turn = turn
+        # What changed between turns — the modes the session opened in, the
+        # commands the runtime listed meanwhile — goes out first.
+        for kind in sorted(self._untold):
+            await self._pass_to_turn(kind)
         self._calls.clear()
         self._refused = ""
         self._cancel_requested = False
@@ -470,7 +523,7 @@ class AcpSession:
         try:
             result = await limit_turn(turn.future, turn, limits, clock=self._clock, say=self._say)
             await turn.notify(turn.model_call_ended(result))
-            self._remember()
+            await self._note_resume_id()
             return result
         except asyncio.TimeoutError:
             logger.warning("agent %s: the turn did not finish within %.1fs; cancelling", self._profile.name, limits.timeout)
@@ -487,14 +540,123 @@ class AcpSession:
 
     async def forget(self) -> None:
         """Delete the conversation on the adapter's side, where its transcript
-        is, and the engine's note of it."""
+        is; the engine's note of it is the runtime's to forget (``reset``)."""
         if self._acp_session_id and self._can_delete and self._conn is not None:
             try:
                 await self._conn.delete_session(session_id=self._acp_session_id)
             except RequestError as exc:
                 logger.warning("agent %s: session %s was not deleted: %s", self._profile.name, self._acp_session_id, exc)
-        if self._memory_dir is not None:
-            (self._memory_dir / SESSION_MAP_FILE).unlink(missing_ok=True)
+
+    # -- the session's modes ------------------------------------------------------
+
+    async def set_mode(self, mode: str) -> SessionModes:
+        """Put the session in ``mode``, one the runtime offers, and note it
+        for the conversation. Raises ``ModeRefused``. The modes as they stand
+        after are the answer; the turns are not told again of a change their
+        caller already has."""
+        name = self._profile.name
+        if not self._profile.session_control:
+            raise ModeRefused(MODE_REFUSED_OFF, f"agent {name}: runtime.session_control is off; its session's mode is not a client's to set")
+        if self._conn is None or not self.usable or not self._acp_session_id:
+            raise ModeRefused(MODE_REFUSED_NO_SESSION, f"agent {name}: no live session of this conversation")
+        if self._modes is None or not self._modes.offers(mode):
+            offered = ", ".join(m.id for m in self._modes.available) if self._modes is not None else ""
+            raise ModeRefused(
+                MODE_REFUSED_UNKNOWN, f"agent {name}: the runtime offers no mode {mode!r} here (it offers: {offered or 'none'})",
+            )
+        # Taken as set before the answer: the runtime may say the change
+        # before it answers, and that is no change of its own.
+        before, self._modes = self._modes, dataclasses.replace(self._modes, current=mode)
+        try:
+            await self._conn.set_session_mode(session_id=self._acp_session_id, mode_id=mode)
+        except (RequestError, ConnectionError) as exc:
+            self._modes = before
+            raise ModeRefused(MODE_REFUSED_BY_RUNTIME, f"agent {name}: the runtime did not set mode {mode!r}: {exc}") from exc
+        self._untold.discard(SESSION_MODES)
+        await self._note_mode(mode)
+        logger.info("agent %s: conversation %s put in mode %r by a client", name, self._session_id, mode)
+        self._warn_if_unasked(mode, MODE_SET_BY_CLIENT)
+        return self._modes
+
+    def _take_modes(self, response: Any) -> None:
+        """The modes a session's opening says it has, to be told the first turn."""
+        dumped = response.model_dump(exclude_none=True, by_alias=True) if response is not None else {}
+        self._modes = modes_of(dumped.get("modes"))
+        if self._modes is not None:
+            self._untold.add(SESSION_MODES)
+
+    async def _restore_mode(self) -> None:
+        """Put a session opened anew back in the mode a client chose for the
+        conversation — with the setting on, and while the runtime offers it."""
+        chosen = self._noted_mode
+        if not chosen or not self._profile.session_control or self._modes is None or self._conn is None:
+            return
+        if not self._modes.offers(chosen):
+            logger.warning(
+                "agent %s: conversation %s was in mode %r, which the runtime no longer offers; it stays in %r",
+                self._profile.name, self._session_id, chosen, self._modes.current,
+            )
+            return
+        if self._modes.current != chosen:
+            before, self._modes = self._modes, dataclasses.replace(self._modes, current=chosen)
+            try:
+                await self._conn.set_session_mode(session_id=self._acp_session_id, mode_id=chosen)
+            except RequestError as exc:
+                self._modes = before
+                logger.warning(
+                    "agent %s: conversation %s could not be put back in mode %r (%s); it stays in %r",
+                    self._profile.name, self._session_id, chosen, exc, before.current,
+                )
+                return
+        logger.info("agent %s: conversation %s put back in mode %r", self._profile.name, self._session_id, chosen)
+        self._warn_if_unasked(chosen, MODE_PUT_BACK)
+
+    async def _session_changed(self, kind: str, update: Mapping[str, Any]) -> None:
+        """The runtime said the session's mode changed, or listed its commands."""
+        if kind == UPDATE_COMMANDS:
+            self._commands = commands_of(update.get("availableCommands"))
+            await self._pass_to_turn(RUNTIME_COMMANDS)
+            return
+        mode = str(update.get("currentModeId") or "")
+        if not mode or (self._modes is not None and self._modes.current == mode):
+            return
+        self._modes = dataclasses.replace(self._modes, current=mode) if self._modes is not None else SessionModes(current=mode)
+        self._warn_if_unasked(mode, MODE_SET_BY_RUNTIME)
+        await self._pass_to_turn(SESSION_MODES)
+
+    async def _pass_to_turn(self, kind: str) -> None:
+        """Tell the turn in flight what the session's modes or the runtime's
+        commands are now — with the setting on; nobody is told otherwise.
+        Between turns, the next turn is told."""
+        if not self._profile.session_control:
+            return
+        turn = self._turn
+        if turn is None:
+            self._untold.add(kind)
+            return
+        self._untold.discard(kind)
+        event = self._modes if kind == SESSION_MODES else self._commands
+        if event is not None:
+            await turn.notify(event)
+
+    def _warn_if_unasked(self, mode: str, how: str) -> None:
+        if mode not in self._adapter.asking_modes:
+            logger.warning(UNASKED_MODE_WARNING, self._profile.name, self._session_id or "-", mode, how)
+
+    async def _note_mode(self, mode: str) -> None:
+        """Note the mode a client chose, for a later process of the
+        conversation. The session is in it already: a note that could not be
+        written is said, and the next process starts in the asking mode."""
+        if self._notes is None:
+            return
+        self._noted_mode = mode
+        try:
+            await self._notes.note_session_mode(self._profile.name, self._session_id, mode)
+        except Exception as exc:  # noqa: BLE001 - the mode is set; only a later process misses it
+            logger.warning(
+                "agent %s: mode %r of conversation %s was not noted (%s); a later process starts without it",
+                self._profile.name, mode, self._session_id, exc,
+            )
 
     # -- the adapter's questions ---------------------------------------------------
 
@@ -633,10 +795,16 @@ class AcpSession:
             raise _UnsafeWrite("would write without saying where")
 
     async def update(self, session_id: str, update: Any) -> None:
+        dumped = update.model_dump(exclude_none=True, by_alias=True)
+        kind = dumped.get("sessionUpdate")
+        if kind in (UPDATE_CURRENT_MODE, UPDATE_COMMANDS):
+            # About the session, between turns as well; a subagent's are its own.
+            if session_id == self._acp_session_id:
+                await self._session_changed(str(kind), dumped)
+            return
         turn = self._turn
         if turn is None:
             return  # a replay on load, or something between turns
-        dumped = update.model_dump(exclude_none=True, by_alias=True)
         call_id = str(dumped.get("toolCallId") or "")
         if call_id and dumped.get("sessionUpdate") in (UPDATE_TOOL_CALL, UPDATE_TOOL_CALL_UPDATE):
             self._calls[call_id] = {**self._calls.get(call_id, {}), **dumped}
@@ -733,26 +901,20 @@ class AcpSession:
         detail = await self._process.exit_detail()
         return f"{base} ({detail})" if detail else base
 
-    def _remembered(self) -> str:
-        if self._memory_dir is None:
-            return ""
-        try:
-            noted = json.loads((self._memory_dir / SESSION_MAP_FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return ""
-        return str(noted.get("sessionId") or "") if isinstance(noted, dict) else ""
-
-    def _remember(self) -> None:
-        """Note which adapter session the conversation is, in its memory
-        directory — which the process may write, so a link planted where the
-        note goes is refused rather than written through (OSError)."""
-        if self._memory_dir is None or not self._acp_session_id:
+    async def _note_resume_id(self) -> None:
+        """Note which adapter session the conversation is, and that it moved
+        now — when it opens, and after each turn. The turn's answer stands
+        whatever the note does: one that could not be written is said, and
+        the next process opens a fresh session."""
+        if self._notes is None or not self._acp_session_id:
             return
-        write_private(private_dir(self._memory_dir) / SESSION_MAP_FILE, json.dumps({
-            "sessionId": self._acp_session_id,
-            "cwd": str(self._cwd),
-            "updatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }))
+        try:
+            await self._notes.note_resume_id(self._profile.name, self._session_id, self._acp_session_id)
+        except Exception as exc:  # noqa: BLE001 - the session goes on; only a later process misses it
+            logger.warning(
+                "agent %s: session %s of conversation %s was not noted (%s); a later process starts afresh",
+                self._profile.name, self._acp_session_id, self._session_id, exc,
+            )
 
 
 def requested_call(name: str, call: Mapping[str, Any]) -> BuiltinCall:

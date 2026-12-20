@@ -1424,7 +1424,7 @@ def _cmd_task_status(args: argparse.Namespace) -> int:
 # --- impi sessions ------------------------------------------------------------
 
 
-def _memory_forgetter(settings: ImpiSettings) -> ForgetMemory:
+def _memory_forgetter(settings: ImpiSettings, store: Store) -> ForgetMemory:
     """How this deployment's runtimes forget a conversation — by the agent's
     profile, read as the engine reads it. Profiles that cannot be read are
     said and leave every conversation to be forgotten as files here: a
@@ -1447,7 +1447,7 @@ def _memory_forgetter(settings: ImpiSettings) -> ForgetMemory:
         except ProfileError:
             return None
 
-    return memory_forgetter(settings, spec_of=spec_of)
+    return memory_forgetter(settings, spec_of=spec_of, session_notes=store)
 
 
 async def _sessions_list(settings: ImpiSettings, store: Store, args: argparse.Namespace) -> None:
@@ -1456,12 +1456,12 @@ async def _sessions_list(settings: ImpiSettings, store: Store, args: argparse.Na
 
 async def _sessions_delete(settings: ImpiSettings, store: Store, args: argparse.Namespace) -> int:
     return await sessions_cli.cmd_delete(
-        settings, store, args, forget=_memory_forgetter(settings), kept_elsewhere=kept_elsewhere_lookup(settings),
+        settings, store, args, forget=_memory_forgetter(settings, store), kept_elsewhere=kept_elsewhere_lookup(settings),
     )
 
 
 async def _sessions_purge_idle(settings: ImpiSettings, store: Store, args: argparse.Namespace) -> None:
-    await sessions_cli.cmd_purge_idle(settings, store, args, forget=_memory_forgetter(settings))
+    await sessions_cli.cmd_purge_idle(settings, store, args, forget=_memory_forgetter(settings, store))
 
 
 # --- impi runtime login --------------------------------------------------------

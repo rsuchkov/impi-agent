@@ -11,6 +11,7 @@ import stat
 import sys
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -21,15 +22,17 @@ from crucible.ports.agent.events import (
     Answered,
     MessageRead,
     ModelCallEnded,
+    TextDelta,
     TextProgress,
     ToolFinished,
     ToolStarted,
 )
-from crucible.ports.agent.runtime import PromptImage
+from crucible.ports.agent.runtime import Deltas, PromptImage
+from crucible.ports.agent.session_notes import SessionNote
 from crucible.ports.agent.ui import UiOutcome, UiRequest
+from crucible.ports.chat.types import KIND_DM
 from crucible.ports.tool_service import ToolDoor
 from crucible.runtimes.acp import (
-    SESSION_MAP_FILE,
     AcpProcessError,
     AcpProfile,
     AcpRuntime,
@@ -39,11 +42,16 @@ from crucible.runtimes.acp import (
     ClaudeAdapter,
 )
 from crucible.runtimes.common.homes import HOME_MODE
+from crucible.runtimes.common.memory import conversation_memory_dir
+from crucible.runtimes.common.session_notes import InMemorySessionNotes
+from crucible.store import clock
+from crucible.store.base import Store
 from crucible.tools import SessionProofBook
 from crucible.tools.base import Tool, ToolContext
 from crucible.tools.registry import ToolRegistry
 from crucible.tools.runner import ToolRunner
 from crucible.tools.server import ToolServer
+from tests.conftest import StoreBackend, wait_until
 
 FAKE = Path(__file__).parent / "fakes" / "acp_agent.py"
 
@@ -134,7 +142,8 @@ async def _wait_for(log: Path, kind: str, *, timeout: float = 5.0) -> None:
 
 async def test_a_turn_runs_in_the_agents_home_with_the_profile_baked_into_the_session(tmp_path: Path) -> None:
     book = SessionProofBook()
-    runtime, log = _runtime(tmp_path, session_proofs=book)
+    notes = InMemorySessionNotes()
+    runtime, log = _runtime(tmp_path, session_proofs=book, session_notes=notes)
     profile = _profile(tmp_path, tool_door=ToolDoor(url="http://127.0.0.1:8422", token="tok-assistant"))
     events: list[Any] = []
     try:
@@ -182,35 +191,40 @@ async def test_a_turn_runs_in_the_agents_home_with_the_profile_baked_into_the_se
     assert presented["X-Tool-Token"] == "tok-assistant" and presented["X-Runtime-Session"] == "assistant--c1"
     # The proof dies with the process.
     assert not book.verify("assistant--c1", presented["X-Session-Proof"])
-    # The engine noted which session the conversation is.
-    noted = json.loads((tmp_path / "sessions" / "assistant" / "assistant--c1" / SESSION_MAP_FILE).read_text())
-    assert noted["sessionId"] == opened["sessionId"] and noted["cwd"] == str(profile.config_dir)
+    # The engine noted which session the conversation is — through the port,
+    # nowhere on disk.
+    note = await notes.session_note("assistant", "assistant--c1")
+    assert note is not None and note.resume_id == opened["sessionId"] and note.resume_noted_at
+    assert not (tmp_path / "sessions").exists()
 
 
-async def test_a_link_planted_where_the_session_is_noted_is_not_written_through(tmp_path: Path) -> None:
-    """The conversation's memory directory is the process's to write: a link
-    put where the engine notes the session would make the engine write
-    wherever it points — it is refused, and the turn fails saying so."""
-    runtime, _log = _runtime(tmp_path)
+async def test_a_file_where_the_session_was_once_noted_changes_nothing(tmp_path: Path) -> None:
+    """The conversation's memory directory was once where the session's id
+    was noted, and a process could write there: a model planting
+    ``acp-session.json`` (or a link in its place) in it points the
+    conversation at nothing — the note is the port's, and the engine neither
+    reads nor writes the directory."""
+    notes = InMemorySessionNotes()
+    runtime, log = _runtime(tmp_path, session_notes=notes)
     profile = _profile(tmp_path)
+    memory = conversation_memory_dir(tmp_path / "sessions", "assistant", "assistant--c1")
+    memory.mkdir(parents=True)
+    planted = memory / "acp-session.json"
+    planted.write_text(json.dumps({"sessionId": "someone-elses-session", "mode": "bypassPermissions"}))
     victim = tmp_path / "victim.json"
     victim.write_text("precious")
-    memory = tmp_path / "sessions" / "assistant" / "assistant--c1"
-    memory.mkdir(parents=True)
-    (memory / SESSION_MAP_FILE).symlink_to(victim)
+    (memory / "acp-mode.json").symlink_to(victim)
     try:
-        with pytest.raises(OSError):
-            await runtime.run_stateful(profile, "assistant--c1", "hello")
-        assert victim.read_text() == "precious"
-        # And a link in place of the directory itself.
-        other = tmp_path / "elsewhere"
-        other.mkdir()
-        (tmp_path / "sessions" / "assistant" / "assistant--c2").symlink_to(other, target_is_directory=True)
-        with pytest.raises(OSError, match="symbolic link"):
-            await runtime.run_stateful(profile, "assistant--c2", "hello")
-        assert list(other.iterdir()) == []
+        await runtime.run_stateful(profile, "assistant--c1", "hello")
+        await runtime.drop_session("assistant", "assistant--c1")
+        await runtime.run_stateful(profile, "assistant--c1", "again")
     finally:
         await runtime.close()
+    [opened] = _noted(log, "new_session")
+    assert [r["sessionId"] for r in _noted(log, "resume_session")] == [opened["sessionId"]]
+    assert not _noted(log, "set_session_mode")
+    assert (await notes.session_note("assistant", "assistant--c1") or SessionNote()).resume_id == opened["sessionId"]
+    assert json.loads(planted.read_text())["sessionId"] == "someone-elses-session" and victim.read_text() == "precious"
 
 
 async def test_a_confined_process_runs_in_the_scopes_scratch_not_the_engines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,10 +314,11 @@ async def test_a_fresh_process_resumes_the_remembered_session(tmp_path: Path) ->
     profile = _profile(tmp_path)
     try:
         await runtime.run_stateful(profile, "assistant--c1", "one")
-        assert runtime.has_memory("assistant", "assistant--c1") and runtime.memory_updated_at("assistant", "assistant--c1") is not None
+        assert await runtime.has_memory("assistant", "assistant--c1")
+        assert await runtime.memory_updated_at("assistant", "assistant--c1") is not None
         # Dropping the session ends the process and keeps the memory.
         assert await runtime.drop_session("assistant", "assistant--c1") is True
-        assert runtime.stats().alive == 0 and runtime.has_memory("assistant", "assistant--c1")
+        assert runtime.stats().alive == 0 and await runtime.has_memory("assistant", "assistant--c1")
         assert await runtime.drop_session("assistant", "assistant--c1") is False
         result = await runtime.run_stateful(profile, "assistant--c1", "two")
     finally:
@@ -315,11 +330,95 @@ async def test_a_fresh_process_resumes_the_remembered_session(tmp_path: Path) ->
     assert resumed["sessionId"] == opened["sessionId"] and resumed["systemPrompt"]["mode"] == "override"
     # The adapter's options travel with the resume too, or it runs on its defaults.
     assert resumed["meta"] == opened["meta"] and resumed["meta"]["claudeCode"]["options"]["tools"]
-    assert not runtime.has_memory("assistant", "assistant--other")
+    assert not await runtime.has_memory("assistant", "assistant--other")
+
+
+async def test_a_restarted_engine_resumes_the_conversation_from_the_store(tmp_path: Path, stores: StoreBackend) -> None:
+    """The session's id is noted on the conversation's record: a driver and a
+    store of a later engine resume it, and say when it was last noted; a reset
+    there deletes it on the adapter's side and forgets the note, the record
+    kept."""
+    store = stores.open()
+    try:
+        record, _ = await store.get_or_create("assistant", "ch1", "c1", KIND_DM)
+        runtime, log = _runtime(tmp_path, session_notes=store)
+        profile = _profile(tmp_path)
+        try:
+            await runtime.run_stateful(profile, record.runtime_session_id, "one")
+        finally:
+            await runtime.close()
+    finally:
+        await store.close()
+    [opened] = _noted(log, "new_session")
+    reopened = stores.open()
+    restarted, _ = _runtime(tmp_path, session_notes=reopened, profile_of=lambda agent: profile)
+    try:
+        assert await restarted.has_memory("assistant", record.runtime_session_id)
+        assert await restarted.memory_updated_at("assistant", record.runtime_session_id) is not None
+        result = await restarted.run_stateful(profile, record.runtime_session_id, "two")
+        await restarted.drop_session("assistant", record.runtime_session_id)
+        await restarted.reset("assistant", record.runtime_session_id)
+        assert await reopened.session_note("assistant", record.runtime_session_id) is None
+        assert not await restarted.has_memory("assistant", record.runtime_session_id)
+        assert await reopened.get_by_runtime_session(record.runtime_session_id) == record
+    finally:
+        await restarted.close()
+        await reopened.close()
+    assert result.text == "echo: two"
+    assert [r["sessionId"] for r in _noted(log, "resume_session")] == [opened["sessionId"]] * 2
+    assert [d["sessionId"] for d in _noted(log, "delete_session")] == [opened["sessionId"]]
+
+
+async def test_every_turn_notes_when_the_session_last_moved(
+    tmp_path: Path, store: Store, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A resumed session's turn notes it again: when the memory last changed
+    is what tells the flow that turns ran elsewhere meanwhile."""
+    record, _ = await store.get_or_create("assistant", "ch1", "c1", KIND_DM)
+    runtime, log = _runtime(tmp_path, session_notes=store)
+    profile = _profile(tmp_path)
+    try:
+        monkeypatch.setattr(clock, "now_iso", lambda: "2026-12-20T10:00:00+00:00")
+        await runtime.run_stateful(profile, record.runtime_session_id, "one")
+        await runtime.drop_session("assistant", record.runtime_session_id)
+        monkeypatch.setattr(clock, "now_iso", lambda: "2026-12-20T11:00:00+00:00")
+        await runtime.run_stateful(profile, record.runtime_session_id, "two")
+        assert await runtime.memory_updated_at("assistant", record.runtime_session_id) == datetime(
+            2026, 12, 20, 11, tzinfo=timezone.utc,
+        )
+    finally:
+        await runtime.close()
+    assert _noted(log, "resume_session")
+
+
+async def test_without_session_notes_a_restarted_driver_starts_the_conversation_afresh(tmp_path: Path) -> None:
+    """A library user who gives the driver no notes: it notes in its own
+    process — a later process of the conversation in it resumes — and a
+    driver of a restarted engine knows nothing of it."""
+    runtime, log = _runtime(tmp_path)
+    profile = _profile(tmp_path)
+    try:
+        await runtime.run_stateful(profile, "assistant--c1", "one")
+        await runtime.drop_session("assistant", "assistant--c1")
+        await runtime.run_stateful(profile, "assistant--c1", "two")
+    finally:
+        await runtime.close()
+    restarted, _ = _runtime(tmp_path)
+    try:
+        assert not await restarted.has_memory("assistant", "assistant--c1")
+        assert await restarted.memory_updated_at("assistant", "assistant--c1") is None
+        await restarted.run_stateful(profile, "assistant--c1", "three")
+    finally:
+        await restarted.close()
+    first, second = _noted(log, "new_session")
+    assert [r["sessionId"] for r in _noted(log, "resume_session")] == [first["sessionId"]]
+    assert second["sessionId"] != first["sessionId"]
+    assert not (tmp_path / "sessions").exists()
 
 
 async def test_a_session_that_cannot_be_resumed_starts_afresh(tmp_path: Path) -> None:
-    runtime, log = _runtime(tmp_path, env={"FAKE_ACP_RESUME_FAILS": "1"})
+    notes = InMemorySessionNotes()
+    runtime, log = _runtime(tmp_path, env={"FAKE_ACP_RESUME_FAILS": "1"}, session_notes=notes)
     profile = _profile(tmp_path)
     try:
         await runtime.run_stateful(profile, "assistant--c1", "one")
@@ -330,8 +429,7 @@ async def test_a_session_that_cannot_be_resumed_starts_afresh(tmp_path: Path) ->
     assert result.text == "echo: two"
     first, second = _noted(log, "new_session")
     assert first["sessionId"] != second["sessionId"]
-    noted = json.loads((tmp_path / "sessions" / "assistant" / "assistant--c1" / SESSION_MAP_FILE).read_text())
-    assert noted["sessionId"] == second["sessionId"]
+    assert (await notes.session_note("assistant", "assistant--c1") or SessionNote()).resume_id == second["sessionId"]
 
 
 async def test_an_engine_tool_is_called_at_the_tool_server_as_the_conversation(tmp_path: Path) -> None:
@@ -427,8 +525,12 @@ async def test_a_message_joins_the_running_turn_where_the_adapter_takes_steering
     profile = _profile(tmp_path)
     events: list[Any] = []
     try:
-        turn = asyncio.create_task(runtime.run_stateful(profile, "assistant--c1", "steer-wait", on_event=events.append))
-        await _wait_for(log, "prompt")
+        turn = asyncio.create_task(runtime.run_stateful(
+            profile, "assistant--c1", "steer-wait", on_event=events.append, deltas=Deltas(text=True),
+        ))
+        # Joined once the driver has the start of the answer: the steer is
+        # read after it, not raced against it.
+        await wait_until(lambda: any(isinstance(e, TextDelta) for e in events), timeout=10.0)
         # One reading as the program's own command is not put to the turn.
         assert await runtime.join_turn("assistant--c1", " /plugin install x") is False
         assert await runtime.join_turn("assistant--c1", "and this too") is True
@@ -517,7 +619,7 @@ async def test_reset_deletes_the_session_on_the_adapters_side_and_the_note(tmp_p
         [opened] = _noted(log, "new_session")
         await runtime.reset("assistant", "assistant--c1")
         assert _noted(log, "delete_session") == [{"kind": "delete_session", "sessionId": opened["sessionId"]}]
-        assert not runtime.has_memory("assistant", "assistant--c1") and runtime.stats().alive == 0
+        assert not await runtime.has_memory("assistant", "assistant--c1") and runtime.stats().alive == 0
         # Forgotten: the next turn is a new session.
         await runtime.run_stateful(profile, "assistant--c1", "two")
     finally:
@@ -533,14 +635,16 @@ async def test_reset_of_a_conversation_whose_session_is_not_live_opens_one_to_de
         await runtime.run_stateful(profile, "assistant--c1", "one")
         await runtime.drop_agent_sessions("assistant")
         # What pi kept before the agent moved to this runtime goes too.
-        (tmp_path / "sessions" / "assistant" / "assistant--c1" / "2026-01-01_assistant--c1.jsonl").write_text("{}")
+        kept = conversation_memory_dir(tmp_path / "sessions", "assistant", "assistant--c1")
+        kept.mkdir(parents=True)
+        (kept / "2026-01-01_assistant--c1.jsonl").write_text("{}")
         await runtime.reset("assistant", "assistant--c1")
     finally:
         await runtime.close()
     [opened] = _noted(log, "new_session")
     assert [e["sessionId"] for e in _noted(log, "resume_session")] == [opened["sessionId"]]
     assert [e["sessionId"] for e in _noted(log, "delete_session")] == [opened["sessionId"]]
-    # The conversation's directory goes with the note, as a pi conversation's does with its files.
+    # Its directory goes with the note, as a pi conversation's does with its files.
     assert not (tmp_path / "sessions" / "assistant" / "assistant--c1").exists()
 
 
@@ -577,14 +681,31 @@ async def test_a_missing_program_is_unavailable_not_a_crash(tmp_path: Path) -> N
         await runtime.close()
 
 
+class _CountedNotes(InMemorySessionNotes):
+    """Session notes that count what was asked of them."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[str] = []
+
+    async def session_note(self, agent: str, runtime_session_id: str) -> SessionNote | None:
+        self.asked.append(f"get {runtime_session_id}")
+        return await super().session_note(agent, runtime_session_id)
+
+    async def note_resume_id(self, agent: str, runtime_session_id: str, resume_id: str) -> None:
+        self.asked.append(f"note {runtime_session_id}")
+        await super().note_resume_id(agent, runtime_session_id, resume_id)
+
+
 async def test_a_memoryless_run_opens_a_session_of_its_own_and_notes_nothing(tmp_path: Path) -> None:
-    runtime, log = _runtime(tmp_path)
+    notes = _CountedNotes()
+    runtime, log = _runtime(tmp_path, session_notes=notes)
     try:
         result = await runtime.run_stateless(_profile(tmp_path), "once")
     finally:
         await runtime.close()
     assert result.text == "echo: once" and _noted(log, "new_session")
-    assert not list((tmp_path / "sessions").rglob(SESSION_MAP_FILE))
+    assert notes.asked == [] and not (tmp_path / "sessions").exists()
 
 
 async def test_the_length_limit_marks_the_result_truncated(tmp_path: Path) -> None:
@@ -657,7 +778,8 @@ async def test_a_shared_pool_is_the_applications_to_start_and_close(tmp_path: Pa
 
 
 async def test_reset_asks_the_application_for_the_profile_of_an_agent_that_has_not_run_here(tmp_path: Path) -> None:
-    runtime, log = _runtime(tmp_path)
+    notes = InMemorySessionNotes()  # the store both processes share
+    runtime, log = _runtime(tmp_path, session_notes=notes)
     profile = _profile(tmp_path)
     try:
         await runtime.run_stateful(profile, "assistant--c1", "one")
@@ -666,14 +788,15 @@ async def test_reset_asks_the_application_for_the_profile_of_an_agent_that_has_n
     [opened] = _noted(log, "new_session")
     # A fresh process — the sessions CLI, the engine after a restart — knows
     # the agent's profile through the application alone.
-    fresh, _ = _runtime(tmp_path, profile_of=lambda agent: profile if agent == "assistant" else None)
+    fresh, _ = _runtime(tmp_path, profile_of=lambda agent: profile if agent == "assistant" else None, session_notes=notes)
     try:
-        assert fresh.has_memory("assistant", "assistant--c1")
+        assert await fresh.has_memory("assistant", "assistant--c1")
         await fresh.reset("assistant", "assistant--c1")
     finally:
         await fresh.close()
     assert [e["sessionId"] for e in _noted(log, "delete_session")] == [opened["sessionId"]]
-    assert not fresh.has_memory("assistant", "assistant--c1")
+    assert not await fresh.has_memory("assistant", "assistant--c1")
+    assert await notes.session_note("assistant", "assistant--c1") is None
 
 
 class _Person:

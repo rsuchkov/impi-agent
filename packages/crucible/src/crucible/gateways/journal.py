@@ -29,6 +29,12 @@ from crucible.ports.agent.events import (
     ToolFinished,
     ToolStarted,
 )
+from crucible.ports.agent.session_control import (
+    RUNTIME_COMMANDS,
+    SESSION_MODES,
+    CommandsAvailable,
+    SessionModes,
+)
 from crucible.ports.chat.types import Action, ApprovalCard
 from crucible.ports.traces import TurnCalls
 
@@ -43,6 +49,11 @@ EV_TOOL_FINISHED = "tool.finished"
 EV_PROGRESS = "progress"  # the model's remark on the way to its next call
 EV_PLAN = "plan"  # the model's plan as it stands now, whole (entries: content, status, priority)
 EV_TOOL_AWAITING = "tool.awaiting"  # the call waits on the person: its card is up
+# The runtime's session modes and its own commands, for an agent whose profile
+# hands them to a client (``runtime.session_control``): the mode in effect and
+# those offered (id, name, description); the commands (name, description, inputHint).
+EV_SESSION_MODES = SESSION_MODES
+EV_RUNTIME_COMMANDS = RUNTIME_COMMANDS
 EV_MESSAGE = "message"
 EV_MESSAGE_JOINED = "message.joined"  # a message of yours was put to the running turn (clientMessageId)
 EV_MESSAGE_READ = "message.read"  # the model read it; from here the turn answers it too
@@ -168,7 +179,9 @@ def journal_call_event(
     """What a runtime event of the turn's tool activity becomes in a journal:
     a call started (with what kind of call it is, its title and the files it
     names, for a built-in) or finished, the model's remark on the way, its
-    plan, a call now waiting on the person — and nothing for any other event:
+    plan, a call now waiting on the person, the runtime's session modes and
+    its own commands where the agent hands them to a client — and nothing for
+    any other event:
     a delta or a tool's output is for the one following live, never written
     here. ``calls`` is the turn's record of its calls, fed here first."""
     changed = calls.on_event(event)
@@ -185,10 +198,26 @@ def journal_call_event(
         journal.emit(EV_PROGRESS, about, text=event.text)
     elif isinstance(event, ToolFinished):
         journal.emit(EV_TOOL_FINISHED, about, callId=event.call_id, tool=event.tool, ok=not event.is_error)
+    elif isinstance(event, SessionModes):
+        journal.emit(EV_SESSION_MODES, about, **wire_modes(event))
+    elif isinstance(event, CommandsAvailable):
+        journal.emit(EV_RUNTIME_COMMANDS, about, commands=[
+            {"name": command.name, "description": command.description, "inputHint": command.input_hint}
+            for command in event.commands
+        ])
     elif isinstance(event, CallAwaiting):
         waiting = calls.awaiting
         if changed and waiting is not None:  # names a running call; one that does not is not news
             journal.emit(EV_TOOL_AWAITING, about, callId=waiting.call_id, tool=waiting.tool, caption=waiting.caption)
+
+
+def wire_modes(modes: SessionModes) -> dict[str, Any]:
+    """The session's modes as the contract carries them: the one in effect,
+    and every one offered."""
+    return {
+        "current": modes.current,
+        "available": [{"id": mode.id, "name": mode.name, "description": mode.description} for mode in modes.available],
+    }
 
 
 def wire_card(card: ApprovalCard) -> dict:

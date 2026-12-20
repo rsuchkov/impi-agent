@@ -85,6 +85,11 @@ CONFIG_ENV = "CODEX_CONFIG"
 # before every write, which is how the engine's allowlist gets its say.
 MODE_ENV = "INITIAL_AGENT_MODE"
 ASKING_MODE = "read-only"
+# The adapter's modes that still ask the client before a write: ``read-only``
+# alone. ``workspace-write`` writes inside the workspace unasked, ``agent``
+# asks only of what Codex's own review calls unsafe, and ``agent-full-access``
+# asks of nothing.
+ASKING_MODES = frozenset({ASKING_MODE})
 # No sign-in through a browser: an agent's process has no person at it.
 NO_BROWSER_ENV = {"NO_BROWSER": "1"}
 # The engine's model key and endpoint, as this runtime reads them, and the
@@ -258,6 +263,7 @@ def codex_config(builtins: Iterable[str]) -> dict[str, Any]:
 class CodexAdapter:
     kind = KIND
     provider = PROVIDER
+    asking_modes = ASKING_MODES
 
     def __init__(self, program: str = DEFAULT_PROGRAM) -> None:
         self.program = program

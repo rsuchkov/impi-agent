@@ -387,11 +387,14 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   subclass, as an MCP tool is not, declares its own, with every flag `Tool`
   declares).
 - **Operating the runtime, not only running it.** `PiRuntime` also implements
-  `RuntimeControl` (`crucible.ports.agent`): `has_memory(agent, session_id)`
+  `RuntimeControl` (`crucible.ports.agent`): `await has_memory(agent, session_id)`
   says whether the conversation would resume or start over — the runtime
-  answers from its own files, so an application never has to know their layout;
-  `memory_updated_at(agent, session_id)` says when that memory last changed
-  here (the session file's own time), or `None` when it cannot say;
+  answers from its own files (an ACP runtime from the id its session note
+  holds in the store), so an application never has to know their layout;
+  `await memory_updated_at(agent, session_id)` says when that memory last changed
+  here (the session file's own time; for an ACP runtime, when its note's
+  session id was last written, `resume_noted_at`), or `None` when it cannot
+  say — both are coroutines;
   `reset(agent, session_id)` ends the process (its slot is free at once) and
   deletes the memory; `drop_session(agent, session_id)` ends the process and
   keeps the memory, the next turn going on from it — what `AgentFlow` asks
@@ -405,6 +408,11 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   flight, read by the model before its next call (the turn reports
   `MessageRead`, which is what the flow goes by; `AgentResult.unread` is the
   runtime's own account of what it never read);
+  `passes_commands(profile)` says whether a turn on that profile hands a
+  person's `/` message to the runtime as its own command (the profile's
+  `session_control`; always `False` on pi), and `await set_mode(agent,
+  session_id, mode)` puts the conversation's live session in one of the
+  runtime's modes (next point; `ModeRefused` on pi);
   `stats()` gives alive / busy / capacity / waiting for a readiness
   check. A flow needs none of this to run a turn, which is why it is a second
   Protocol — but see the next point for the one question a flow may ask it.
@@ -457,7 +465,52 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   `AcpRuntime` asked about an agent it has not run (to forget a
   conversation) takes from its `profile_of` lookup only a profile of its own
   adapter's, so several share one lookup; a router over them routes turns by
-  `AcpProfile.adapter`.
+  `AcpProfile.adapter`. `AcpRuntime(session_notes=…)` is where it notes which
+  ACP session each conversation is and the mode a client chose for it —
+  `SessionNotes` (`crucible.ports.agent.session_notes`: `session_note`,
+  `note_resume_id`, `note_session_mode`, `forget_session_note`, a
+  `SessionNote(resume_id, session_mode, resume_noted_at)`), keyed by the agent and
+  the runtime session id. Pass your store: every crucible `Store` is one
+  (`SessionNoteStore`, the note kept on the conversation's record and deleted
+  with it; revision `0002` on the relational store, three fields on MongoDB's
+  session document). Without it the notes last as long as the process
+  (`InMemorySessionNotes`, `crucible.runtimes.common.session_notes`): a
+  conversation resumes across the processes this one starts, not across a
+  restart. Nothing of it is a file the runtime's process can write; an
+  `AcpSession` is handed the notes (`notes=`).
+- **A runtime's session modes and its own commands.** An agent whose
+  `AgentSpec.session_control` is on (`runtime.session_control`; refused by
+  `build_pi_profile`) hands its clients what `crucible.ports.agent.session_control`
+  says: `SessionModes` (`current`, `available` of `SessionMode(id, name,
+  description)`) and `CommandsAvailable` (`RuntimeCommand(name, description,
+  input_hint)`) as turn events — the journals write them as `session_modes`
+  and `runtime_commands`, the events' own `type` — and a mode set through
+  `ModeSetter.set_mode(conversation_id,
+  mode)`, which `AgentFlow`, `MessageCoalescer` and `OwnedFlow` implement over
+  `RuntimeControl.set_mode`, raising `ModeRefused` with a `code`
+  (`MODE_REFUSED_OFF`, `_UNKNOWN`, `_NO_SESSION`, `_BY_RUNTIME`: the words
+  `session_control_off`, `unknown_mode`, `no_session`, `mode_not_set`). The
+  ws and http hubs answer it for their clients; on a chat gateway nothing
+  does until you build it on the same port. A hub answers `not_available`
+  for a sink that is no `ModeSetter`; behind `MessageCoalescer` or
+  `OwnedFlow` the word reaches the flow, so an agent with the setting off
+  answers `session_control_off` instead. `reads_as_command(text)` is the
+  one test of a `/` message; whether one is run as a command is the
+  caller's word, per call — `AgentRuntime.run_stateful(as_command=True)`,
+  which `AgentFlow` says only for a person's message alone in a turn that
+  is not the conversation's first, on a profile whose runtime
+  `passes_commands`. Without it a driver refuses a prompt reading as a
+  command, whatever the profile; `run_stateless` never hands one.
+  `Adapter.asking_modes` names the modes in which the runtime still asks
+  the engine — in any other, `builtins_to_confirm` and the home and no-file
+  refusals stand before none of its built-ins' calls (nor the allowlist
+  before a built-in the runtime cannot leave out, Codex's patch tool), and
+  the driver logs a WARNING
+  ([creating-agents.md](creating-agents.md#what-turning-it-on-costs)).
+  `RuntimeRouter(session_notes=)` forgets a conversation's note on a reset
+  whichever driver did it.
+  `build_runtime(session_notes=)` and `memory_forgetter(session_notes=)` are
+  impi's own wiring of the store into both.
 - **Fallback models.** `AgentSpec.fallback_models` (`provider/model`, in
   order) is all an agent needs: the runtime loads its fallback extension for
   such a profile itself and hands it the chain, without the profile's own

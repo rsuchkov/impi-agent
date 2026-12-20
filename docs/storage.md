@@ -7,7 +7,9 @@ other cannot, today, and no setting here changes that.
 ## The two kinds
 
 **The inventory** is what the engine knows: which conversations exist and which
-runtime session each maps to, scheduled tasks and their run history, the
+runtime session each maps to (and, for a `claude` or `codex` agent, the id
+the runtime resumes the session by and the mode a client chose for it),
+scheduled tasks and their run history, the
 scheduler's heartbeat, approval windows and the ledger of what was asked,
 pending forms and unclicked widgets, the agent registry, and people's
 connected accounts. This is the part with a backend setting: a SQLite file by
@@ -22,7 +24,12 @@ conversation again from nothing, whatever the inventory says.
 The split is deliberate and predates the choice of backend: the inventory is
 recomputable bookkeeping — a session id is *derived* from `(agent,
 conversation)`, never invented — while the memory is the actual content of a
-relationship with a person.
+relationship with a person. One thing in it is not recomputable: a `claude`
+or `codex` agent's runtime keeps the transcript itself, under an id of its
+own, and the engine notes that id on the conversation's record (below). With
+the inventory lost, a pi conversation still resumes from its files; a
+`claude` or `codex` conversation starts a fresh session of the runtime, its
+history in the chat replayed as for a new one.
 
 **A runtime's own files** are a third thing, beside both: what a runtime keeps
 for itself for one agent — its sign-in, its settings, the transcripts it
@@ -35,11 +42,18 @@ adapter keeps its sessions there (Codex its state databases too). What the
 engine does in a `codex` home is take away, before each process starts, what
 Codex would read there as its own — `config.toml`, `AGENTS.md`,
 `AGENTS.override.md`, `hooks.json`, `skills/` — and a key Codex stored
-([runtime-notes.md](runtime-notes.md#codex-acp)). The
-engine's `{DATA_DIR}/sessions/<agent>/<conversation>/` holds only the note of
-which adapter session a conversation is (`acp-session.json`). Forgetting the
-conversation asks the adapter to delete its session, then drops the note; the
-home itself is kept until an operator removes it. Beside the home, and not
+([runtime-notes.md](runtime-notes.md#codex-acp)). Which
+adapter session a conversation is, the engine notes in the inventory, on the
+conversation's record — `resume_id`, `session_mode` (the mode a client chose,
+`runtime.session_control`) and `resume_noted_at` — where no process of the
+runtime can write; the engine's `{DATA_DIR}/sessions/<agent>/<conversation>/`
+holds nothing for such an agent. Forgetting the conversation asks the
+adapter to delete the session its note names, then drops the note; deleting
+the conversation's record takes the note with it; the home itself is kept
+until an operator removes it — and so is a transcript in it that no note
+names (the note lost with the inventory, or kept in a file the engine no
+longer reads, `acp-session.json` in the conversation's directory): nothing
+the engine does deletes it, so remove it by hand. Beside the home, and not
 in it, the engine keeps what it hands the runtime to read:
 `{DATA_DIR}/homes/<agent>/claude-skills/`, the agent's skills laid out as a
 Claude Code plugin, and `{DATA_DIR}/homes/<agent>/codex-skills/`, laid out
@@ -218,6 +232,15 @@ impi store migrate --to <the older version's newest>
 # then check out and start the older version
 ```
 
+Revision `0002` (v0.72.0) adds three columns to `sessions` — `resume_id`,
+`session_mode`, `resume_noted_at` — empty on every row already there. Going
+back to v0.71 is, with the engine stopped, `impi store migrate --to 0001`,
+which drops them and the notes in them: v0.71 reads its own file instead, so a
+`claude` or `codex` conversation goes on from the session that file noted
+before the upgrade, when it is still there, and starts a fresh session of the
+runtime otherwise. On MongoDB the same three are fields of the session
+document, and nothing is migrated.
+
 Going back to v0.65 on a SQLite file needs no `migrate` at all — it opens an
 adopted file as it is (below), and `--to base` would only delete the
 inventory. v0.65 knows no `sql` backend: a deployment on PostgreSQL or MySQL
@@ -246,7 +269,9 @@ unique has opened can hold such a pair.
 There is no migration between backends. Switching starts from an empty
 inventory: the conversations are still in the chat platform and the agents
 still have their memory, but scheduled tasks, approval windows, the ledger and
-connected accounts do not come across. Recreate the tasks (`impi task add`),
+connected accounts do not come across — nor the note of which runtime session
+a `claude` or `codex` conversation is, so those start a fresh session once.
+Recreate the tasks (`impi task add`),
 re-approve what needs it, and expect everyone to connect their accounts again.
 
 Switching back is the same in reverse — the SQLite file is left where it was, so
@@ -259,7 +284,7 @@ and MySQL, a collection on MongoDB:
 
 | Table / collection | Holds |
 |---|---|
-| `sessions` | conversation → runtime session |
+| `sessions` | conversation → runtime session; for a `claude` or `codex` agent also the runtime's note of the session — `resume_id` (the id the runtime resumes it by), `session_mode` (the mode a client chose, `runtime.session_control`) and `resume_noted_at` (when the id was last noted), empty for the rest; fields of the session document on MongoDB, columns from revision `0002` on the relational store |
 | `pending_interactions` | widgets awaiting a click (one-shot) |
 | `pending_forms` | modal forms awaiting a submit |
 | `held_cards` | confirmation cards a conversation holds on a gateway outside any turn of that gateway's (raised on another gateway), until their verdict |

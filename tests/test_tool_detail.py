@@ -43,7 +43,7 @@ class _Working:
     def __init__(self) -> None:
         self.asked: list[Any] = []
 
-    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
+    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None, as_command=False):
         self.asked.append(deltas)
         assert on_event is not None
         on_event(PlanUpdated((PlanEntry("Change a.txt", "in_progress", "high"),)))

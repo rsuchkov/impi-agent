@@ -146,6 +146,27 @@ After that same update a `ws` agent **starts every conversation afresh once**:
 its session keys changed shape. That is expected, not a lost volume — the
 agent-containers skill's "forgot everything" diagnosis does not apply.
 
+After the update to v0.72.0 every ongoing **`claude` or `codex`
+conversation starts a fresh runtime session once**: which ACP session a
+conversation is used to be noted in
+`{DATA_DIR}/sessions/<agent>/<conversation>/acp-session.json`, and is now
+noted in the store, on the conversation's record (`resume_id`,
+`session_mode`, `resume_noted_at`; revision `0002` on the relational store, fields of
+the session document on MongoDB). The file is no longer read; the chat's
+history is replayed as for a new conversation. Expected, once, not a fault.
+The runtime's transcript of the old session stays in the agent's home
+(`{DATA_DIR}/homes/<agent>/claude/` or `…/codex/`): no note names it any
+more, so nothing the engine does — a reset, retention, `impi sessions
+delete` — deletes it; it goes only by hand (the old `acp-session.json`,
+while it is still there, names its id).
+The same happens to such conversations whenever the inventory is lost or
+switched (a pi conversation still resumes from its files). Every turn
+starting afresh is something else: `agent <a>: session <id> of conversation
+<id> was not noted (…); a later process starts afresh` (WARNING) — the store
+refused the write; a read failure of the note when the session opens fails
+the turn. Going back to v0.71 takes, with the engine stopped, `impi store
+migrate --to 0001` on the relational store first (nothing on MongoDB).
+
 **An agent on one of the other runtimes** (there are three: pi, `claude` —
 Claude Code through its ACP adapter — and `codex`, below; the default runtime
 is pi, or what `DEFAULT_RUNTIME` says) is
@@ -406,7 +427,8 @@ that lost crucible's command: reinstall the engine.
   days`, and only idle ones go. Memory lives under `{DATA_DIR}/sessions/<agent>/`
   (`pi-sessions/` before v0.62.0 — moved at the first start, the log says
   `moved conversation memory from … to …`); a `claude` or `codex` agent keeps
-  only a note of its session there, the transcript itself in its home
+  nothing under `sessions/<agent>/` — the note of its session is on the
+  conversation's record in the store, the transcript itself in its home
   (`{DATA_DIR}/homes/<agent>/claude/` or `…/codex/`); an agent in a container of its own,
   in that container's volume — `impi sessions list` says `memory=yes|no` for
   each, or `unknown` with why when the container does not answer.
@@ -625,6 +647,55 @@ an `I stopped here: …` note (section 2). Log lines:
   The agent does not start; `impi health` says why, and a reload keeps the
   profile that ran.
 
+**A built-in ran without a card, or the allowlist did not stop it, on
+`claude`/`codex` — check `runtime.session_control`.** With it on, a client
+may put the session in one of the runtime's modes that does not ask the
+engine (`acceptEdits`, `auto`, `bypassPermissions` on `claude`;
+`workspace-write`, `agent`, `agent-full-access` on `codex`), and then
+`runtime.confirm` and the refusals of a write into the home or of one naming
+no file stand before none of its built-ins' calls — only confinement does.
+On `codex` the allowlist neither, for writes: its patch tool is always
+there, so an agent allowed neither `edit` nor `write` writes in such a mode;
+a `claude` session has only the built-ins `runtime.tools` names, in every
+mode, so on `claude` a built-in outside the allowlist running is not this. Not a fault of the gate: the cost of the setting
+(`$IMPI_ROOT/docs/creating-agents.md` "What turning it on costs"). Log lines:
+
+- `agent <a>: conversation <id> is in mode '<mode>' (<how>), in which the
+  runtime does not ask the engine before it acts: …` (WARNING) — every time a
+  session enters such a mode; `<how>` is `chosen by a client`, `restored in a
+  new process` (remembered for the conversation, put back after a reap, a
+  reload or a restart) or `the runtime's own change`.
+- `agent <a>: conversation <id> put in mode '<mode>' by a client` / `… put
+  back in mode '<mode>'` (INFO).
+- `… was in mode '<mode>', which the runtime no longer offers; it stays in
+  '<current>'`, `… could not be put back in mode '<mode>' (…); it stays in
+  '<current>'` (WARNING) — the remembered mode was not restored.
+- `agent <a>: mode '<mode>' of conversation <id> was not noted (…); a later
+  process starts without it` (WARNING) — the store refused the write.
+- `agent turn for <session> hands the runtime its own command '/<name>'`
+  (INFO) — a person's `/` message went to the runtime as written.
+- `agent <a>: a prompt starting with '/' would be the program's own command,
+  not a message to the model; refused (runtime.session_control is off)` — a
+  scheduled `prompt` task starting with `/` on an agent with the setting off;
+  `… refused (not handed as a person's command)` — the same with the setting
+  on: a task's prompt is never a person's command.
+
+The `<id>` in these lines is the runtime session id, `<agent>--<conversation>`:
+the conversation is the part after `--`, as `impi sessions list` shows it (an
+id the engine had to clean carries a digest — look it up in that list).
+
+To put a conversation back: a client sets an asking mode (`default` on
+`claude`, `read-only` on `codex`), or reset the conversation (`impi sessions
+delete <agent> <conversation>`), which forgets the remembered mode. The live
+process keeps the mode until it ends: a turn running meanwhile finishes in
+it, and the idle process is ended by the conversation's next turn — or sooner
+by `impi reload` or the idle reaper. To stop it for the agent: take
+`session_control` out of `agent.yaml` and reload — each process restarts at
+its next turn in the mode that asks, and a remembered mode is not put back
+while the setting is off. A `pi` agent with the setting is not started:
+`runtime.session_control: this runtime has no session modes or commands of
+its own to hand a client …`.
+
 And from the session check:
 
 - `session required` — the call named no session at all. Every process the
@@ -806,7 +877,13 @@ is protocol 1 again); `not_found` — the card was answered, retired, or its
 turn is over; `not_available` — a form, or interactivity is off on the engine;
 `validation` —
 a bad field; `not_admitted` (or the application's own code) — the admission
-refused the click, the card stays live; `cwd_not_allowed` — the message named
+refused the click, the card stays live; on a `set_mode` frame
+`session_control_off` (the profile does not say `runtime.session_control:
+true`), `no_session` (no live session of the conversation on this engine: run
+a turn first — also when it is live on another replica), `unknown_mode` (the
+runtime does not offer it; the `session_modes` event lists what it does),
+`mode_not_set` (the runtime refused) — an http caller's `POST …/mode` gets
+`409`/`409`/`422`/`502` with the same codes; `cwd_not_allowed` — the message named
 a working folder (`cwd`) and the service has no `WS_SERVICE_ROOTS__<NAME>`;
 `cwd_refused` — the folder is not absolute, missing, not a directory, or
 outside the roots after links are resolved (the message is not delivered).
@@ -833,6 +910,18 @@ frames.
 
 For a slash command specifically, the **chat-commands** skill has the log-line
 table (token mismatch, unresolvable default, no live presence, nothing at all).
+
+**A runtime's `/command` typed in a chat did nothing** (a `claude`/`codex`
+agent with `runtime.session_control` on): Slack and Mattermost take a message
+starting with `/` as their own slash command, answer one they do not know
+themselves and never deliver it — `/status` may even be the platform's own.
+Nothing is in the engine log because nothing arrived. A runtime command
+reaches the agent from a chat only where the platform delivers the text; from
+ws and http it always does. A `/` the engine does see reaches the model as
+text when it is in a batch of several messages, carries a file, is an engine
+or reaction command, comes from another agent, or is the conversation's first
+message (or the first after the runtime lost its memory) — and always with
+the setting off.
 
 ## 5. A scheduled task did not run
 

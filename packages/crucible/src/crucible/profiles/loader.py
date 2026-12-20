@@ -353,6 +353,9 @@ class FsProfileStore:
                 thinking = check_thinking_level(str(runtime["thinking"]))
             except ValueError as exc:
                 raise ProfileError(f"{manifest}: runtime.thinking: {exc}") from exc
+        session_control = runtime.get("session_control", False)
+        if not isinstance(session_control, bool):
+            raise ProfileError(f"{manifest}: runtime.session_control must be true or false")
         system_prompt_mode = SYSTEM_PROMPT_OVERRIDE
         if runtime.get("system_prompt") is not None:
             try:
@@ -395,6 +398,7 @@ class FsProfileStore:
             trusted_agents=trusted_agents,
             delegation_session=delegation_session,
             budget=budget,
+            session_control=session_control,
         )
 
     def _runtime_kind(self, runtime: dict, manifest: Path) -> str:

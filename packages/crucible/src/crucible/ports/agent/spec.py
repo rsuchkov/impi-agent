@@ -231,6 +231,11 @@ class AgentSpec:
     delegation_session: str = DELEGATION_SESSION_PER_TASK
     # What it may spend at the model (``runtime.budget``); none by default.
     budget: Budget = Budget()
+    # Whether a client may choose the runtime's session mode and run its own
+    # commands (``runtime.session_control``, ``ports.agent.session_control``):
+    # a mode in which the runtime stops asking is one in which the engine is
+    # not asked either. Off by default; a runtime without modes refuses it.
+    session_control: bool = False
 
     def trust_in(self, name: str) -> TrustedAgent | None:
         """What this agent hands ``name`` of the person's, or None: not trusted."""

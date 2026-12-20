@@ -4,8 +4,9 @@ when an application starts a conversation over).
 
 Deletes all of a conversation in one motion — the inventory row, the runtime's
 memory (what it keeps in `{session_dir}/{agent}/{runtime_session_id}/`, as
-``runtimes.common.memory.conversation_memory_dir`` spells it, and, given how
-the application's runtimes forget, what they keep elsewhere), the files it
+``runtimes.common.memory.conversation_memory_dir`` spells it, a runtime's note
+of the session it resumes, kept on the row, and, given how the application's
+runtimes forget, what they keep elsewhere), the files it
 received, and the conversations the agents it asked keep for it (an agent with
 ``delegation_session: per_conversation`` runs this conversation's tasks under
 ``per_conversation_key``). Deleting only one part silently resets or orphans
@@ -29,6 +30,7 @@ from collections.abc import Awaitable, Callable
 
 from crucible.attachments import AttachmentStore
 from crucible.config import Settings, load_settings
+from crucible.ports.agent.session_notes import SessionNotes
 from crucible.ports.delegation import per_conversation_key
 from crucible.runtimes.common.memory import forget_conversation_memory, memory_kept
 from crucible.session_retention import ForgetMemory, purge_idle
@@ -44,17 +46,23 @@ KeptElsewhere = Callable[[str], Awaitable[frozenset[str] | None]]
 
 
 class _Memory:
-    """Whether a conversation's memory is kept: the files here, or what the
-    application says is kept elsewhere — asked once per agent."""
+    """Whether a conversation's memory is kept: the files here, a runtime's
+    note in the store of the session it resumes, or what the application says
+    is kept elsewhere — asked once per agent."""
 
-    def __init__(self, settings: Settings, kept_elsewhere: KeptElsewhere | None) -> None:
+    def __init__(self, settings: Settings, notes: SessionNotes, kept_elsewhere: KeptElsewhere | None) -> None:
         self._settings = settings
+        self._notes = notes
         self._kept_elsewhere = kept_elsewhere
         self._asked: dict[str, frozenset[str] | None | Exception] = {}
 
     async def kept(self, record: SessionRecord) -> bool | None:
         """None when the place that keeps it does not answer."""
-        here = memory_kept(self._settings.resolved_session_dir, record.agent, record.runtime_session_id)
+        note = await self._notes.session_note(record.agent, record.runtime_session_id)
+        # A note of a mode alone resumes nothing: the session's id is the memory.
+        here = memory_kept(self._settings.resolved_session_dir, record.agent, record.runtime_session_id) or (
+            note is not None and bool(note.resume_id)
+        )
         if self._kept_elsewhere is None:
             return here
         if record.agent not in self._asked:
@@ -104,7 +112,7 @@ async def cmd_list(
     if not records:
         print("no sessions")
         return
-    memory = _Memory(settings, kept_elsewhere)
+    memory = _Memory(settings, store, kept_elsewhere)
     unknown: set[str] = set()
     for r in records:
         kept = await memory.kept(r)
@@ -133,7 +141,7 @@ async def cmd_delete(
     if record is None:
         print(f"not found: {args.agent}/{args.conversation_id}")
         return 1
-    memory = _Memory(settings, kept_elsewhere)
+    memory = _Memory(settings, store, kept_elsewhere)
     try:
         said = await _forget_memory(settings, record, forget, memory)
     except Exception as exc:  # noqa: BLE001 - said to the operator, the row kept for another try

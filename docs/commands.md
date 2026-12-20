@@ -27,6 +27,13 @@ thread runs in that thread's session.
 (`/summarize the last hour`) arrives as the message, and the agent's `SYSTEM.md`
 says what to do with it. One mechanism, any number of commands.
 
+A command registered this way is the engine's, and reaches the model as
+text even on an agent that hands its runtime's own commands to people
+(`runtime.session_control`, [creating-agents.md](creating-agents.md#the-runtimes-modes-and-commands-runtimesession_control)).
+Those are a different thing: a person's message that starts with `/`, which
+a chat platform takes for one of its own slash commands and, not knowing it,
+does not deliver.
+
 ## Panels, and asking for one in plain language
 
 A few words are answered by the engine itself rather than by an agent — the skill

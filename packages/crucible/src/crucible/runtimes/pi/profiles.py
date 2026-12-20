@@ -91,12 +91,18 @@ def build_pi_profile(spec: AgentSpec) -> PiProfile:
     agnostic. Per-agent env (tool token/manifest) is layered on at the
     composition root, not here. A spec naming ``codemode`` raises ValueError
     (see ``CODEMODE``), and so does one asking about the calls of a tool that
-    is not one of pi's built-ins (``runtime.confirm``)."""
+    is not one of pi's built-ins (``runtime.confirm``) or one handing a client
+    session modes this runtime has not (``runtime.session_control``)."""
     named = {*spec.tools, *(name for _, names in (*spec.tools_by_gateway, *spec.tools_by_credential) for name in names)}
     if CODEMODE in named:
         raise ValueError(
             f"agent {spec.name}: {CODEMODE} is not offered — a program that calls the agent's tools "
             "is the engine's run_python, which every runtime has and which keeps a program to tools that only read"
+        )
+    if spec.session_control:
+        raise ValueError(
+            f"agent {spec.name}: runtime.session_control: this runtime has no session modes or commands of its own "
+            "to hand a client (leave it out, or run the agent on a runtime that has them)"
         )
     not_builtin = [name for name in spec.builtins_to_confirm if not is_builtin(name)]
     if not_builtin:

@@ -9,9 +9,16 @@ from pathlib import Path
 
 import pytest
 
+from crucible.ports.agent.session_control import (
+    MODE_REFUSED_NO_SESSION,
+    MODE_REFUSED_OFF,
+    ModeRefused,
+)
+from crucible.ports.chat.types import KIND_DM
 from crucible.ports.entitlement import ModelNotAllowed
 from crucible.runtimes.acp import AcpProfile, AcpRuntime
 from crucible.runtimes.common.memory import conversation_memory_dir
+from crucible.runtimes.common.session_notes import InMemorySessionNotes
 from crucible.runtimes.pi.errors import PiHostError
 from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.runtime import PiRuntime
@@ -111,9 +118,14 @@ async def test_a_question_about_an_agent_goes_to_its_runtime_and_a_live_turn_to_
     app = build_app(_settings(tmp_path))
     try:
         assert isinstance(app.runtime, RuntimeRouter)
-        assert not app.runtime.has_memory("coder", "coder--c1") and app.runtime.memory_updated_at("coder", "coder--c1") is None
-        # Nothing to forget: the adapter is not started for it, the note goes.
+        assert not await app.runtime.has_memory("coder", "coder--c1") and await app.runtime.memory_updated_at("coder", "coder--c1") is None
+        # The adapter's session is noted in the application's store, on the conversation's record.
+        record, _ = await app.sessions.get_or_create("coder", "dm", "c1", KIND_DM)
+        await app.sessions.note_resume_id("coder", record.runtime_session_id, "sess-1")
+        assert await app.runtime.has_memory("coder", "coder--c1") and await app.runtime.memory_updated_at("coder", "coder--c1")
+        # Nothing to forget on the adapter's side — it is not installed here — and the note goes.
         await app.runtime.reset("coder", "coder--c1")
+        assert await app.sessions.session_note("coder", "coder--c1") is None
         assert await app.runtime.drop_agent_sessions("coder") == 0
         assert await app.runtime.drop_session("coder", "coder--c1") is False
         assert await app.runtime.drop_session("assistant", "assistant--c1") is False
@@ -161,6 +173,34 @@ async def test_an_agent_asking_for_what_its_runtime_has_not_is_not_started(tmp_p
         assert [unit.spec.name for unit in app.units] == ["assistant"]
         assert "agent coder is not started: agent coder: runtime.loop_guard is not available on this runtime" in caplog.text
         assert "runtime.thinking 'minimal' is not available on this runtime" in caplog.text
+    finally:
+        await _close(app)
+
+
+async def test_session_control_is_refused_on_pi_and_answered_by_each_agents_driver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("AGENTS_MM_TOKEN__CODER", "coder-token")
+    monkeypatch.setenv("AGENTS_MM_TOKEN__PIPER", "piper-token")
+    settings = _settings(tmp_path, {
+        "assistant": ASSISTANT_YAML, "coder": CODER_YAML + "  session_control: true\n",
+        "piper": ASSISTANT_YAML.replace("name: assistant", "name: piper") + "  session_control: true\n",
+    })
+    app = build_app(settings)
+    try:
+        assert isinstance(app.runtime, RuntimeRouter)
+        units = {unit.spec.name: unit for unit in app.units}
+        assert set(units) == {"assistant", "coder"}
+        assert "agent piper is not started" in caplog.text and "this runtime has no session modes" in caplog.text
+        coder, assistant = units["coder"].flow.profile, units["assistant"].flow.profile
+        assert isinstance(coder, AcpProfile) and coder.session_control
+        assert app.runtime.passes_commands(coder) and not app.runtime.passes_commands(assistant)
+        # Asked of the agent's driver: no live session of the coder's, no modes on pi.
+        with pytest.raises(ModeRefused) as no_session:
+            await app.runtime.set_mode("coder", "coder--c1", "acceptEdits")
+        with pytest.raises(ModeRefused) as on_pi:
+            await app.runtime.set_mode("assistant", "assistant--c1", "acceptEdits")
+        assert no_session.value.code == MODE_REFUSED_NO_SESSION and on_pi.value.code == MODE_REFUSED_OFF
     finally:
         await _close(app)
 
@@ -251,8 +291,35 @@ async def test_an_agent_is_asked_of_the_runtime_it_runs_on_when_a_reload_could_n
         unit = next(u for u in app.units if u.spec.name == "assistant")
         assert isinstance(unit.flow.profile, PiProfile)  # kept its config
         assert isinstance(app.runtime.driver_for("assistant"), PiRuntime)
-        assert app.runtime.has_memory("assistant", "assistant--c1") is True
-        assert app.runtime.memory_updated_at("assistant", "assistant--c1") is not None
+        assert await app.runtime.has_memory("assistant", "assistant--c1") is True
+        assert await app.runtime.memory_updated_at("assistant", "assistant--c1") is not None
+    finally:
+        await _close(app)
+
+
+async def test_a_reset_on_another_runtime_forgets_the_session_note_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A claude agent's conversation noted in the store, the agent moved to
+    pi and its conversation reset there, the agent moved back: nothing is
+    resumed — pi keeps no note, so the router forgets it."""
+    monkeypatch.setenv("AGENTS_MM_TOKEN__CODER", "coder-token")
+    settings = _settings(tmp_path)
+    app = build_app(settings)
+    manifest = Path(settings.agents_path) / "agents" / "coder" / "agent.yaml"
+    try:
+        assert isinstance(app.runtime, RuntimeRouter)
+        record, _ = await app.sessions.get_or_create("coder", "dm", "c1", KIND_DM)
+        await app.sessions.note_resume_id("coder", record.runtime_session_id, "sess-1")
+        manifest.write_text(ASSISTANT_YAML.replace("name: assistant", "name: coder"))
+        await app.reloader.reload({})
+        assert isinstance(app.runtime.driver_for("coder"), PiRuntime)
+        await app.runtime.reset("coder", record.runtime_session_id)
+        manifest.write_text(CODER_YAML)
+        await app.reloader.reload({})
+        assert isinstance(app.runtime.driver_for("coder"), AcpRuntime)
+        assert await app.sessions.session_note("coder", record.runtime_session_id) is None
+        assert not await app.runtime.has_memory("coder", record.runtime_session_id)
     finally:
         await _close(app)
 
@@ -261,12 +328,16 @@ async def test_outside_the_engine_a_conversation_is_forgotten_the_way_its_runtim
     settings = _settings(tmp_path)
     specs = {spec.name: spec for spec in _specs(settings)}
     assert {name: spec.runtime for name, spec in specs.items()} == {"assistant": "pi", "coder": "claude"}
-    forget = memory_forgetter(settings, spec_of=specs.get)
+    notes = InMemorySessionNotes()
+    forget = memory_forgetter(settings, spec_of=specs.get, session_notes=notes)
     memory = settings.resolved_session_dir / "assistant" / "assistant--c1" / "2026-01-01T00-00_assistant--c1.jsonl"
     memory.parent.mkdir(parents=True)
     memory.write_text("{}")
+    await notes.note_resume_id("assistant", "assistant--c1", "sess-0")
     await forget("assistant", "assistant--c1")
     assert not memory.exists()
+    # A note an adapter's driver wrote before the agent moved to pi goes too.
+    assert await notes.session_note("assistant", "assistant--c1") is None
     # The adapter's conversation: nothing noted for it, so nothing is asked of a
     # process — and what pi kept there before the agent moved goes with the
     # directory.
@@ -275,6 +346,12 @@ async def test_outside_the_engine_a_conversation_is_forgotten_the_way_its_runtim
     (note / "2026-01-01T00-00_coder--c1.jsonl").write_text("{}")
     await forget("coder", "coder--c1")
     assert not note.exists()
+    # One the store notes a session of: the adapter is asked (here it is not
+    # installed, which is said), and the note goes whatever it answered.
+    await notes.note_resume_id("coder", "coder--c2", "sess-1")
+    await notes.note_session_mode("coder", "coder--c2", "acceptEdits")
+    await forget("coder", "coder--c2")
+    assert await notes.session_note("coder", "coder--c2") is None
 
 
 def test_the_runtime_word_is_read_live_from_the_specs() -> None:
@@ -377,7 +454,7 @@ async def test_outside_the_engine_an_agent_in_its_own_container_is_asked_what_it
         kept_elsewhere = kept_elsewhere_lookup(settings)
         assert await kept_elsewhere("assistant") == {"assistant--c1"}
         assert await kept_elsewhere("coder") is None
-        await memory_forgetter(settings, spec_of=specs.get)("assistant", "assistant--c1")
+        await memory_forgetter(settings, spec_of=specs.get, session_notes=InMemorySessionNotes())("assistant", "assistant--c1")
         assert not (relay_sessions / "assistant--c1").exists()
         assert await kept_elsewhere("assistant") == frozenset()
     finally:
@@ -396,7 +473,7 @@ async def test_outside_the_engine_a_removed_agents_conversations_are_forgotten(
         monkeypatch.setenv(f"AGENTS_HOST_URL__{agent}", nobody)
     settings = _settings(tmp_path, agent_hosts_enabled=True)
     specs = {spec.name: spec for spec in _specs(settings)}
-    forget = memory_forgetter(settings, spec_of=specs.get)
+    forget = memory_forgetter(settings, spec_of=specs.get, session_notes=InMemorySessionNotes())
     gone = conversation_memory_dir(settings.resolved_session_dir, "gone", "gone--c1")
     gone.mkdir(parents=True)
     (gone / "2026-01-01_gone--c1.jsonl").write_text("{}")
@@ -479,7 +556,7 @@ def test_a_codex_agent_with_a_container_of_its_own_is_not_started(
 async def test_outside_the_engine_a_codex_conversation_is_forgotten_on_its_adapter(tmp_path: Path) -> None:
     settings = _settings(tmp_path, {"scribe": SCRIBE_YAML})
     specs = {spec.name: spec for spec in _specs(settings)}
-    forget = memory_forgetter(settings, spec_of=specs.get)
+    forget = memory_forgetter(settings, spec_of=specs.get, session_notes=InMemorySessionNotes())
     note = settings.resolved_session_dir / "scribe" / "scribe--c1"
     note.mkdir(parents=True)
     (note / "leftover.jsonl").write_text("{}")

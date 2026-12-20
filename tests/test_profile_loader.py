@@ -435,6 +435,19 @@ def test_runtime_confirm_names_tools_the_agent_has_once_each(tmp_path: Path) -> 
             spec_of(block, name=f"bad{n}")
 
 
+def test_runtime_session_control_is_off_unless_said_and_a_yes_or_no(tmp_path: Path) -> None:
+    def spec_of(block: str, name: str):
+        root = tmp_path / name
+        _write_agent(root, name, f"name: {name}\nrole: r\nruntime:\n" + block)
+        return FsProfileStore(root, library=None).get(name)
+
+    assert spec_of("  tools: [read]\n", "a1").session_control is False
+    assert spec_of("  session_control: true\n", "a2").session_control is True
+    for n, value in enumerate(("yes-please", "1", "[true]")):
+        with pytest.raises(ProfileError, match="runtime.session_control must be true or false"):
+            spec_of(f"  session_control: {value}\n", f"bad{n}")
+
+
 def test_models_a_conversation_may_run_on_and_the_tools_by_credential(tmp_path: Path) -> None:
     from crucible.ports.agent.spec import ModelOption
 

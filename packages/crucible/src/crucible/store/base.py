@@ -2,8 +2,11 @@
 
 The id is derived, never invented: ``<agent>--<conversation_id>``, coerced to the
 runtime's allowed alphabet. Deterministic derivation means a lost DB still resumes
-runtime-side memory from disk — the DB only exists so humans (and the cleanup CLI)
-can enumerate what sessions exist. The runtime applies the same coercion
+runtime-side memory kept on disk under that id — for that memory the DB is
+inventory, so humans (and the cleanup CLI) can enumerate what sessions exist. A
+runtime that keeps the transcript itself and resumes it by an id of its own has
+that id noted on the record (``SessionNoteStore``): with the DB lost, its
+conversations start a fresh session of the runtime. The runtime applies the same coercion
 defensively when it starts a session; ``tests/test_session_store.py`` pins the
 agreement so the two never drift.
 """
@@ -17,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol, runtime_checkable
 
+from crucible.ports.agent.session_notes import SessionNotes
 from crucible.ports.chat.directory import AgentInfo
 from crucible.ports.chat.types import KIND_DM
 from crucible.ports.held_cards import HeldCards
@@ -201,6 +205,14 @@ class InteractionRecord:
 class OwedNoticeStore(OwedNotices, Protocol):
     """Notices a conversation is owed on a gateway nobody reads between turns,
     kept with the inventory so every replica owes the same."""
+
+
+class SessionNoteStore(SessionNotes, Protocol):
+    """A runtime driver's notes of conversations' sessions
+    (``ports.agent.session_notes``), kept on the conversation's record: a
+    runtime session id the store holds no conversation for is noted nowhere
+    (its later process resumes nothing), and deleting the record takes its
+    note with it."""
 
 
 class HeldCardStore(HeldCards, Protocol):
@@ -1052,6 +1064,7 @@ class SessionStore(Protocol):
 
 class Store(
     SessionStore,
+    SessionNoteStore,
     InteractionStore,
     HeldCardStore,
     OwedNoticeStore,

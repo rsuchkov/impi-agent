@@ -352,6 +352,93 @@ outcome one of `allowed`, `denied`, `unanswered`, `no_approver`,
   cancelled` — someone stopped the turn while the card was up; the card was
   withdrawn.
 
+## The agent wrote without asking, or a card never came (`runtime.session_control`)
+
+A `claude` or `codex` agent with `runtime.session_control: true` can be put
+by a client in one of the runtime's modes that does not ask the engine —
+`acceptEdits`, `auto`, `bypassPermissions` on `claude`; `workspace-write`,
+`agent`, `agent-full-access` on `codex`. In such a mode the runtime runs its
+built-ins without a permission request: `runtime.confirm` and the refusals
+of a write into the home or of one naming no file stand before none of them,
+only confinement does — and on `codex` the allowlist neither, for writes:
+its patch tool is always there, so an agent allowed neither `edit` nor
+`write` writes all the same (a `claude` session has only the built-ins
+`runtime.tools` names, in every mode)
+([creating-agents.md](creating-agents.md#what-turning-it-on-costs)). Look in
+the engine log for the WARNING:
+
+```
+agent <name>: conversation <id> is in mode '<mode>' (<how>), in which the runtime does not ask the engine before it acts: …
+```
+
+`<how>` says how it got there: `chosen by a client` (a `set_mode` frame, a
+`POST …/mode`), `restored in a new process` (a client chose it earlier; the
+mode is remembered for the conversation and put back after a reap, a reload or
+a restart) or `the runtime's own change`. The `<id>` is the runtime session
+id, `<agent>--<conversation>`: the conversation is the part after `--`, as
+`impi sessions list` shows it (an id the engine had to clean of other
+characters carries a digest after it — look it up in that list). An INFO line
+`agent <name>: conversation <id> put in mode '<mode>' by a client` (or `put
+back in mode …`) comes beside it.
+
+- To put the conversation back: a client sets an asking mode (`default` on
+  `claude`, `read-only` on `codex`), or reset the conversation (`impi sessions
+  delete <agent> <conversation>`), which forgets the remembered mode. The
+  process the engine has live for the conversation keeps the mode until it
+  ends: a turn running meanwhile finishes in it, and the idle process is
+  ended by the conversation's next turn (the engine finds no record of the
+  conversation and starts over) — or sooner by `impi reload` or the idle
+  reaper.
+- To stop it for the agent: take `session_control` out of `agent.yaml` and
+  reload. Each conversation's process restarts at its next turn in the mode
+  that asks; a remembered mode is not put back while the setting is off.
+- `agent <name>: conversation <id> was in mode '<mode>', which the runtime no
+  longer offers; it stays in '<current>'` or `… could not be put back in mode
+  '<mode>' (…); it stays in '<current>'` (WARNING) — the remembered mode was
+  not restored; the session runs in the mode it opened in.
+- `agent <name>: mode '<mode>' of conversation <id> was not noted (…); a later
+  process starts without it` (WARNING) — the store refused the write; the
+  session is in the mode, the next process will not be.
+
+## A `/command` from a chat did nothing
+
+With `runtime.session_control` on, a person's message that starts with `/`
+goes to a `claude` or `codex` agent as the runtime's command — but only if
+it reaches the engine. Slack and Mattermost take such a message as their own
+slash command: one they do not know they answer themselves and never
+deliver, and `/status` may be the
+platform's own. Nothing about it is in the engine log, because nothing
+arrived. A command reaches the agent from a chat only where the platform
+delivers the text; from a ws service or an http caller it always does. A
+`/` the engine sees but does not hand on reaches the model as text: one in a
+batch of several messages, one with a file, an engine command or a
+reaction's command, a message from another agent, the conversation's first
+message (or the first after the runtime lost its memory of it) — and every
+one with the setting off; a scheduled `prompt` task starting with `/` is
+refused. The engine log says `agent turn for <session> hands the runtime
+its own command '/<name>'` when one was handed on.
+
+## A `claude` or `codex` conversation forgot its runtime context once after upgrading
+
+Up to v0.71 the engine noted which runtime session a `claude` or `codex`
+conversation is in a file,
+`{DATA_DIR}/sessions/<agent>/<conversation>/acp-session.json`. From v0.72.0
+the note is in the store, on the conversation's record, and the file is no
+longer read: each ongoing conversation starts a fresh session of the runtime
+once, at its first turn after the upgrade. Its history in the chat is
+replayed as for a new conversation, so the agent knows what was said there,
+not what its tools did. Nothing to fix; it happens once. The runtime's
+transcript of the old session stays in the agent's home
+(`{DATA_DIR}/homes/<agent>/<runtime>/`): no note names it any more, so
+nothing the engine does — a reset, the retention sweep, `impi sessions
+delete` — deletes it. Remove it by hand if it should go (the old
+`acp-session.json`, while it is still there, names its id). A conversation
+forgetting its runtime context every turn is something else: a store note
+that cannot be written is a WARNING (`agent <name>: session <id> of
+conversation <id> was not noted (…); a later process starts afresh`), and a
+lost or switched inventory starts every such conversation afresh once as
+well ([storage.md](storage.md)).
+
 ## A reaction does nothing
 
 An emoji on a message runs a command only when that agent's own map names it
@@ -419,6 +506,13 @@ A ws service is told why in an `error` frame with a `code`
   `403 cwd_not_allowed` / `422 cwd_refused` (`HTTP_CALLER_ROOTS__<NAME>`).
 - `not_found` on an `action` — the card was answered, retired or its turn is
   over; `not_available` — a form, or the engine runs with interactivity off.
+- On a `set_mode` frame: `session_control_off` — the agent's profile does not
+  set `runtime.session_control: true`; `no_session` — no live session of the
+  conversation on this engine: run a turn first (a session live on another
+  replica answers the same); `unknown_mode` — the runtime does not offer that
+  mode in this session (the `session_modes` event lists those it does);
+  `mode_not_set` — the runtime refused. An http caller gets `409`, `409`,
+  `422` and `502` with the same codes.
 - The connection closed with code 1013 — the service read too slowly and an
   event found its outbox full (1000 frames); reconnect, say `hello`, and
   `subscribe` from the last `seq` seen. Deltas and tool output are dropped
@@ -634,8 +728,9 @@ sweeps any orphaned `pi` processes left by a previous hard kill.
 
 The inventory maps conversations to runtime session ids (it is inventory, not
 the source of truth — the runtime's own memory is: `pi`'s files under
-`{DATA_DIR}/sessions/<agent>/`, a `claude` agent's session in the adapter's
-home with the engine's note of it under the same `sessions/` path; a
+`{DATA_DIR}/sessions/<agent>/`, a `claude` or `codex` agent's session in the
+adapter's home, with the engine's note of it on the conversation's record in
+the inventory; a
 deployment from before v0.62.0 finds its `pi-sessions/` moved there at the
 first start). The commands below read whichever
 backend the deployment configured, so they answer the same whichever it is; see

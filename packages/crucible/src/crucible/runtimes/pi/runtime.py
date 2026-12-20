@@ -40,6 +40,11 @@ from crucible.ports.agent.runtime import (
     RuntimeStats,
     SessionProofs,
 )
+from crucible.ports.agent.session_control import (
+    MODE_REFUSED_OFF,
+    ModeRefused,
+    SessionModes,
+)
 from crucible.ports.agent.ui import UiBridge
 from crucible.runtimes.common.limits import TurnLimits
 from crucible.runtimes.common.memory import (
@@ -218,7 +223,7 @@ class PiRuntime:
 
     # -- public API (RuntimeControl) ----------------------------------------
 
-    def has_memory(self, agent: str, session_id: str) -> bool:
+    async def has_memory(self, agent: str, session_id: str) -> bool:
         """A live session, or memory on disk under the id the process was given.
 
         True as well when the memory is not this process's to read — the
@@ -267,13 +272,21 @@ class PiRuntime:
         for the next one (``RuntimeControl``)."""
         return await self._pool.cancel(safe_session_id(session_id))
 
+    def passes_commands(self, profile: AgentProfile) -> bool:
+        """Never: pi's own commands are not a client's to run, and a person's
+        message always reaches the model."""
+        return False
+
+    async def set_mode(self, agent: str, session_id: str, mode: str) -> SessionModes:
+        raise ModeRefused(MODE_REFUSED_OFF, f"agent {agent}: this runtime has no session modes")
+
     def stats(self) -> RuntimeStats:
         return self._pool.stats()
 
     def _files_of(self, agent: str, session_id: str) -> list[Path]:
         return session_files(Path(self._session_dir), agent, safe_session_id(session_id))
 
-    def memory_updated_at(self, agent: str, session_id: str) -> datetime | None:
+    async def memory_updated_at(self, agent: str, session_id: str) -> datetime | None:
         """The newest write to the conversation's memory on this disk — the
         session file's own time, no bookkeeping of ours. None for memory not
         here to read (a remote agent, the runtime's own directory, none yet)."""
@@ -302,7 +315,10 @@ class PiRuntime:
         cwd: str | None = None,
         images: Sequence[PromptImage] = (),
         deltas: Deltas = NO_DELTAS,
+        as_command: bool = False,
     ) -> PiResult:
+        # ``as_command`` is never asked of this driver (``passes_commands``
+        # is False): every message reaches the model.
         pi_profile = require_pi_profile(profile)
         # One spelling of the key everywhere: what the process is told, what the
         # tool server sees in a call, and what cancel()/human_wait() are given.

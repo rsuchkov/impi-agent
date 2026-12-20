@@ -54,6 +54,12 @@ from crucible.ports.agent.events import (
     ToolStarted,
 )
 from crucible.ports.agent.runtime import NO_DELTAS, TokenUsage
+from crucible.ports.agent.session_control import (
+    MODE_REFUSED_OFF,
+    ModeRefused,
+    SessionModes,
+    reads_as_command,
+)
 from crucible.ports.attachments import FileKeeper, ReceivedFiles
 from crucible.ports.chat.client import ChatClient, ConversationView, WhisperedNotices
 from crucible.ports.chat.context import ContextSource, HistorySource
@@ -101,6 +107,7 @@ from crucible.store.base import (
     SessionStore,
     UsageRecord,
     UsageStore,
+    derive_runtime_session_id,
     gateway_addresses,
     with_gateway_address,
 )
@@ -726,6 +733,10 @@ class AgentFlow:
         own — or the runtime cannot take it: the caller makes a turn of it."""
         if msg.attachments or self._control is None:
             return None
+        if reads_as_command(msg.text) and self._control.passes_commands(self._profile):
+            # The runtime's own command is a turn of its own, never words
+            # put to the turn running.
+            return None
         key = self._keying.key(self._agent_name, msg)
         facts = self._active.get(key)
         if facts is None or not facts.runtime_session_id or msg.user_id != facts.user_id:
@@ -821,6 +832,38 @@ class AgentFlow:
                     "interrupted" if cancelled else "nothing was running")
         return TurnStop.STOPPED if cancelled else TurnStop.NOTHING_RUNNING
 
+    async def set_mode(self, conversation_id: str, mode: str) -> SessionModes:
+        """Put the conversation's runtime session in ``mode`` (``ModeSetter``),
+        the conversation named by its key; the runtime remembers it for the
+        conversation. Raises ``ModeRefused`` — the agent's profile hands no
+        mode to a client, the runtime offers no such mode, or no session of
+        the conversation is live."""
+        if self._control is None:
+            raise ModeRefused(MODE_REFUSED_OFF, f"agent {self._agent_name}: its runtime cannot be told a mode here")
+        modes = await self._control.set_mode(
+            self._agent_name, derive_runtime_session_id(self._agent_name, conversation_id), mode,
+        )
+        logger.info("conversation %s/%s: mode %r set by request", self._agent_name, conversation_id, mode)
+        return modes
+
+    def _command_of(self, msgs: list[IncomingMessage], profile: AgentProfile) -> str:
+        """The runtime's own command a turn hands it as written, or "": a
+        batch of one message — a person's, typed: not made by the engine or
+        another agent, carrying no file and no schema for the answer — that
+        reads as a command, on a profile whose runtime passes commands. Any
+        other message reaches the model with its speaker line, a ``/`` and all
+        — and so does a command on the conversation's first turn (the
+        caller's to decide)."""
+        if len(msgs) != 1 or self._control is None:
+            return ""
+        msg = msgs[0]
+        if (
+            msg.synthetic or msg.engine_started or msg.is_from_bot or msg.event is not None or msg.attachments
+            or msg.output_schema is not None or not reads_as_command(msg.text)
+        ):
+            return ""
+        return msg.text.strip() if self._control.passes_commands(profile) else ""
+
     async def _end_stopped(
         self, anchor: IncomingMessage, chat: ChatClient, facts: _TurnFacts, text: str,
     ) -> TurnOutcome:
@@ -914,7 +957,7 @@ class AgentFlow:
         # replaying the history then is what keeps the conversation one.
         first_turn = created or (
             self._control is not None
-            and not self._control.has_memory(self._agent_name, record.runtime_session_id)
+            and not await self._control.has_memory(self._agent_name, record.runtime_session_id)
         )
         # On a later turn, last_active is still the PREVIOUS turn's end (touch()
         # runs after the turn, and get_or_create doesn't refresh it) — exactly the
@@ -926,7 +969,7 @@ class AgentFlow:
         # catch-up is the platform's alone.
         since = None if first_turn else _parse_iso(record.last_active)
         memory_at = (
-            self._control.memory_updated_at(self._agent_name, record.runtime_session_id)
+            await self._control.memory_updated_at(self._agent_name, record.runtime_session_id)
             if self._control is not None and not first_turn
             else None
         )
@@ -948,16 +991,28 @@ class AgentFlow:
             facts.notice = NOTICE_MODEL_NOT_ALLOWED
             await chat.post_notice(anchor.ref, MODEL_NOT_ALLOWED_MESSAGE, code=NOTICE_MODEL_NOT_ALLOWED)
             return TurnOutcome.ERROR
-        images, held_back = await self._inline_images(fresh)
-        prompt = await self._render_prompt(
-            fresh, chat, first_turn=first_turn, since=since, cut_short=record.cut_short,
-            memory_at=memory_at, held_back=held_back,
-            can_read_messages=self._can_read_messages is not None and self._can_read_messages(record.runtime_session_id),
-        )
-        if record.cut_short:
-            # Said once: the next turn after this one starts clean.
-            await self._sessions.set_cut_short(self._agent_name, anchor.conversation_id, "")
         profile = built.profile
+        # Not on a first turn: the runtime would run the command in a session
+        # that never heard the conversation, and the history replay that
+        # keeps it one would be skipped. The message reaches the model as
+        # words, the replay with it.
+        command = "" if first_turn else self._command_of(fresh, profile)
+        if command:
+            # The runtime's own command, as the person wrote it: no speaker
+            # line, no history, no image — the runtime runs it, not the model.
+            images: list[PromptImage] = []
+            prompt = command
+            logger.info("agent turn for %s hands the runtime its own command %r", record.runtime_session_id, command.split()[0])
+        else:
+            images, held_back = await self._inline_images(fresh)
+            prompt = await self._render_prompt(
+                fresh, chat, first_turn=first_turn, since=since, cut_short=record.cut_short,
+                memory_at=memory_at, held_back=held_back,
+                can_read_messages=self._can_read_messages is not None and self._can_read_messages(record.runtime_session_id),
+            )
+            if record.cut_short:
+                # Said once: the next turn after this one starts clean.
+                await self._sessions.set_cut_short(self._agent_name, anchor.conversation_id, "")
         facts.model, facts.credential = built.model, built.credential
         # What the turn's model is called with rides on its scope: the tool
         # server lets a call through its model proxy for that account alone.
@@ -1018,7 +1073,7 @@ class AgentFlow:
             async with bound:
                 result = await self._runtime.run_stateful(
                     profile, record.runtime_session_id, prompt, images=images, on_event=observer,
-                    cwd=anchor.cwd or None, deltas=deltas,
+                    cwd=anchor.cwd or None, deltas=deltas, as_command=bool(command),
                 )
                 if anchor.output_schema is not None and not facts.stopped:
                     # Held to the shape the caller asked for: once more, with

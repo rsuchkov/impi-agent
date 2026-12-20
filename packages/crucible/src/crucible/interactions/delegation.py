@@ -636,7 +636,7 @@ class EngineDelegationService:
             session_id = derive_runtime_session_id(info.name, key)
             if await self._sessions.get_by_runtime_session(session_id) is None:
                 continue  # never asked from this conversation
-            if self._control.has_memory(info.name, session_id):  # a reset the runtime knows is pointless is skipped
+            if await self._control.has_memory(info.name, session_id):  # a reset the runtime knows is pointless is skipped
                 try:
                     await self._control.reset(info.name, session_id)
                 except AgentError as exc:

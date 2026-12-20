@@ -54,6 +54,12 @@ from crucible.ports.agent.events import (
     ToolStarted,
 )
 from crucible.ports.agent.runtime import NO_DELTAS, Deltas, EventCallback, TokenUsage
+from crucible.ports.agent.session_control import (
+    CommandsAvailable,
+    RuntimeCommand,
+    SessionMode,
+    SessionModes,
+)
 from crucible.runtimes.acp.adapters import Adapter
 from crucible.runtimes.acp.permissions import is_engine_tool, tool_name
 from crucible.runtimes.common.deltas import DeltaStretches
@@ -72,6 +78,10 @@ UPDATE_TOOL_CALL = "tool_call"
 UPDATE_TOOL_CALL_UPDATE = "tool_call_update"
 UPDATE_USAGE = "usage_update"
 UPDATE_PLAN = "plan"
+# The session's mode changed, and the adapter's own commands: about the
+# session, not the turn — they come between turns as well.
+UPDATE_CURRENT_MODE = "current_mode_update"
+UPDATE_COMMANDS = "available_commands_update"
 CALL_ENDED = ("completed", "failed")
 # The protocol's content of a call: a block of content (text), a change to a
 # file, a terminal the client runs (never here: the engine offers none).
@@ -95,6 +105,34 @@ def call_locations(call: Mapping[str, Any]) -> tuple[str, ...]:
         return ()
     paths = [str(item["path"]) for item in locations if isinstance(item, Mapping) and isinstance(item.get("path"), str) and item["path"]]
     return tuple(dict.fromkeys(paths))
+
+
+def modes_of(raw: Any) -> SessionModes | None:
+    """The modes a session's ``modes`` (on ``session/new``, ``load``,
+    ``resume``) says it has, in the port's shape; None when it says none."""
+    if not isinstance(raw, Mapping) or not raw.get("currentModeId"):
+        return None
+    offered = raw.get("availableModes")
+    available = tuple(
+        SessionMode(id=str(mode["id"]), name=str(mode.get("name") or ""), description=str(mode.get("description") or ""))
+        for mode in (offered if isinstance(offered, list) else ())
+        if isinstance(mode, Mapping) and mode.get("id")
+    )
+    return SessionModes(current=str(raw["currentModeId"]), available=available)
+
+
+def commands_of(raw: Any) -> CommandsAvailable:
+    """The commands an ``available_commands_update`` lists, in the port's shape."""
+    commands: list[RuntimeCommand] = []
+    for command in raw if isinstance(raw, list) else ():
+        if not isinstance(command, Mapping) or not command.get("name"):
+            continue
+        given = command.get("input")
+        hint = given.get("hint") if isinstance(given, Mapping) else None
+        commands.append(RuntimeCommand(
+            name=str(command["name"]), description=str(command.get("description") or ""), input_hint=str(hint or ""),
+        ))
+    return CommandsAvailable(tuple(commands))
 
 
 @dataclass

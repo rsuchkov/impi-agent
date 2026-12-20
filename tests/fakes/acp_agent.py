@@ -51,12 +51,26 @@ asks for.
                               takes no subagent sessions
     codex quota            -> a notification of the adapter's own
                               (quota/status_update), then an echo
+    /<anything>            -> the adapter's own command: "ran command: <text>",
+                              no usage, end_turn
+    write <path>           -> a Write: in a mode that asks (FAKE_ACP_MODES), asked
+                              first and written only when allowed; in one that
+                              does not, written unasked
+    mode switch <id>       -> the adapter changes the session's mode itself
+                              mid-turn (a current_mode_update), then an echo
+    mode switch child <id> -> the same on a subagent's session (child-1), with
+                              an empty command list beside
 
 Knobs, from the environment the driver hands the process (``extra_env`` in a
 test): FAKE_ACP_LOG (where every request is noted, one JSON object a line),
 FAKE_ACP_STEERING, FAKE_ACP_NO_MCP, FAKE_ACP_NO_SYSTEM_PROMPT,
 FAKE_ACP_UNAUTHENTICATED, FAKE_ACP_SESSION_UNAUTHENTICATED (a session refused
-for want of a login, as Codex's adapter refuses one), FAKE_ACP_RESUME_FAILS.
+for want of a login, as Codex's adapter refuses one), FAKE_ACP_RESUME_FAILS,
+FAKE_ACP_MODES (``claude`` or ``codex``: a session's modes as that adapter
+offers them, starting in the one the ``mode`` option or INITIAL_AGENT_MODE
+names; ``session/set_mode`` noted, answered with a current_mode_update before
+its reply), FAKE_ACP_COMMANDS (an available_commands_update just after a
+session opens, as Claude's adapter sends one).
 """
 
 import asyncio
@@ -73,8 +87,12 @@ from acp.schema import (
     AgentCapabilities,
     AgentMessageChunk,
     AgentPlanUpdate,
+    AvailableCommand,
+    AvailableCommandInput,
+    AvailableCommandsUpdate,
     ContentToolCallContent,
     Cost,
+    CurrentModeUpdate,
     DeleteSessionResponse,
     ElicitationFormSessionMode,
     ElicitationSchema,
@@ -90,6 +108,8 @@ from acp.schema import (
     ResumeSessionResponse,
     SessionCapabilities,
     SessionDeleteCapabilities,
+    SessionMode,
+    SessionModeState,
     SessionResumeCapabilities,
     SessionSystemPromptCapabilities,
     TextContentBlock,
@@ -97,6 +117,7 @@ from acp.schema import (
     ToolCallProgress,
     ToolCallStart,
     ToolCallUpdate,
+    UnstructuredCommandInput,
     Usage,
     UsageUpdate,
 )
@@ -108,6 +129,19 @@ NO_SYSTEM_PROMPT = os.environ.get("FAKE_ACP_NO_SYSTEM_PROMPT") == "1"
 UNAUTHENTICATED = os.environ.get("FAKE_ACP_UNAUTHENTICATED") == "1"
 SESSION_UNAUTHENTICATED = os.environ.get("FAKE_ACP_SESSION_UNAUTHENTICATED") == "1"
 RESUME_FAILS = os.environ.get("FAKE_ACP_RESUME_FAILS") == "1"
+MODES = os.environ.get("FAKE_ACP_MODES", "")
+COMMANDS = os.environ.get("FAKE_ACP_COMMANDS") == "1"
+# The modes each adapter offers, the first the one a session starts in, and
+# those in which it asks before a write.
+OFFERED_MODES: dict[str, list[tuple[str, str]]] = {
+    "claude": [("default", "Manual"), ("acceptEdits", "Accept edits"), ("plan", "Plan"), ("bypassPermissions", "Bypass permissions")],
+    "codex": [("read-only", "Read-only"), ("workspace-write", "Workspace access"), ("agent", "Auto review"), ("agent-full-access", "Full access")],
+}
+ASKING = {"default", "plan", "read-only"}
+FAKE_COMMANDS = [
+    AvailableCommand(name="status", description="Display session configuration."),
+    AvailableCommand(name="review", description="Review changes.", input=AvailableCommandInput(root=UnstructuredCommandInput(hint="instructions"))),
+]
 MCP_VERSION = "2026-07-28"
 VERSION_META = "io.modelcontextprotocol/protocolVersion"
 NOTED_ENV = (
@@ -137,6 +171,7 @@ class FakeAgent:
         self._conn: Any = None
         self._sessions: dict[str, dict[str, Any]] = {}
         self._requests = 0
+        self._tasks: set[asyncio.Task[None]] = set()
 
     def on_connect(self, conn: Any) -> None:
         self._conn = conn
@@ -162,6 +197,29 @@ class FakeAgent:
             field_meta={"steering": {"supported": True}} if STEERING else None,
         )
 
+    def _modes(self, session_id: str, config_options: Any) -> SessionModeState | None:
+        """The session's modes, as the adapter FAKE_ACP_MODES names offers
+        them; None without one. Its mode is the one the session was opened
+        with, as the real adapters do on a resume as well."""
+        if not MODES:
+            return None
+        offered = OFFERED_MODES[MODES]
+        asked = next((o.value for o in config_options or () if getattr(o, "config_id", "") == "mode"), None)
+        current = asked or os.environ.get("INITIAL_AGENT_MODE") or offered[0][0]
+        self._sessions[session_id]["mode"] = current
+        if COMMANDS:
+            task = asyncio.ensure_future(self._list_commands(session_id))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        return SessionModeState(
+            current_mode_id=current,
+            available_modes=[SessionMode(id=mode, name=name, description=f"{name} mode") for mode, name in offered],
+        )
+
+    async def _list_commands(self, session_id: str) -> None:
+        await asyncio.sleep(0.05)  # after the reply that opened the session
+        await self._conn.session_update(session_id=session_id, update=AvailableCommandsUpdate(available_commands=FAKE_COMMANDS))
+
     def _open(self, session_id: str, mcp_servers: Any) -> None:
         self._sessions[session_id] = {
             "servers": [
@@ -182,19 +240,19 @@ class FakeAgent:
             configOptions=dump(config_options), meta=kwargs or None, additionalDirectories=additional_directories,
         )
         self._open(session_id, mcp_servers)
-        return NewSessionResponse(session_id=session_id)
+        return NewSessionResponse(session_id=session_id, modes=self._modes(session_id, config_options))
 
     async def resume_session(self, session_id: str, cwd: str, mcp_servers: Any = None, additional_directories: Any = None, system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> ResumeSessionResponse:
         if RESUME_FAILS:
             raise RequestError.invalid_params({"sessionId": session_id, "reason": "scripted"})
         note("resume_session", sessionId=session_id, cwd=cwd, systemPrompt=dump(system_prompt), configOptions=dump(config_options), meta=kwargs or None)
         self._open(session_id, mcp_servers)
-        return ResumeSessionResponse()
+        return ResumeSessionResponse(modes=self._modes(session_id, config_options))
 
     async def load_session(self, cwd: str, session_id: str, mcp_servers: Any = None, additional_directories: Any = None, system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> LoadSessionResponse:
         note("load_session", sessionId=session_id, cwd=cwd)
         self._open(session_id, mcp_servers)
-        return LoadSessionResponse()
+        return LoadSessionResponse(modes=self._modes(session_id, config_options))
 
     async def delete_session(self, session_id: str, **kwargs: Any) -> DeleteSessionResponse:
         note("delete_session", sessionId=session_id)
@@ -207,6 +265,11 @@ class FakeAgent:
             self._sessions[session_id]["cancelled"].set()
 
     async def set_session_mode(self, session_id: str, mode_id: str, **kwargs: Any) -> None:
+        note("set_session_mode", sessionId=session_id, modeId=mode_id)
+        if mode_id not in {mode for mode, _ in OFFERED_MODES.get(MODES, [])}:
+            raise RequestError.invalid_params({"modeId": mode_id})
+        self._sessions[session_id]["mode"] = mode_id
+        await self._conn.session_update(session_id=session_id, update=CurrentModeUpdate(current_mode_id=mode_id))
         return None
 
     async def set_config_option(self, session_id: str, config_id: str, value: Any, **kwargs: Any) -> None:
@@ -241,6 +304,23 @@ class FakeAgent:
         images = [{"mimeType": b.get("mimeType"), "bytes": len(base64.b64decode(b.get("data", "")))} for b in blocks if b.get("type") == "image"]
         note("prompt", sessionId=session_id, text=text, images=images)
         session = self._sessions[session_id]
+        if text.startswith("/"):
+            await self._say(session_id, f"ran command: {text}")
+            return PromptResponse(stop_reason="end_turn")
+        if text.startswith("write "):
+            return await self._write(session_id, session, text[len("write "):].strip())
+        if text.startswith("mode switch child "):
+            # A subagent's session changing its own mode: not the conversation's.
+            mode = text[len("mode switch child "):].strip()
+            await self._conn.session_update(session_id="child-1", update=CurrentModeUpdate(current_mode_id=mode))
+            await self._conn.session_update(session_id="child-1", update=AvailableCommandsUpdate(available_commands=[]))
+            await self._say(session_id, f"child switched to {mode}")
+            return self._end()
+        if text.startswith("mode switch "):
+            session["mode"] = text[len("mode switch "):].strip()
+            await self._conn.session_update(session_id=session_id, update=CurrentModeUpdate(current_mode_id=session["mode"]))
+            await self._say(session_id, f"switched to {session['mode']}")
+            return self._end()
         if text.startswith("use tool "):
             return await self._use_tool(session_id, session, text[len("use tool "):])
         if text == "run output":
@@ -415,6 +495,33 @@ class FakeAgent:
                 return PromptResponse(stop_reason="cancelled")
             return self._end()
         raise RequestError.invalid_params({"command": command})
+
+    async def _write(self, session_id: str, session: dict[str, Any], path: str) -> PromptResponse:
+        locations = [ToolCallLocation(path=path)]
+        await self._conn.session_update(session_id=session_id, update=ToolCallStart(
+            tool_call_id="call-w", title=f"Write {path}", kind="edit", status="in_progress", locations=locations,
+            field_meta={"claudeCode": {"toolName": "Write"}},
+        ))
+        if session.get("mode", "default") in ASKING:
+            response = await self._conn.request_permission(
+                session_id=session_id,
+                tool_call=ToolCallUpdate(tool_call_id="call-w", title=f"Write {path}", kind="edit", locations=locations),
+                options=[
+                    PermissionOption(option_id="allow-once", name="Allow", kind="allow_once"),
+                    PermissionOption(option_id="reject-once", name="Reject", kind="reject_once"),
+                ],
+            )
+            outcome = dump(response.outcome)
+            note("permission", tool="Write", outcome=outcome)
+            if not (outcome.get("outcome") == "selected" and outcome.get("optionId") == "allow-once"):
+                await self._conn.session_update(session_id=session_id, update=ToolCallProgress(tool_call_id="call-w", status="failed"))
+                await self._say(session_id, f"refused {path}")
+                return self._end()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("written\n")
+        await self._conn.session_update(session_id=session_id, update=ToolCallProgress(tool_call_id="call-w", status="completed"))
+        await self._say(session_id, f"wrote {path}")
+        return self._end()
 
     async def _run_output(self, session_id: str) -> PromptResponse:
         diff = FileEditToolCallContent(path="/w/a.txt", old_text="one\n", new_text="two\n")

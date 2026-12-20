@@ -1004,10 +1004,10 @@ class _Control:
         self.unreachable = unreachable  # True: where it is kept does not answer
         self.reset_calls: list[tuple[str, str]] = []
 
-    def has_memory(self, agent: str, session_id: str) -> bool:
+    async def has_memory(self, agent: str, session_id: str) -> bool:
         return session_id in self.remembered or not self.sees
 
-    def memory_updated_at(self, agent: str, session_id: str) -> datetime | None:
+    async def memory_updated_at(self, agent: str, session_id: str) -> datetime | None:
         return None
 
     async def reset(self, agent: str, session_id: str) -> None:
@@ -1024,6 +1024,12 @@ class _Control:
 
     async def join_turn(self, session_id: str, text: str) -> bool:
         return False
+
+    def passes_commands(self, profile) -> bool:
+        return False
+
+    async def set_mode(self, agent: str, session_id: str, mode: str):
+        raise AssertionError("not asked here")
 
     def stats(self) -> RuntimeStats:
         raise AssertionError("not asked here")

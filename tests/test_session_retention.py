@@ -189,7 +189,8 @@ def test_the_applications_model_definitions_reach_the_agent_directory_once(
 
 async def test_the_list_says_whether_a_conversation_s_memory_is_kept_whatever_keeps_it(tmp_path: Path, capsys) -> None:
     """A runtime's own memory files and a runtime's note of memory kept elsewhere
-    alike: a conversation's directory holding anything is memory kept."""
+    alike: a conversation's directory holding anything is memory kept — and so
+    is a runtime's note in the store of the session it resumes."""
     import argparse
 
     from crucible.sessions_cli import cmd_list
@@ -206,12 +207,20 @@ async def test_the_list_says_whether_a_conversation_s_memory_is_kept_whatever_ke
             kept.parent.mkdir(parents=True)
             kept.write_text("{}")
         (settings.resolved_session_dir / "assistant" / emptied.runtime_session_id).mkdir(parents=True)
+        stored, _ = await store.get_or_create("assistant", "stored", "stored", KIND_DM)
+        await store.note_resume_id("assistant", stored.runtime_session_id, "sess-1")
+        # A mode a client chose, with no session id to resume: nothing kept.
+        moded, _ = await store.get_or_create("assistant", "moded", "moded", KIND_DM)
+        await store.note_session_mode("assistant", moded.runtime_session_id, "plan")
 
         await cmd_list(settings, store, argparse.Namespace(agent=None))
     finally:
         await store.close()
     said = {line.split()[2]: line.split()[-1] for line in capsys.readouterr().out.splitlines()}
-    assert said == {"files": "memory=yes", "noted": "memory=yes", "bare": "memory=no", "emptied": "memory=no"}
+    assert said == {
+        "files": "memory=yes", "noted": "memory=yes", "bare": "memory=no", "emptied": "memory=no", "stored": "memory=yes",
+        "moded": "memory=no",
+    }
 
 
 async def test_deleting_a_conversation_by_hand_takes_its_manifest_too(tmp_path: Path, capsys) -> None:

@@ -210,6 +210,12 @@ class SessionPool[S: RuntimeSession]:
         """A live session for ``key``."""
         return key in self._sessions
 
+    def live(self, key: str) -> S | None:
+        """The live session of ``key``, if one is: for a word to it from
+        outside its turns, which neither waits for one nor starts one."""
+        managed = self._sessions.get(key)
+        return managed.session if managed is not None else None
+
     def lock(self, key: str) -> asyncio.Lock:
         """The conversation's lock, for whoever has to serialise with its turns
         (a reset deleting its memory)."""

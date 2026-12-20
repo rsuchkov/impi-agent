@@ -156,7 +156,11 @@ model may have written — would be, on `claude`, a command of the adapter's
 when it starts with `/`: `/plugin marketplace add <url>` installs a plugin
 from anywhere into the agent's home. The driver refuses such a prompt before
 it is sent, and joins no message reading as one to a turn
-([runtime-notes.md](runtime-notes.md#claude-code-acp)).
+([runtime-notes.md](runtime-notes.md#claude-code-acp)). Only a call that
+hands it a person's command gets one through — the flow's, for a person's
+message alone in its turn, on a profile that hands the runtime's commands to
+its clients (`runtime.session_control`, below); a task's prompt is refused
+whatever the profile says.
 
 A sign-in with a personal Claude subscription brings two things of the
 person's along. Their claude.ai connectors — mail, documents, calendar — are
@@ -178,7 +182,8 @@ do past the engine's gate is switched off in the settings it is started with
 `view_image`, hooks, plugins, tool suggestions; web search unless the profile
 names it — and a project's `AGENTS.md` and Codex's bundled skills are not
 read. The session runs in Codex's `read-only` mode, which asks the engine
-about every write; the engine answers from the allowlist. One thing has no
+about every write; the engine answers from the allowlist (unless a client
+chose another mode, below). One thing has no
 switch: Codex's own subagents. They run, but a subagent's write is asked
 about like any other and answered from the same allowlist.
 
@@ -199,6 +204,44 @@ runtime's own home; refused`), and a write that names no file is refused
 report the paths they touch — Codex's patch tool, Claude Code's `Edit` and
 `Write`: a `claude` agent allowed `bash` can still write there from its
 shell, inside its confinement.
+
+Which adapter session a conversation is, and the mode a client chose for it,
+are noted in the inventory, on the conversation's record — not in a file the
+runtime's process could write. Both decide what a later process of the
+conversation does: which transcript it goes on from, what it may do unasked.
+
+**With `runtime.session_control` on, the engine's gate stands only where the
+runtime still asks it.** The setting (off by default) lets a client put a
+`claude` or `codex` session in another of the runtime's modes and run the
+runtime's own commands ([creating-agents.md](creating-agents.md#what-turning-it-on-costs)).
+In a mode that does not ask — `acceptEdits`, `auto`, `bypassPermissions` on
+`claude`; `workspace-write`, `agent`, `agent-full-access` on `codex` — the
+runtime runs its built-ins without a permission request, so for that session
+nothing the engine decides when asked holds: `runtime.confirm`, the refusal
+of a write into the runtime's home, the refusal of a write that names no
+file. The allowlist of built-ins holds as far as the runtime was started
+with only those built-ins: a `claude` session has only the ones
+`runtime.tools` names, in every mode; Codex's patch tool is always there, so
+on `codex` an agent allowed neither `edit` nor `write` writes in such a mode
+all the same. Confinement still holds, and the engine's typed tools are
+still checked at the tool server; Codex's shell stays off, being a setting,
+not a mode. A command runs as the runtime has it, with whatever it does — a
+plugin installed from anywhere, the agent's account signed out, the account's
+email and plan printed into the conversation — and the engine filters none.
+Anyone who can write to the agent can run a command; any ws service or http
+caller allowed the agent can choose a mode for its conversations — an http
+caller for any conversation id within its realm, unchecked against who
+started it, as with posting a message there. What a gateway hands the engine
+as a person's message is a person's: a Mattermost post through an incoming
+webhook (the gateway tells only a bot's own posts apart, `from_bot`), a
+message a model posts as the person through a tool that writes with their
+account (a connected account, an MCP server), and an MCP client's message —
+an MCP client is usually a model — each run as a command when it starts with
+`/`. A scheduled task's prompt never does. That is a
+trade the operator makes for an agent on a personal machine or behind a
+trusted client, not for an agent many people talk to; each entry into a mode
+that does not ask is a WARNING in the log, and the chosen mode outlives the
+process and an engine restart until the conversation is reset.
 
 A key Codex once signed in with is stored in its home (`auth.json` with
 `auth_mode: apikey`) and from then on preferred to the key in its
@@ -586,7 +629,7 @@ deployment configured; the engine makes no model calls itself.
 | telemetry **content** — what the person wrote, what the agent answered, tool arguments — only with `TELEMETRY_CONTENT=text`, scrubbed of the turn's secrets and of what looks like one (a heuristic, as the log scrub is: a secret in prose or under an innocent name passes), cut at 8000 characters; tool results and the model's thinking never as fields, though an answer may quote one | the same log and collector | the collector's | the collector's retention |
 | a scheduled task's prompt, who set it, the application's note on it (`data`) | the provider, at each run (the prompt) | the inventory | until the task is removed, or thirty days after a one-off finished |
 | an MCP client's call: what was asked of the agent (as a digest), the turn's steps, and the agent's answer to it ([mcp-gateway.md](mcp-gateway.md)) | the client's model, as the call's result | the inventory (`mcp_turns`), so any replica answers a poll or a wait | ten minutes after the turn ends |
-| who said what to whom (conversation ↔ session, last user) | nowhere | the inventory | until the session is deleted |
+| who said what to whom (conversation ↔ session, last user; for a `claude` or `codex` conversation the runtime's own session id and the mode a client chose) | nowhere | the inventory | until the session is deleted |
 | the broker's ledger (which agent asked for which secret, the command, the decision) | nowhere | the broker's own database | until removed by hand; never holds a value |
 | people's connected accounts: tokens (sealed), and the account's id, username, name, email and the userinfo fields `CONNECTION_ACCOUNT_EXTRA__<NAME>` names (a groups claim), readable | the provider, on each call a tool makes as them | the inventory | until they disconnect, reconnect, or a 401 ends it |
 | the engine's log | stdout, whatever captures it | the container runtime's log | the runtime's rotation policy |
@@ -639,7 +682,7 @@ decisions an operator makes.
 | explicit skills (`--no-skills` + the profile's list) | no ambient discovery; a skill's scripts run only for agents given it |
 | explicit extensions (`RUNTIME_EXTENSIONS`) | an `_extensions/<name>` loads into every agent only when the operator names it; a directory any agent with `write` can add to decides nothing |
 | server-side confirmation (`requires_confirmation`) | asked in the engine, before the tool runs; fails closed with no gate |
-| a built-in asked about (`runtime.confirm`) | held by the runtime, asked through the same gate, windows and ledger; fails closed with no gate, nobody to ask, or no tool server |
+| a built-in asked about (`runtime.confirm`) | held by the runtime, asked through the same gate, windows and ledger; fails closed with no gate, nobody to ask, or no tool server. On `claude`/`codex` only while the session is in a mode that asks — always, unless `runtime.session_control` lets a client choose another |
 | per-agent token + per-session proof | a call names an agent and proves a conversation; constant-time checks; a call naming no session is refused |
 | which agents a conversation may ask (`Entitlement.agents`) | the application names, per person, the agents a conversation may hand a task to; an agent outside the list does not exist for that turn — `list_agents` leaves it out and asking it is refused as asking an agent that does not run here — so a team's agent answers its team alone, and its words and model never reach anyone else. `None` leaves the agent's profile (`trusted_agents`, the roster) to decide |
 | a tool's confirmation is addressed to the person who asked | a stranger who talked the model into a call in a shared channel cannot approve it; `TOOL_APPROVERS` names people instead. Where other people read, the card is shown to the asker alone (an ephemeral post, on Slack and Mattermost, on the gateway they spoke through): the call's arguments — what the model wants to do with the person's rights — are not put in front of the room; a copy on another gateway, and a Mattermost bot without `create_post_ephemeral`, still get it in the open, the latter with a warning in the log |
@@ -664,6 +707,7 @@ decisions an operator makes.
 | decision | default | when to change it |
 |---|---|---|
 | a shell (`bash`, `read`) in an agent's allowlist | the profile's choice | give it only to agents whose input you trust, or isolate them — or have a person asked about its calls (`runtime.confirm: [bash]`; on `claude`, a command Claude Code judges read-only runs unasked) |
+| a client choosing a `claude`/`codex` agent's session mode and running its runtime's commands (`runtime.session_control`) | off | an agent on a personal machine or behind a client you trust — in a mode that does not ask, `runtime.confirm` and the home and no-file refusals stop holding for that session (on `codex` the allowlist too, for writes), only confinement does; read [the cost](creating-agents.md#what-turning-it-on-costs) first |
 | a ws service's tool output (`WS_SERVICE_TOOL_OUTPUT__<NAME>`) | off | a client that shows what a command printed or a file changed, run by people who may see what the agent's tools return |
 | [confinement](configuration.md) (`RUNTIME_CONFINEMENT`, `runtime.confinement`) | `conversation`; `support` `off` | `agent` when an agent's conversations must share files; `off` only for an agent you trust with everything its user can reach |
 | [a container per agent](agent-containers.md) | off | more than one agent, and not all of them equally trusted |
@@ -726,6 +770,24 @@ Things the design does not solve, stated so nobody relies on them by accident.
   subagents of its own and has no setting to stop it; their writes are
   answered from the agent's allowlist like the agent's own, and they run in
   the same process and home, under the same confinement.
+- **`runtime.session_control` takes the gate away in a mode that does not
+  ask.** With the setting on, a `claude` or `codex` session a client put in
+  such a mode runs its built-ins without the engine being asked — no
+  `runtime.confirm`, no refusal of a write into the home or of one naming no
+  file, and on `codex` no allowlist for writes (its patch tool is always
+  there; a `claude` session still has only the built-ins `runtime.tools`
+  names); confinement alone holds. The runtime's commands run unfiltered,
+  for anyone who can write to the agent — and for whatever a gateway takes
+  for a person: a Mattermost incoming-webhook post, a model posting as the
+  person through a connected account or an MCP server, an MCP client's
+  message. Off by default; the log warns each time a session enters such a
+  mode.
+- **Who may choose a mode is the gateway's word, and coarse.** An http
+  caller may set the mode of any conversation id within its realm — the
+  route does not ask who started the conversation, as posting a message
+  there does not. A ws service's `set_mode` keys the conversation as a
+  direct one: an agent whose channel conversations are per author
+  (`CHANNEL_CONVERSATION_PER_AUTHOR`) answers `no_session` for those.
 - **A program's worker leans on Landlock too.** Without it, `run_python` runs
   within its interpreter's own boundary alone (the engine says so once), and
   so it does where `crucible-confined-monty` is not installed; below Landlock

@@ -70,7 +70,11 @@ caller, so two programs never reach each other's conversations.
 | `turn_in_progress` | 409 | this conversation already has a turn running; `turnId` names it (with `join_running_turns` only another caller's message, or one the turn could not take) |
 | `awaiting_person` | 409 | the running turn waits on your answer to its card; the message would be read only after — answer the card first (`turnId`) |
 | `not_cancellable` | 409 | the turn cannot be interrupted here: an application flow that cannot stop a turn, and no runtime control wired |
-| `not_available` | 409 | a form was asked to open; forms are chat-only |
+| `not_available` | 409 | a form was asked to open; forms are chat-only; a mode asked of an agent whose flow takes none (none of impi's: there an agent with the setting off answers `session_control_off`) |
+| `session_control_off` | 409 | a mode was asked of an agent whose profile does not hand its modes to a client (`runtime.session_control`) |
+| `no_session` | 409 | a mode was asked and no session of the conversation is live here: run a turn first (also when it is live on another replica) |
+| `unknown_mode` | 422 | the runtime offers no such mode in this session |
+| `mode_not_set` | 502 | the runtime refused the mode change |
 | `draining` | 503 | the engine is shutting down and takes no new messages; polls and answers still work |
 | `validation` | 422 | a bad body or query value; `text` over 32 000 characters; a `cwd` that is not a non-empty string; a menu answer that is not one of its options |
 | `cwd_refused` | 422 | the `cwd` is not an absolute path, does not exist, is not a directory, or is outside the caller's roots once its links are resolved |
@@ -159,6 +163,8 @@ events, numbered per conversation instead of per turn
 | `tool.finished` | `callId`, `tool`, `ok` | it ended |
 | `tool.awaiting` | `callId`, `tool`, `caption` | the call waits on the person — its confirmation card is up (the `confirmation` event, status `awaiting_input`); say "waiting for you" on that step rather than letting it look slow. Over with the call's `tool.finished`: allowed and run (`ok`), or refused |
 | `plan` | `entries[{content, status, priority}]` | the model's plan as it stands now, whole — each `plan` replaces the one before; `status` is the runtime's word (`pending`, `in_progress`, `completed`), `priority` `high`, `medium`, `low` or `""`. Only from a runtime that keeps a plan for the model — none of the three does today (Claude Code's comes from `TodoWrite`, its task tools and `ExitPlanMode`, none of which the engine offers) |
+| `session_modes` | `current`, `available[{id, name, description}]` | the runtime's session modes, the one in effect and every one offered, in the runtime's own words — only for an agent with `runtime.session_control` on: at the first turn of a process, whenever they change, and when a caller sets the mode while the turn runs; each replaces the one before. A mode that does not ask takes the engine's gate away ([the cost](creating-agents.md#what-turning-it-on-costs)) |
+| `runtime_commands` | `commands[{name, description, inputHint}]` | the runtime's own commands, whole, as it lists them — the same agents, the same moments; a message whose `text` starts with `/`, alone in its turn, runs one — except on the conversation's first turn, where it reaches the model as text with the history replayed |
 | `progress` | `text` | what the model said on its way to the next call ("Found the workflow, now listing transitions") — a step's heading, not the answer; the answer is the `message` after the last call |
 | `message` | `messageId`, `format: "markdown"`, `text` | the agent's answer, Markdown as written — a table or a chart block (markvis 2, [creating-agents.md](creating-agents.md) "Tables and charts") included, for the program to draw — more than one when a message joined the turn: the answer to what came before, then to what joined |
 | `message.joined` | `clientMessageId` | your message was put to this running turn (`join_running_turns`) |
@@ -284,6 +290,32 @@ turn is told this one did not finish — the same ending a `/stop` in chat gives
 `404` when nothing is running; `409 not_cancellable` when the agent's flow
 cannot stop a turn and no runtime control is wired. The turn's `status` ends
 `done` (a stop is not a failure); `turn.finished` says `stopped`.
+
+### `POST /v1/agents/{agent}/conversations/{conversation}/mode`
+
+```json
+{"mode": "acceptEdits"}
+```
+
+Puts the conversation's runtime session in another of the runtime's modes,
+for an agent whose profile says `runtime.session_control: true` (a `claude`
+or `codex` agent; off by default). **A mode that does not ask takes
+`runtime.confirm` and the engine's refusals away for that session — on
+`codex` its allowlist of built-ins for writes as well** — read [what turning
+it on costs](creating-agents.md#what-turning-it-on-costs) before offering
+it. `200 {"current", "available": [{"id", "name",
+"description"}]}` — the modes as they stand after. The mode is remembered for
+the conversation and put back in a later process, until the conversation is
+reset. `409 session_control_off` with the setting off, `409 no_session` when
+no session of the conversation is live here (run a turn first), `422
+unknown_mode` for a mode the runtime does not offer, `502 mode_not_set` when
+the runtime refused, `422 validation` when `mode` is not a non-empty string.
+The modes the runtime offers, and its commands, come as `session_modes` and
+`runtime_commands` events in a turn's journal ([Events](#events)). A mode set
+while a turn runs in the conversation is a `session_modes` event in that
+turn's journal too; with none running, the answer is the only word of it.
+The route asks nothing of whose conversation it is beyond the caller's
+realm, as posting a message there does not.
 
 ### `GET /v1/agents`
 

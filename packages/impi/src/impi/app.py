@@ -802,7 +802,7 @@ def build_app(settings: ImpiSettings) -> App:
     # an agent not running, its profile as it is now; a profile to forget a
     # conversation through comes from its running unit.
     runtime = build_runtime(
-        settings, session_proofs=session_proofs, ui_bridge=interactions.ui_bridge,
+        settings, session_proofs=session_proofs, session_notes=sessions, ui_bridge=interactions.ui_bridge,
         builtin_confirmation=builtin_gate,
         hosts=hosts, scopes=process_scopes, runtime_of=runtime_lookup(_spec_of, _running_profile),
         profile_of=_running_profile,

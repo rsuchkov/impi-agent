@@ -10,6 +10,7 @@ import re
 
 import pytest
 
+from crucible.ports.agent.session_notes import SessionNote
 from crucible.ports.chat.types import KIND_DM, KIND_THREAD
 from crucible.runtimes.common.memory import safe_session_id as _safe_session_id
 from crucible.store import clock, derive_runtime_session_id
@@ -211,6 +212,72 @@ async def test_the_first_message_already_says_which_gateway_it_came_through(stor
     assert created and (record.last_user_id, record.last_gateway) == ("u1", "slack")
     record, created = await store.get_or_create("assistant", "C1", "task-7", KIND_THREAD, user_id="u2", gateway="http")
     assert not created and (record.last_user_id, record.last_gateway) == ("u2", "http")
+
+
+async def test_a_session_note_is_kept_on_the_conversations_record(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runtime's id of the conversation's session and the mode a client
+    chose, written apart and read together; forgotten, both go and the
+    record stays."""
+    record, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD)
+    other, _ = await store.get_or_create("assistant", "ch1", "root2", KIND_THREAD)
+    rsid = record.runtime_session_id
+    assert await store.session_note("assistant", rsid) is None
+    monkeypatch.setattr(clock, "now_iso", lambda: "2026-12-20T10:00:00+00:00")
+    await store.note_resume_id("assistant", rsid, "sess-1")
+    assert await store.session_note("assistant", rsid) == SessionNote("sess-1", "", "2026-12-20T10:00:00+00:00")
+    # The mode keeps the id; a later id keeps the mode.
+    await store.note_session_mode("assistant", rsid, "acceptEdits")
+    monkeypatch.setattr(clock, "now_iso", lambda: "2026-12-20T11:00:00+00:00")
+    await store.note_resume_id("assistant", rsid, "sess-2")
+    assert await store.session_note("assistant", rsid) == SessionNote("sess-2", "acceptEdits", "2026-12-20T11:00:00+00:00")
+    # Another conversation's, and another agent's under the same key, are their own.
+    assert await store.session_note("assistant", other.runtime_session_id) is None
+    assert await store.session_note("developer", rsid) is None
+    await store.note_resume_id("developer", rsid, "theirs")
+    assert (await store.session_note("assistant", rsid) or SessionNote()).resume_id == "sess-2"
+    # Not part of the inventory record.
+    assert await store.get_by_runtime_session(rsid) == record
+    await store.forget_session_note("assistant", rsid)
+    assert await store.session_note("assistant", rsid) is None
+    assert await store.get_by_runtime_session(rsid) == record
+
+
+async def test_a_mode_alone_is_a_note(store: Store) -> None:
+    record, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD)
+    await store.note_session_mode("assistant", record.runtime_session_id, "plan")
+    assert await store.session_note("assistant", record.runtime_session_id) == SessionNote(session_mode="plan")
+
+
+async def test_a_session_note_goes_with_its_record_and_is_kept_for_no_conversation(store: Store) -> None:
+    """Deleting the conversation takes its note; one made again starts with
+    none. A session the store holds no conversation for is noted nowhere."""
+    record, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD)
+    await store.note_resume_id("assistant", record.runtime_session_id, "sess-1")
+    await store.note_session_mode("assistant", record.runtime_session_id, "plan")
+    await store.delete("assistant", "root1")
+    again, created = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD)
+    assert created and again.runtime_session_id == record.runtime_session_id
+    assert await store.session_note("assistant", record.runtime_session_id) is None
+    await store.note_resume_id("assistant", "assistant--nobody", "sess-x")
+    await store.note_session_mode("assistant", "assistant--nobody", "plan")
+    assert await store.session_note("assistant", "assistant--nobody") is None
+    assert [r.conversation_id for r in await store.list()] == ["root1"]
+
+
+async def test_a_session_note_survives_reopen(stores: StoreBackend) -> None:
+    store = stores.open()
+    try:
+        record, _ = await store.get_or_create("assistant", "dmch", "dmch", KIND_DM)
+        await store.note_resume_id("assistant", record.runtime_session_id, "sess-1")
+        await store.note_session_mode("assistant", record.runtime_session_id, "plan")
+    finally:
+        await store.close()
+    reopened = stores.open()
+    try:
+        note = await reopened.session_note("assistant", record.runtime_session_id)
+        assert note is not None and (note.resume_id, note.session_mode) == ("sess-1", "plan")
+    finally:
+        await reopened.close()
 
 
 async def test_a_conversation_remembers_where_it_is_on_each_gateway_and_which_spoke_last(store: Store) -> None:

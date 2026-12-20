@@ -44,6 +44,8 @@ from crucible.ports.agent.runtime import (
     SessionProofs,
     TurnClock,
 )
+from crucible.ports.agent.session_control import SessionModes
+from crucible.ports.agent.session_notes import SessionNotes
 from crucible.ports.agent.spec import SYSTEM_PROMPT_APPEND
 from crucible.ports.agent.ui import UiBridge
 from crucible.ports.entitlement import ModelNotAllowed
@@ -58,7 +60,7 @@ from crucible.runtimes.acp import (
 )
 from crucible.runtimes.acp.adapters import claude, codex
 from crucible.runtimes.common.homes import runtime_home
-from crucible.runtimes.common.memory import forget_conversation_memory
+from crucible.runtimes.common.memory import forget_conversation_memory, safe_session_id
 from crucible.runtimes.common.packages import installed_package_version
 from crucible.runtimes.common.pool import SessionPool
 from crucible.runtimes.pi import (
@@ -206,7 +208,14 @@ class RuntimeRouter:
     reset, a reload's drop — goes to the driver the agent's profile names now
     (``runtime_of``; an agent nobody knows is the default's). A question about a
     live turn — cancel, join, the clock paused for a person, how full the
-    machine is — is the shared pool's, which either driver answers alike.
+    machine is — is the shared pool's, which either driver answers alike. A
+    session's mode is the agent's driver's to set, and whether a command
+    passes is the profile's driver's to say.
+
+    A reset forgets the conversation's session note (``session_notes``) as
+    well, whichever driver did the reset: a note a driver wrote while the
+    agent ran on it outlives a move to a driver that keeps none, and a move
+    back would resume the session the reset was to forget.
     """
 
     def __init__(
@@ -216,6 +225,7 @@ class RuntimeRouter:
         pool: SessionPool[Any],
         default: str,
         runtime_of: Callable[[str], str | None],
+        session_notes: SessionNotes | None = None,
     ) -> None:
         if default not in drivers:
             raise ValueError(f"the default runtime {default!r} has no driver among {', '.join(drivers)}")
@@ -223,6 +233,7 @@ class RuntimeRouter:
         self._pool = pool
         self._default = drivers[default]
         self._runtime_of = runtime_of
+        self._session_notes = session_notes
 
     # -- which driver ------------------------------------------------------------------
 
@@ -283,9 +294,11 @@ class RuntimeRouter:
         cwd: str | None = None,
         images: Sequence[PromptImage] = (),
         deltas: Deltas = NO_DELTAS,
+        as_command: bool = False,
     ) -> AgentResult:
         return await self._by_profile(profile).run_stateful(
             profile, session_id, message, on_event=on_event, cwd=cwd, images=images, deltas=deltas,
+            as_command=as_command,
         )
 
     async def run_stateless(
@@ -314,14 +327,16 @@ class RuntimeRouter:
 
     # -- RuntimeControl -----------------------------------------------------------------
 
-    def has_memory(self, agent: str, session_id: str) -> bool:
-        return self.driver_for(agent).has_memory(agent, session_id)
+    async def has_memory(self, agent: str, session_id: str) -> bool:
+        return await self.driver_for(agent).has_memory(agent, session_id)
 
-    def memory_updated_at(self, agent: str, session_id: str) -> datetime | None:
-        return self.driver_for(agent).memory_updated_at(agent, session_id)
+    async def memory_updated_at(self, agent: str, session_id: str) -> datetime | None:
+        return await self.driver_for(agent).memory_updated_at(agent, session_id)
 
     async def reset(self, agent: str, session_id: str) -> None:
         await self.driver_for(agent).reset(agent, session_id)
+        if self._session_notes is not None:
+            await self._session_notes.forget_session_note(agent, safe_session_id(session_id))
 
     async def drop_session(self, agent: str, session_id: str) -> bool:
         return await self.driver_for(agent).drop_session(agent, session_id)
@@ -332,6 +347,12 @@ class RuntimeRouter:
 
     async def join_turn(self, session_id: str, text: str) -> bool:
         return await self._default.join_turn(session_id, text)
+
+    def passes_commands(self, profile: AgentProfile) -> bool:
+        return self._by_profile(profile).passes_commands(profile)
+
+    async def set_mode(self, agent: str, session_id: str, mode: str) -> SessionModes:
+        return await self.driver_for(agent).set_mode(agent, session_id, mode)
 
     def stats(self) -> RuntimeStats:
         return self._pool.stats()
@@ -361,6 +382,7 @@ def build_runtime(
     settings: ImpiSettings,
     *,
     session_proofs: SessionProofs,
+    session_notes: SessionNotes,
     ui_bridge: UiBridge | None,
     builtin_confirmation: BuiltinConfirmation | None,
     hosts: HostRouter,
@@ -370,7 +392,9 @@ def build_runtime(
 ) -> RuntimeRouter:
     """The runtime every agent runs on: both drivers over one pool, behind the
     router, both proving their processes' sessions to the tool server with
-    ``session_proofs``. A built-in call a profile asks about is asked about
+    ``session_proofs``; the drivers that resume a session by an id of the
+    runtime's note it, and a client's mode, in ``session_notes`` (the
+    store). A built-in call a profile asks about is asked about
     through ``builtin_confirmation`` by the drivers that ask the engine
     themselves; the tool bridge asks through the tool server."""
     pool = build_session_pool(settings, session_proofs=session_proofs, scopes=scopes)
@@ -393,6 +417,7 @@ def build_runtime(
             session_dir=str(settings.resolved_session_dir),
             homes_dir=str(settings.resolved_homes_dir),
             session_proofs=session_proofs,
+            session_notes=session_notes,
             extra_env=build_model_env(settings),
             inherit=settings.runtime_env_names(),
             scopes=scopes,
@@ -402,7 +427,9 @@ def build_runtime(
             ui_bridge=ui_bridge,
             builtin_confirmation=builtin_confirmation,
         )
-    return RuntimeRouter(drivers, pool=pool, default=settings.default_runtime, runtime_of=runtime_of)
+    return RuntimeRouter(
+        drivers, pool=pool, default=settings.default_runtime, runtime_of=runtime_of, session_notes=session_notes,
+    )
 
 
 def _own_host(settings: ImpiSettings, agent: str) -> RemoteHost | None:
@@ -431,13 +458,16 @@ def kept_elsewhere_lookup(settings: ImpiSettings) -> KeptElsewhere:
     return kept_elsewhere
 
 
-def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSpec | None]) -> ForgetMemory:
+def memory_forgetter(
+    settings: ImpiSettings, *, spec_of: Callable[[str], AgentSpec | None], session_notes: SessionNotes,
+) -> ForgetMemory:
     """How a conversation's memory is forgotten outside a running engine — the
     sessions CLI: a pi conversation is files under the session directory, and
     in the agent's container when it has one of its own (its host is asked,
     ``PiHostError`` when it does not answer); one on an ACP adapter is a
     session the adapter is asked to delete, from a short-lived process in the
-    agent's home. ``spec_of`` reads an agent's profile as the engine would (None for
+    agent's home, found by the note in ``session_notes`` (the store), which
+    goes with it. ``spec_of`` reads an agent's profile as the engine would (None for
     one it cannot read); which runtime that names, and what its profile is on
     it, is this module's to know. An agent with no profile has no container
     to ask, as in the engine: its conversations are forgotten as files here,
@@ -455,6 +485,7 @@ def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSp
             acp_adapter(settings, kind),
             session_dir=str(settings.resolved_session_dir),
             homes_dir=str(settings.resolved_homes_dir),
+            session_notes=session_notes,
             extra_env=build_model_env(settings),
             inherit=settings.runtime_env_names(),
             version=__version__,
@@ -468,8 +499,11 @@ def memory_forgetter(settings: ImpiSettings, *, spec_of: Callable[[str], AgentSp
         if driver is not None:
             await driver.reset(agent, runtime_session_id)
             return
-        # What the engine kept before the agent moved to a container of its own goes too.
+        # What the engine kept before the agent moved to a container of its
+        # own goes too, and a note an adapter's driver wrote before the agent
+        # moved off it.
         forget_conversation_memory(settings.resolved_session_dir, agent, runtime_session_id)
+        await session_notes.forget_session_note(agent, runtime_session_id)
         host = _own_host(settings, agent) if spec_of(agent) is not None else None
         if host is None:
             return

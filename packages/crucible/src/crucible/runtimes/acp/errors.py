@@ -36,8 +36,11 @@ class AcpSlashCommandRefused(AcpError):
     """A prompt the program would take as a command of its own rather than a
     message to the model — one starting with ``/``: the adapter runs some
     itself (fetching and installing plugins), Claude Code the rest. Refused
-    before it is sent; a person's message always comes with its speaker line,
-    so only a prompt the engine passes on as written can be one."""
+    before it is sent unless the call hands it as a person's command
+    (``as_command``) on a profile that hands the adapter's commands to a
+    client (``AcpProfile.session_control``); a person's message comes with
+    its speaker line unless the flow passes it on as a command, so only a
+    prompt the engine passes on as written — a task's — can be one."""
 
 
 class AcpUnavailable(AcpError, AgentUnavailable):

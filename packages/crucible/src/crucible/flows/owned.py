@@ -20,6 +20,12 @@ A ``Flow`` like the one it wraps, so a coalescer holds it unchanged.
 import logging
 from collections.abc import Collection
 
+from crucible.ports.agent.session_control import (
+    MODE_REFUSED_OFF,
+    ModeRefused,
+    ModeSetter,
+    SessionModes,
+)
 from crucible.ports.chat.client import ChatClient
 from crucible.ports.chat.flow import (
     Flow,
@@ -64,6 +70,13 @@ class OwnedFlow:
         """A message joins the turn running here, if the flow behind takes it;
         a turn running on another replica is not this one's to reach."""
         return await self._flow.join(msg, chat) if isinstance(self._flow, TurnJoiner) else None
+
+    async def set_mode(self, conversation_id: str, mode: str) -> SessionModes:
+        """``ModeSetter``, for the flow behind: the mode of a session live
+        here — one live on another replica is that replica's to set."""
+        if not isinstance(self._flow, ModeSetter):
+            raise ModeRefused(MODE_REFUSED_OFF, f"agent {self._agent}: no mode can be set here")
+        return await self._flow.set_mode(conversation_id, mode)
 
     async def stop(self, conversation_id: str, *, gateway: str = "", user_id: str = "") -> TurnStop:
         if not isinstance(self._flow, TurnStopper):

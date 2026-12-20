@@ -75,6 +75,13 @@ class AcpProfile:
     # handed to the session as an MCP server, never put in the process's
     # environment. None = the agent has no typed tools.
     tool_door: ToolDoor | None = None
+    # Whether a client may put the session in another of the adapter's modes
+    # and run the adapter's own commands (``AgentSpec.session_control``): off,
+    # the session stays in the mode that asks the engine, and a prompt read
+    # as a command is refused (on, only one the call hands as a person's
+    # passes). Part of the spawn fingerprint, so turning it
+    # off restarts the process in the asking mode.
+    session_control: bool = False
 
 
 def build_acp_profile(spec: AgentSpec, *, adapter: Adapter) -> AcpProfile:
@@ -101,6 +108,7 @@ def build_acp_profile(spec: AgentSpec, *, adapter: Adapter) -> AcpProfile:
         thinking=spec.thinking,
         idle_timeout=spec.idle_timeout,
         wrap_up_after=spec.wrap_up_after,
+        session_control=spec.session_control,
     )
 
 
@@ -203,5 +211,6 @@ def spawn_fingerprint(profile: AcpProfile) -> str:
         "envelope_note": profile.envelope_note,
         "thinking": profile.thinking,
         "tool_door": [profile.tool_door.url, profile.tool_door.token] if profile.tool_door else None,
+        "session_control": profile.session_control,
     }
     return hashlib.sha256(json.dumps(baked, sort_keys=True).encode()).hexdigest()

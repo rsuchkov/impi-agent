@@ -395,7 +395,28 @@ before it is sent (`AcpSlashCommandRefused`), whatever whitespace comes
 first, and does not join a message reading as one to a running turn. A message in a
 conversation is never one — the flow wraps it, the speaker's line first — so
 this is about the prompt the engine passes on as written: a scheduled task's,
-which runs with no conversation, and which the model may have written.
+which runs with no conversation, and which the model may have written. Only
+a call that hands the driver a person's command gets one through
+(`run_stateful(as_command=True)`) — the flow's, for a person's `/` alone in
+a turn that is not the conversation's first, with `runtime.session_control`
+on (below). A task's prompt is refused whatever the setting.
+
+**Modes and commands (`runtime.session_control`).** Claude's adapter offers
+the modes `default` and `plan`, which ask the engine, and `acceptEdits`, which
+runs an edit or a write unasked — and, where it offers them, `auto` (Claude
+Code's own classifier decides) and `bypassPermissions` (nothing is asked).
+`dontAsk` is not offered (`unknown_mode`). With the setting on, a client may
+put the session in any of them, and the adapter's commands — its own, `/plugin
+marketplace add <url>` among them, which installs code from anywhere into the
+agent's home, and Claude Code's (`/compact`, `/review`, `/mcp`, …) — run when
+a person sends one. In `acceptEdits`, `auto` or `bypassPermissions` the calls
+the mode lets through never reach the engine: `runtime.confirm` and the
+refusals of a write into the home or of one naming no file stand before none
+of them; only confinement does. The allowlist of built-ins still holds: the
+session is opened with only the built-ins `runtime.tools` names (the adapter's
+`tools` option), in every mode, so a built-in the profile leaves out is not
+there to run. What it costs, and why it is off by default:
+[creating-agents.md](creating-agents.md#what-turning-it-on-costs).
 
 **A question to the person.** `ask_user_confirm` in `tools` is Claude Code's
 `AskUserQuestion`: the model asks a question with choices and waits. The
@@ -411,11 +432,22 @@ own questions — Claude Code's offer to retry a refused request on another
 model, its confirmations — are declined, since what the agent may do is the
 profile's to say.
 
-**The session.** Each conversation is an ACP session; the engine keeps its id
-beside the conversation's memory (`{DATA_DIR}/sessions/<agent>/<conversation>/acp-session.json`)
+**The session.** Each conversation is an ACP session; the engine notes its
+id in the store, on the conversation's record (`resume_id`, with `resume_noted_at`
+after every turn; `SessionNotes`), where no process of the runtime can write,
 and resumes it on the next turn (`session/resume`, or `session/load` where the
 adapter has no resume), so the transcript — which
-the adapter writes in the agent's home — carries on. The profile's `SYSTEM.md`
+the adapter writes in the agent's home — carries on. The mode a client chose
+is noted beside it (`session_mode`) and put back when a later process opens
+the session. The conversation's directory under `{DATA_DIR}/sessions/` holds
+nothing for a `claude` agent. With the store lost, a conversation starts a
+fresh session of the adapter (its history in the chat still replayed); a
+store note that cannot be written is a warning and the turn's answer stands,
+one that cannot be read when the session opens fails the turn. A
+transcript whose id no note names any more stays in the agent's home:
+nothing the engine does deletes it — remove it by hand.
+
+The profile's `SYSTEM.md`
 is the session's system prompt: the whole of it with `runtime.system_prompt:
 override` (the default), after Claude Code's own with `append`. The process's
 working directory is the profile directory, as on pi; a `CLAUDE.md` there is
@@ -466,7 +498,8 @@ on its command line; confined, the process connects to the tool server's port
 and binds none. (The adapter can also serve a server the engine answers on
 the ACP connection itself, but only through a local listener of its own on a
 random port — which confinement refuses, rightly.) Permission: the adapter runs in
-its `default` mode, which asks the client about what Claude Code's default
+its `default` mode (unless a client chose another, `runtime.session_control`,
+above), which asks the client about what Claude Code's default
 mode would ask a person — an edit or a write, a shell command it does not
 judge read-only, a read outside the working folder — and the engine answers
 from the allowlist — allowed once for the
@@ -511,8 +544,8 @@ Claude Code calls Anthropic, retries on its own, and the engine's model proxy
 does not reach it yet.
 
 **Forgetting.** `reset` deletes the session on the adapter's side
-(`session/delete`) and then the engine's note of it, the conversation's
-directory with it; the retention sweep and
+(`session/delete`) and then the engine's note of it in the store — the id and
+the mode a client chose — and the conversation's directory; the retention sweep and
 `impi sessions delete`/`purge-idle` go the same way, opening a session for
 the purpose from the agent's profile when none is live. An agent whose
 profile is gone or does not load has no session to open — the note goes, the
@@ -560,8 +593,9 @@ and arm64 in the image), so no Codex installation is needed. It is bumped as
 Claude's is. The driver is the same as Claude's (`crucible/runtimes/acp`,
 adapter `adapters/codex`), and so is most of what the engine does around a
 turn: one process per live conversation in the shared pool, the limits, the
-envelope, the session the engine keeps beside the conversation's memory and
-resumes, a prompt starting with `/` refused, forgetting through the adapter.
+envelope, the session the engine notes in the store and resumes, a prompt
+starting with `/` refused unless the flow hands it as a person's command
+with `runtime.session_control` on, forgetting through the adapter.
 A message joined to a running turn joins it only where the adapter takes
 steering; otherwise it waits for the next turn (with `JOIN_RUNNING_TURNS`
 the start-up report says so). What differs:
@@ -605,8 +639,30 @@ web search is `disabled` unless the profile names `web_search`; a project's
 `AGENTS.md` is not read (`project_doc_max_bytes = 0`); Codex's bundled skills
 are off. The session runs in mode `read-only`, which asks the engine about
 every write: the engine answers from the allowlist, so `runtime.tools` is the
-one gate, as on `claude`. `NO_BROWSER=1` is set: nothing in an agent's
+one gate, as on `claude` — unless a client chose another mode
+(`runtime.session_control`, below). `NO_BROWSER=1` is set: nothing in an agent's
 process opens a browser to sign in.
+
+**Modes and commands (`runtime.session_control`).** Codex's adapter offers
+`read-only`, the one mode that asks the engine before a write, and
+`workspace-write` (a write inside the workspace runs unasked), `agent` (only
+what Codex's own review calls unsafe is asked) and `agent-full-access`
+(nothing is asked). With the setting on, a client may put the session in any
+of them — in the three that do not ask, the allowlist, `runtime.confirm` and
+the refusals of a write into the home or of one naming no file stand before
+none of Codex's writes, only confinement does (checked: in `agent` Codex
+wrote a file with no permission request). The allowlist goes too because
+Codex's patch tool is always there: what kept an agent without `edit` or
+`write` from writing was the engine refusing the request, and no request
+comes. The shell stays off whatever the
+mode: it is a setting of `CODEX_CONFIG`, not a mode. Codex's commands run
+when a person sends one, with their side effects: `/logout` signs the
+agent's account out (every conversation of the agent's, until `impi runtime
+login` again), `/status` prints the account's email, plan, session id and
+credits into the conversation, `/mcp` reconnects servers, `/review` and
+`/compact` spend tokens; the list Codex sends also carries the skills cached
+in its home (`$openai-templates:*`). What it costs, and why it is off by
+default: [creating-agents.md](creating-agents.md#what-turning-it-on-costs).
 
 **Subagents are not gated.** Codex starts subagents of its own for a task
 (`collaboration.*`) and has no switch to keep it from doing so. A

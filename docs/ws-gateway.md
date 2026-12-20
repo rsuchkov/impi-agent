@@ -196,7 +196,9 @@ here, and no `next`); between them come `tool.started` (with `kind`,
 own line for it and the files it names; empty for the engine's own tools),
 `tool.finished`, `tool.awaiting`, `progress`, `plan` (the model's plan, whole,
 where the runtime keeps one), `message` (the reply), `notice` (with its
-`code`, and `link`/`label` when it carries them), `file` and the cards.
+`code`, and `link`/`label` when it carries them), `file`, the cards, and —
+for an agent with `runtime.session_control` on — `session_modes` and
+`runtime_commands` (below).
 `message.joined` and `message.read` are http's alone. A reply, a notice and
 a file are events for such a service, never protocol-1 frames.
 
@@ -284,8 +286,58 @@ value the menu does not offer, a missing field). A click the application's
 admission refuses (`not_admitted` by default) is `{"type": "error", "code":
 "not_admitted", "detail": "…", "conversation_id": "…", "post_id": "…"}` with
 `link` and `label` when the rule gave somewhere to go; nothing was answered
-and the card stays live. `subscribe` and `action` without a granted `turns`
-are answered with code `protocol`.
+and the card stays live. `subscribe`, `action` and `set_mode` without a
+granted `turns` are answered with code `protocol`.
+
+**Modes and commands.** For an agent whose profile says
+`runtime.session_control: true` (a `claude` or `codex` agent; off by
+default), the journal carries the runtime's session modes and its own
+commands, and the service may choose the mode. **A mode that does not ask
+takes `runtime.confirm` and the engine's refusals away for that session — on
+`codex` its allowlist of built-ins for writes as well** — read [what turning
+it on costs](creating-agents.md#what-turning-it-on-costs) before offering it.
+
+```jsonc
+// events, journaled and replayed on subscribe like any other
+{"type": "event", "agent": "helper", "conversation_id": "user-42", "turn_id": "…", "seq": 3,
+ "event": {"seq": 3, "at": "…", "type": "session_modes", "current": "default",
+           "available": [{"id": "default", "name": "…", "description": "…"},
+                         {"id": "acceptEdits", "name": "…", "description": "…"}]}}
+{"type": "event", "agent": "helper", "conversation_id": "user-42", "turn_id": "…", "seq": 4,
+ "event": {"seq": 4, "at": "…", "type": "runtime_commands",
+           "commands": [{"name": "review", "description": "…", "inputHint": "…"}]}}
+
+// service → engine: put the conversation's session in another mode
+{"type": "set_mode", "agent": "helper", "conversation_id": "user-42", "mode": "acceptEdits"}
+// engine → service, and a `session_modes` event in the journal (turn_id: the
+// turn running in the conversation, "" outside a turn)
+{"type": "mode_set", "agent": "helper", "conversation_id": "user-42", "mode": "acceptEdits"}
+```
+
+`session_modes` and `runtime_commands` come at the first turn of a process
+and whenever either changes; each replaces the one before. The names,
+descriptions and the list are the runtime's own: the engine adds none and
+filters none. A `message` whose text starts with `/`, alone in its turn, is
+the runtime's command, run as written (`/review`); it is never put into a
+running turn, and on the conversation's first turn (the first message, or
+the first after the runtime lost its memory of it) it reaches the model as
+text with the history replayed — send it again once the conversation is
+under way.
+The mode chosen is remembered for the conversation and put back in a later
+process, until the conversation is reset. A refusal is an `error` frame with
+a `code` (and `agent` and `conversation_id` for the first four):
+`session_control_off` (the agent's
+profile hands no mode to a client), `unknown_mode` (the runtime offers no
+such mode in this session), `no_session` (no live session of the
+conversation here: run a turn first — and the answer, too, when the
+conversation's session is live on another replica), `mode_not_set` (the
+runtime refused the change), `validation` (a missing field, an agent this
+service may not address), `not_available` (an agent whose flow takes no
+mode — none of impi's: their flow passes the word on, and an agent with the
+setting off answers `session_control_off`). `set_mode` keys the
+conversation as a direct one: with `CHANNEL_CONVERSATION_PER_AUTHOR` on, a
+channel conversation of one author's is not the one it reaches, and the
+answer is `no_session`.
 
 Protocol 1 is unchanged by all this, but for three things: a `message` frame
 may name its folder (`cwd`, [above](#the-folder-the-agent-works-in)), refused

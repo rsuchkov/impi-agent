@@ -31,10 +31,9 @@ from crucible.runtimes.acp.profiles import (
     spawn_fingerprint,
 )
 from crucible.runtimes.acp.runtime import AcpRuntime
-from crucible.runtimes.acp.session import SESSION_MAP_FILE, AcpSession
+from crucible.runtimes.acp.session import AcpSession
 
 __all__ = [
-    "SESSION_MAP_FILE",
     "AcpError",
     "AcpProcessError",
     "AcpProfile",

@@ -5,13 +5,19 @@ Returns ``AcpResult`` (an ``AgentResult``) and raises ``AcpError``/``AcpTimeout`
 ports. Sessions live in the shared pool (``runtimes.common``); what is this
 runtime's is the adapter — which program, in which home — and the session it
 opens over the process's stdio.
+
+Which ACP session a conversation is, and the mode a client chose for it, are
+noted through ``SessionNotes`` — the application's store, beside the
+conversation's record, where no process of the runtime can write. A driver
+given none notes them in its own process: a conversation resumes and keeps
+its mode across the processes this one starts, not across a restart.
 """
 
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from acp.schema import HttpHeader, HttpMcpServer
@@ -27,6 +33,13 @@ from crucible.ports.agent.runtime import (
     RuntimeStats,
     SessionProofs,
 )
+from crucible.ports.agent.session_control import (
+    MODE_REFUSED_NO_SESSION,
+    MODE_REFUSED_OFF,
+    ModeRefused,
+    SessionModes,
+)
+from crucible.ports.agent.session_notes import SessionNotes
 from crucible.ports.agent.ui import UiBridge
 from crucible.runtimes.acp.adapters import Adapter
 from crucible.runtimes.acp.errors import AcpUnavailable
@@ -37,22 +50,15 @@ from crucible.runtimes.acp.profiles import (
     require_acp_profile,
     spawn_fingerprint,
 )
-from crucible.runtimes.acp.session import (
-    SESSION_MAP_FILE,
-    AcpSession,
-    quiet_unhandled_notifications,
-)
+from crucible.runtimes.acp.session import AcpSession, quiet_unhandled_notifications
 from crucible.runtimes.common.environment import process_environment
 from crucible.runtimes.common.homes import runtime_home, skills_kit
 from crucible.runtimes.common.limits import TurnLimits
-from crucible.runtimes.common.memory import (
-    conversation_memory_dir,
-    forget_conversation_memory,
-    safe_session_id,
-)
+from crucible.runtimes.common.memory import forget_conversation_memory, safe_session_id
 from crucible.runtimes.common.pool import SessionPool
 from crucible.runtimes.common.process import RuntimeProcess
 from crucible.runtimes.common.scope import runtime_scope
+from crucible.runtimes.common.session_notes import InMemorySessionNotes
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +84,7 @@ class AcpRuntime:
         session_dir: str,
         homes_dir: str,
         session_proofs: SessionProofs | None = None,
+        session_notes: SessionNotes | None = None,
         max_concurrent_sessions: int = 4,
         max_sessions_per_agent: int = 0,
         idle_ttl: float = 1800.0,
@@ -95,7 +102,10 @@ class AcpRuntime:
         builtin_confirmation: BuiltinConfirmation | None = None,
     ) -> None:
         if not session_dir or not homes_dir:
-            raise ValueError("AcpRuntime needs session_dir (where it notes each conversation's session) and homes_dir (the adapters' homes)")
+            raise ValueError(
+                "AcpRuntime needs session_dir (where a conversation's memory from another runtime is forgotten) "
+                "and homes_dir (the adapters' homes)"
+            )
         self._adapter = adapter
         quiet_unhandled_notifications()
         # Resolved here, as pi's host resolves its own: the adapter's process
@@ -108,6 +118,9 @@ class AcpRuntime:
         # asks for beside the agent's token (the profile's ``tool_door``);
         # None = the server keeps no proofs.
         self._proofs = session_proofs
+        # Which ACP session each conversation is, and the mode a client chose
+        # for it: the application's store, or this process's own.
+        self._notes: SessionNotes = session_notes if session_notes is not None else InMemorySessionNotes()
         # Where a form the model puts to the person is asked: a card in the
         # conversation. None = nobody to ask, and no form is offered.
         self._ui = ui_bridge
@@ -154,6 +167,7 @@ class AcpRuntime:
         cwd: str | None = None,
         images: Sequence[PromptImage] = (),
         deltas: Deltas = NO_DELTAS,
+        as_command: bool = False,
     ) -> AcpResult:
         acp_profile = require_acp_profile(profile)
         session_id = safe_session_id(session_id)
@@ -162,6 +176,7 @@ class AcpRuntime:
         async def turn(session: AcpSession) -> AcpResult:
             return await session.prompt(
                 message, limits=_limits(acp_profile), images=images, on_event=on_event, deltas=deltas,
+                as_command=as_command,
             )
 
         result = await self._pool.run(
@@ -209,28 +224,33 @@ class AcpRuntime:
 
     # -- RuntimeControl ------------------------------------------------------------
 
-    def has_memory(self, agent: str, session_id: str) -> bool:
+    async def has_memory(self, agent: str, session_id: str) -> bool:
         session_id = safe_session_id(session_id)
-        return self._pool.holds(session_id) or self._map_of(agent, session_id).is_file()
+        return self._pool.holds(session_id) or bool(await self._resume_id(agent, session_id))
 
-    def memory_updated_at(self, agent: str, session_id: str) -> datetime | None:
+    async def memory_updated_at(self, agent: str, session_id: str) -> datetime | None:
         """When the conversation's session was last noted — after each turn."""
-        noted = self._map_of(agent, safe_session_id(session_id))
-        if not noted.is_file():
+        note = await self._notes.session_note(agent, safe_session_id(session_id))
+        if note is None or not note.resume_id or not note.resume_noted_at:
             return None
-        return datetime.fromtimestamp(noted.stat().st_mtime, tz=timezone.utc)
+        try:
+            return datetime.fromisoformat(note.resume_noted_at)
+        except ValueError:
+            return None
 
     async def reset(self, agent: str, session_id: str) -> None:
         """Forget the conversation: the adapter's session goes (``session/delete``
         on the live session, or on one opened for the purpose), then the
-        engine's note of it and the conversation's directory. Without a
+        engine's note of it (``SessionNotes``: the session's id and the mode a
+        client chose) and the conversation's directory. Without a
         profile to open a session with — the agent has not run here and the
         application has none for it (removed, or its profile does not load) —
         the note alone goes, and the adapter's transcript is left in its home."""
         session_id = safe_session_id(session_id)
         await self.cancel(session_id)
         profile = self._profiles.get(agent) or self._known_profile(agent)
-        if profile is not None and self.has_memory(agent, session_id):
+        noted = bool(await self._resume_id(agent, session_id))
+        if profile is not None and (noted or self._pool.holds(session_id)):
             try:
                 await self._pool.run(
                     agent, session_id, fingerprint=spawn_fingerprint(profile), cwd=None,
@@ -238,15 +258,17 @@ class AcpRuntime:
                 )
             except Exception as exc:  # noqa: BLE001 - the note goes whatever the adapter did
                 logger.warning("agent %s: session %s was not deleted on the adapter's side: %s", agent, session_id, exc)
-        elif profile is None and self._map_of(agent, session_id).is_file():
+        elif profile is None and noted:
             logger.warning(
                 "agent %s has no profile to open a session with; conversation %s is forgotten here, "
                 "its transcript stays in the adapter's home", agent, session_id,
             )
         async with self._pool.lock(session_id):
             await self._pool.drop(session_id)
-            # The note, and whatever another runtime kept here before the
-            # agent moved to this one.
+            # The note, id and mode — gone already when the session forgot it
+            # — and whatever another runtime kept on disk before the agent
+            # moved to this one.
+            await self._notes.forget_session_note(agent, session_id)
             forget_conversation_memory(self._session_dir, agent, session_id)
         logger.info("reset session %s", session_id)
 
@@ -260,6 +282,24 @@ class AcpRuntime:
     async def cancel(self, session_id: str) -> bool:
         return await self._pool.cancel(safe_session_id(session_id))
 
+    def passes_commands(self, profile: AgentProfile) -> bool:
+        return isinstance(profile, AcpProfile) and profile.session_control
+
+    async def set_mode(self, agent: str, session_id: str, mode: str) -> SessionModes:
+        """Put the conversation's live session in ``mode`` (``RuntimeControl``),
+        noted for a later process. With no session live in this process,
+        ``no_session``: which modes the runtime offers is the live session's
+        to say, and a mode only noted here would not reach a session of the
+        conversation live in another process, while the answer said it was
+        set."""
+        session = self._pool.live(safe_session_id(session_id))
+        if isinstance(session, AcpSession) and session.usable:
+            return await session.set_mode(mode)
+        profile = self._profiles.get(agent) or self._known_profile(agent)
+        if profile is not None and not profile.session_control:
+            raise ModeRefused(MODE_REFUSED_OFF, f"agent {agent}: runtime.session_control is off; its session's mode is not a client's to set")
+        raise ModeRefused(MODE_REFUSED_NO_SESSION, f"agent {agent}: no live session of this conversation; run a turn first")
+
     def stats(self) -> RuntimeStats:
         return self._pool.stats()
 
@@ -270,8 +310,9 @@ class AcpRuntime:
 
     # -- internals -------------------------------------------------------------------
 
-    def _map_of(self, agent: str, session_id: str) -> Path:
-        return conversation_memory_dir(self._session_dir, agent, session_id) / SESSION_MAP_FILE
+    async def _resume_id(self, agent: str, session_id: str) -> str:
+        note = await self._notes.session_note(agent, session_id)
+        return note.resume_id if note is not None else ""
 
     def _known_profile(self, agent: str) -> AcpProfile | None:
         """The application's profile for an agent that has not run here —
@@ -300,7 +341,6 @@ class AcpRuntime:
             env={**granted, **self._adapter.environment(home, granted, builtins)},
             inherit=(*self._inherit, *profile.inherit), inherit_all=profile.inherit_all,
         )
-        memory_dir = conversation_memory_dir(self._session_dir, profile.name, safe_id) if safe_id else None
         # The engine's tools are the tool server's, reached as an MCP server
         # the session is told about. The process proves its session there, a
         # memoryless run under an id of its own that no conversation resolves
@@ -314,7 +354,7 @@ class AcpRuntime:
             runtime_scope(
                 application, program=self._adapter.program,
                 readable=[profile.config_dir, *(Path(skill) for skill in profile.skills), *([kit] if kit else [])],
-                writable=[home, *([memory_dir] if memory_dir else [])],
+                writable=[home],
                 granted=granted, env=env, urls=[door.url] if door else [],
             )
             if application is not None else None
@@ -344,7 +384,7 @@ class AcpRuntime:
             )
         session = AcpSession(
             process, profile=profile, adapter=self._adapter, session_id=safe_id or "",
-            memory_dir=memory_dir, home=home, cwd=working_dir, skills_kit=kit, process_scope=scope, version=self._version,
+            notes=self._notes if safe_id else None, home=home, cwd=working_dir, skills_kit=kit, process_scope=scope, version=self._version,
             engine_server=engine_server, proof_session_id=proof_id, ui_bridge=self._ui,
             confirmation=self._confirmation,
         )

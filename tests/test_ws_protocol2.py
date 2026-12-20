@@ -44,7 +44,7 @@ class _Streaming:
         self.asked: list[Any] = []
         self.cwds: list[Any] = []
 
-    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
+    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None, as_command=False):
         self.asked.append(deltas)
         self.cwds.append(cwd)
         assert on_event is not None

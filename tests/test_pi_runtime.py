@@ -375,16 +375,16 @@ def _memory_file(root: Path, agent: str, session_id: str) -> Path:
 
 async def test_has_memory_sees_a_live_session_or_a_file_on_disk(tmp_path: Path) -> None:
     rt = _runtime_with([FakeSession()], session_dir=str(tmp_path))
-    assert rt.has_memory("assistant", "assistant--c1") is False
+    assert await rt.has_memory("assistant", "assistant--c1") is False
 
     await rt.run_stateful(_profile(), "assistant--c1", "hi")
-    assert rt.has_memory("assistant", "assistant--c1") is True  # live
+    assert await rt.has_memory("assistant", "assistant--c1") is True  # live
 
     await rt.drop_agent_sessions("assistant")
-    assert rt.has_memory("assistant", "assistant--c1") is False  # gone, and nothing on disk
+    assert await rt.has_memory("assistant", "assistant--c1") is False  # gone, and nothing on disk
     _memory_file(tmp_path, "assistant", "assistant--c1")
-    assert rt.has_memory("assistant", "assistant--c1") is True  # remembered on disk
-    assert rt.has_memory("other", "assistant--c1") is False  # another agent's directory
+    assert await rt.has_memory("assistant", "assistant--c1") is True  # remembered on disk
+    assert await rt.has_memory("other", "assistant--c1") is False  # another agent's directory
 
 
 def test_forgetting_a_conversation_takes_every_file_in_its_directory_and_follows_no_link(tmp_path: Path) -> None:
@@ -403,16 +403,16 @@ def test_forgetting_a_conversation_takes_every_file_in_its_directory_and_follows
     assert forget_conversation_memory(tmp_path, "assistant", "assistant--c1") == 0
 
 
-def test_memory_updated_at_is_the_session_files_own_time(tmp_path: Path) -> None:
+async def test_memory_updated_at_is_the_session_files_own_time(tmp_path: Path) -> None:
     rt = _runtime_with([], session_dir=str(tmp_path))
-    assert rt.memory_updated_at("assistant", "assistant--c1") is None  # nothing remembered here
+    assert await rt.memory_updated_at("assistant", "assistant--c1") is None  # nothing remembered here
     path = _memory_file(tmp_path, "assistant", "assistant--c1")
     os.utime(path, (1_700_000_000, 1_700_000_000))
-    assert rt.memory_updated_at("assistant", "assistant--c1") == datetime.fromtimestamp(
+    assert await rt.memory_updated_at("assistant", "assistant--c1") == datetime.fromtimestamp(
         1_700_000_000, tz=timezone.utc
     )
-    assert rt.memory_updated_at("other", "assistant--c1") is None  # another agent's directory
-    assert _runtime_with([]).memory_updated_at("assistant", "assistant--c1") is None  # no session dir
+    assert await rt.memory_updated_at("other", "assistant--c1") is None  # another agent's directory
+    assert await _runtime_with([]).memory_updated_at("assistant", "assistant--c1") is None  # no session dir
 
 
 def test_memory_kept_side_by_side_moves_into_a_directory_per_conversation(tmp_path: Path) -> None:
@@ -444,7 +444,7 @@ async def test_memory_the_runtime_cannot_see_counts_as_remembered(tmp_path: Path
     from crucible.runtimes.pi.hosts import HostRouter, LocalHost
 
     # No session directory of its own: pi keeps the files where it likes.
-    assert _runtime_with([]).has_memory("assistant", "assistant--c1") is True
+    assert await _runtime_with([]).has_memory("assistant", "assistant--c1") is True
 
     # An agent hosted elsewhere keeps its sessions in its own container.
     class Elsewhere:
@@ -456,12 +456,12 @@ async def test_memory_the_runtime_cannot_see_counts_as_remembered(tmp_path: Path
 
     hosts = HostRouter(LocalHost(), {"remote": Elsewhere()})
     rt = _runtime_with([], session_dir=str(tmp_path), hosts=hosts)
-    assert rt.has_memory("remote", "remote--c1") is True
-    assert rt.has_memory("assistant", "assistant--c1") is False  # ours, and nothing there
+    assert await rt.has_memory("remote", "remote--c1") is True
+    assert await rt.has_memory("assistant", "assistant--c1") is False  # ours, and nothing there
     # ...and the memory's age is unknown for the same reasons, even with a file
     # under that name here (another agent's leftovers are not its memory).
     _memory_file(tmp_path, "remote", "remote--c1")
-    assert rt.memory_updated_at("remote", "remote--c1") is None
+    assert await rt.memory_updated_at("remote", "remote--c1") is None
 
 
 async def test_reset_ends_the_process_frees_its_slot_and_deletes_the_memory(
@@ -479,7 +479,7 @@ async def test_reset_ends_the_process_frees_its_slot_and_deletes_the_memory(
     await rt.reset("assistant", "assistant--c1")
 
     assert first.closed and not memory.exists() and not memory.parent.exists()
-    assert rt.has_memory("assistant", "assistant--c1") is False
+    assert await rt.has_memory("assistant", "assistant--c1") is False
     # The slot is free right now, not when the reaper gets to it.
     assert (await rt.run_stateful(_profile(), "assistant--c2", "hi")).text == "ok"
     assert not second.closed
@@ -531,7 +531,7 @@ async def test_dropping_a_session_ends_the_process_and_keeps_the_memory(tmp_path
     memory = _memory_file(tmp_path, "assistant", "assistant--c1")
 
     assert await rt.drop_session("assistant", "assistant--c1") is True
-    assert first.closed and memory.exists() and rt.has_memory("assistant", "assistant--c1")
+    assert first.closed and memory.exists() and await rt.has_memory("assistant", "assistant--c1")
     assert await rt.drop_session("assistant", "assistant--c1") is False  # none live any more
     # The next turn is a new process, which goes on from the memory.
     assert (await rt.run_stateful(_profile(), "assistant--c1", "again")).text == "ok"
@@ -607,7 +607,7 @@ async def test_the_runtime_keys_a_session_the_way_the_tool_server_sees_it() -> N
     assert safe in rt._pool._sessions and raw not in rt._pool._sessions
     session.busy = True
     assert await rt.cancel(raw) is True  # found under either spelling
-    assert rt.has_memory("assistant", safe) and rt.has_memory("assistant", raw)
+    assert await rt.has_memory("assistant", safe) and await rt.has_memory("assistant", raw)
 
 
 async def _capture_env(monkeypatch, profile, **runtime_kwargs) -> dict:

@@ -118,6 +118,8 @@ runtime:
   trusted_agents: { ... }  # OPTIONAL — agents this one asks with no card, as the person: {name: {secrets, connections, context, outlives_turn}}
   delegation_session: per_task  # OPTIONAL — per_conversation keeps one session per asking conversation for tasks handed to it
   loop_guard: true         # OPTIONAL — a guard against a turn running in circles; true or {repeat, same_result, calls}
+  session_control: false   # OPTIONAL — claude/codex: clients choose the runtime's session mode and run its /commands;
+                           # off by default — a mode that does not ask takes the engine's gate away (agent-builder)
 ```
 
 Leave `provider`/`model` out unless an agent needs a **different** backend than
@@ -177,6 +179,13 @@ unasked; an edit or write, any other command and a read outside the working
 folder wait. `web_search` on `codex` and `ask_user_confirm` on `claude` are
 never asked about, so naming them there is refused at start. Such a built-in
 is not dropped where nobody can be asked; its calls are refused there.
+All of this holds on `claude` and `codex` only while the session is in a mode
+that asks the engine: `runtime.session_control: true` lets a client choose a
+mode that does not, and then `runtime.confirm` and the engine's refusals
+stop applying to that session — on `codex` the allowlist of built-ins too,
+for writes (a `claude` session keeps only the built-ins `runtime.tools`
+names) — and only confinement holds. Never suggest the setting without
+saying that (agent-builder has the cost in full).
 
 ## Your own tools
 

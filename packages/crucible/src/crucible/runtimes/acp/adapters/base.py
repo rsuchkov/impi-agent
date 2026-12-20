@@ -38,6 +38,15 @@ class Adapter(Protocol):
     provider: str
     # The executable the driver starts; what confinement lets it read.
     program: str
+    # The session modes in which the runtime still asks the client before
+    # the calls the engine answers (a permission request): in any other mode
+    # it runs its built-ins unasked, and ``runtime.confirm`` and the refusals
+    # of a write into its home or of one that names no file no longer stand
+    # before them — only the process's confinement does. The allowlist of
+    # built-ins still holds where the runtime is started with only those
+    # built-ins (``session_meta``, ``environment``); a built-in it cannot
+    # leave out was held back by the asking alone, and now runs.
+    asking_modes: frozenset[str]
 
     def command(self) -> list[str]:
         """The program and its arguments, as started."""

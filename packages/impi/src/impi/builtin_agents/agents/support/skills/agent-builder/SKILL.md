@@ -63,6 +63,8 @@ runtime:
   # thinking: medium         # optional; off | minimal | low | medium | high | xhigh | max — lower it when answers get truncated
   tools: [read, bash]        # the ONE allowlist (see "Tool gating")
   # confirm: [bash]          # optional; built-ins of `tools` a person is asked about before a call (on claude: the calls Claude Code asks about; see "Tool gating")
+  # session_control: false   # optional; claude/codex only: a client may choose the runtime's session mode and run its
+  #                          #   own /commands. Off by default; never turn it on without saying its cost (see "Tool gating")
   # tools_in_channels: [...]   # optional; a channel or a thread, on any gateway, gets only these of `tools` ({except: [...]} too)
   # tools_by_gateway:        # optional; an agent on several gateways allowed less on one:
   #   slack: [read]          #   a gateway named here gets only these of `tools`, or
@@ -228,6 +230,47 @@ What fails:
   no conversation, an MCP `read` token): the agent keeps it and every call
   the runtime asks about is refused. On `codex` any no ends the turn (`I stopped here: "Edit files" was
   declined.`).
+
+**The runtime's modes and commands: `runtime.session_control`.** `true` (on
+`claude` or `codex`; `pi` refuses it at start: `runtime.session_control: this
+runtime has no session modes or commands of its own to hand a client …`;
+anything but `true`/`false` fails the profile) lets the agent's clients choose
+the runtime's session mode — a `set_mode` frame on ws, `POST
+…/conversations/{conversation}/mode` on http, `session_modes` and
+`runtime_commands` events in the journal — and run the runtime's own
+commands: a person's message that starts with `/`, alone in its turn, goes
+to the runtime as written, on every gateway (on Slack and Mattermost only if
+the platform delivers it rather than taking it as its own slash command) —
+except on the conversation's first turn, where it reaches the model as text
+with the history replayed. A scheduled `prompt` task starting with `/` is
+refused either way. The chosen mode is remembered for
+the conversation until a reset. Off by default.
+
+Never write it, or suggest it, without saying what it costs first —
+`$IMPI_ROOT/docs/creating-agents.md` "What turning it on costs":
+
+- in a mode that does not ask — `acceptEdits`, `auto`, `bypassPermissions` on
+  `claude`; `workspace-write`, `agent`, `agent-full-access` on `codex` —
+  `runtime.confirm` and the refusals of a write into the runtime's home or of
+  one naming no file stop applying to that session; only confinement holds
+  (Codex's shell stays off: a setting, not a mode). A `claude` session still
+  has only the built-ins `runtime.tools` names; on `codex` the allowlist stops
+  holding for writes — its patch tool is always there, so an agent allowed
+  neither `edit` nor `write` writes all the same;
+- commands run as the runtime has them, unfiltered: `/plugin marketplace
+  add` installs code from anywhere, Codex's `/logout` signs the agent's
+  account out, Codex's `/status` prints the account's email, plan and
+  credits into the conversation, `/review` and `/compact` spend tokens;
+- anyone who can write to the agent runs commands, and any ws service or
+  http caller allowed the agent sets modes — the engine decides nothing
+  about who; whatever a gateway takes for a person's message counts: a
+  Mattermost incoming-webhook post, a model posting as the person through a
+  connected account or an MCP server, an MCP client's message.
+
+Recommend it only for an agent on the operator's own machine or behind a
+client they trust, never for an agent many people talk to in a chat, and
+pair it with `confinement: conversation` or `agent`, never `off`. Each entry
+into a mode that does not ask is a WARNING in the engine log.
 
 **Tables and charts** need nothing in the profile: an agent writes plain
 Markdown. A Markdown table is drawn as a table on Mattermost and on Slack (up

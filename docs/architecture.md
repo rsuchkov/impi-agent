@@ -93,7 +93,14 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   `FileChange`s — answered with a `ConfirmOutcome`), `TurnClock` (stop a
   turn's timeout while a person is being waited on), `RuntimeControl` (operate
   the runtime from outside its turns: does it still remember a conversation,
-  forget one, interrupt a turn, how full is it).
+  forget one, interrupt a turn, put its session in another mode, does a
+  profile pass a person's `/` to the runtime, how full is it),
+  `ports/agent/session_control` (a runtime's session modes and its own
+  commands handed to a client when the profile says `session_control`:
+  `SessionModes`, `CommandsAvailable`, `ModeSetter`, `ModeRefused`) and
+  `SessionNotes` (`ports/agent/session_notes`: where a driver notes the id a
+  runtime resumes a conversation's session by and the mode a client chose —
+  the application's store, on the conversation's record).
 - **Turn** (`ports/turn`): `TurnScope` (what belongs to one turn — credentials
   sent with the message in `TurnSecrets`, which never prints them; attributes;
   flags a tool leaves for the flow), `TurnPlace` (where the turn answers),
@@ -229,8 +236,12 @@ a question asked on a session the program started under the conversation's
 (a subagent's) answered the same way, and a write into the runtime's own home
 refused whatever the allowlist says,
 a form the model puts to the person (an ACP elicitation) asked through the
-`UiBridge` port, a card a question (`forms`), a session resumed by the id the
-engine keeps beside the conversation's memory;
+`UiBridge` port, a card a question (`forms`), a session resumed by the id
+noted through `SessionNotes` (the store, where the process cannot write) and
+put back in the mode a client chose — the session's modes and the program's
+own commands handed to the turns, and a mode taken from a client, only with
+`AcpProfile.session_control` on, a mode in which the program asks nothing
+(`Adapter.asking_modes`) logged as a warning;
 the engine's tools reach the model as an MCP server at the tool server
 (`POST /mcp`, `crucible.tools.mcp_route`), the session told where with the
 agent's token and the process's session proof (`AcpProfile.tool_door`, a
@@ -776,7 +787,10 @@ back the same way.
   is why the store is a port with two implementations — the relational store
   (`crucible.store.sql`, SQLAlchemy Core: a SQLite file by default, PostgreSQL
   or MySQL on a server) and MongoDB — and why no choice moves what an agent
-  remembers. See [storage.md](storage.md).
+  remembers. One exception: a runtime that keeps the transcript itself (an
+  ACP adapter) resumes it by an id of its own, which the store notes on the
+  conversation's record; with the store lost, such a conversation starts a
+  fresh runtime session. See [storage.md](storage.md).
 - **One relational store, three databases.** The facets are written once in
   SQLAlchemy Core; what differs between SQLite, PostgreSQL and MySQL — an
   upsert's spelling, a lost race's error, NUL in text — lives in one module

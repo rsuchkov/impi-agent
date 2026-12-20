@@ -49,11 +49,13 @@ from crucible.gateways.journal import (
     EV_ACTIONS_RETIRED,
     EV_MESSAGE_JOINED,
     EV_MESSAGE_READ,
+    EV_SESSION_MODES,
     STARTED_BY_ENGINE,
     STATUS_RUNNING,
     answer_of,
     wire_action,
     wire_card,
+    wire_modes,
 )
 from crucible.gateways.working_dir import (
     CWD_NOT_ALLOWED,
@@ -63,6 +65,14 @@ from crucible.gateways.working_dir import (
 from crucible.gateways.ws.events import files_error, frame_files
 from crucible.ports.admission import ClickNotAdmitted, ClickOrigin
 from crucible.ports.agent.runtime import RuntimeControl
+from crucible.ports.agent.session_control import (
+    MODE_REFUSED_BY_RUNTIME,
+    MODE_REFUSED_NO_SESSION,
+    MODE_REFUSED_OFF,
+    MODE_REFUSED_UNKNOWN,
+    ModeRefused,
+    ModeSetter,
+)
 from crucible.ports.chat.directory import AgentDirectory
 from crucible.ports.chat.flow import (
     Joined,
@@ -120,6 +130,10 @@ READINESS_PROBE_TIMEOUT_S = 2.0
 
 # The status a control's refused answer is told with.
 _REFUSED_STATUS = {REFUSED_NOT_FOUND: 404, REFUSED_NOT_AVAILABLE: 409, REFUSED_VALIDATION: 422}
+# The status a mode not set is answered with, by why (``ModeRefused.code``).
+_MODE_REFUSED_STATUS = {
+    MODE_REFUSED_OFF: 409, MODE_REFUSED_NO_SESSION: 409, MODE_REFUSED_UNKNOWN: 422, MODE_REFUSED_BY_RUNTIME: 502,
+}
 
 
 def _expired(expires_at: str) -> bool:
@@ -354,6 +368,7 @@ class HttpHub:
         app.router.add_get("/v1/agents/{agent}/conversations", self._list_conversations)
         app.router.add_get("/v1/agents/{agent}/conversations/{conversation}", self._get_conversation)
         app.router.add_post("/v1/agents/{agent}/conversations/{conversation}/cancel", self._cancel)
+        app.router.add_post("/v1/agents/{agent}/conversations/{conversation}/mode", self._set_mode)
         app.router.add_post("/v1/agents/{agent}/conversations/{conversation}/actions", self._conversation_action)
         app.router.add_get("/v1/turns/{turn}/events", self._events)
         app.router.add_get("/v1/traces/{token}", self._trace)
@@ -874,6 +889,30 @@ class HttpHub:
         else:
             raise Refusal(409, "not_cancellable", "this turn cannot be interrupted here")
         return web.json_response({"turnId": turn.id, "cancelled": cancelled})
+
+    async def _set_mode(self, request: web.Request) -> web.Response:
+        """Put the conversation's runtime session in another of the runtime's
+        modes (``{"mode": …}``), for an agent whose profile hands them to a
+        client (``runtime.session_control``): the modes as they stand after,
+        or a refusal with the reason's code. A turn running in the
+        conversation has them in its journal too (``session_modes``); with
+        none running, the answer is the only word of it."""
+        body = await self.body(request)
+        caller = await self.caller(request, body)
+        agent, sink, _ = self._agent(request, caller)
+        mode = body.get("mode")
+        if not isinstance(mode, str) or not mode.strip():
+            raise Refusal(422, "validation", "`mode` must be a non-empty string")
+        if not isinstance(sink, ModeSetter):
+            raise Refusal(409, REFUSED_NOT_AVAILABLE, f"agent {agent!r} takes no mode here")
+        key = self.conversation_key(caller, request.match_info["conversation"])
+        try:
+            modes = await sink.set_mode(key, mode.strip())
+        except ModeRefused as refused:
+            raise Refusal(_MODE_REFUSED_STATUS.get(refused.code, 409), refused.code, str(refused)) from None
+        if (running := self.turns.active(key)) is not None:
+            running.journal.emit(EV_SESSION_MODES, **wire_modes(modes))
+        return web.json_response(wire_modes(modes))
 
     async def _action(self, request: web.Request) -> web.Response:
         body = await self.body(request)

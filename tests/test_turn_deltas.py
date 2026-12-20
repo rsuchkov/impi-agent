@@ -167,7 +167,7 @@ class _Streaming:
     def __init__(self) -> None:
         self.asked: list[Deltas | None] = []
 
-    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
+    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None, as_command=False):
         self.asked.append(deltas)
         assert on_event is not None
         on_event(ToolStarted(call_id="c1", tool="read", args={}))

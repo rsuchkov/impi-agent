@@ -25,8 +25,93 @@ when a release is cut, and `impi update` shows the target version's section.
   on crucible: `GatewayConfig.slack_reply_format`, `SlackChatClient(reply_format=)`
   and the constants `REPLY_BLOCKS` (`crucible.gateways.handle`), `REPLY_TEXT`
   and `REPLY_FORMATS` (`crucible.gateways.slack.reply`) are gone.
+- **A `claude` or `codex` conversation starts a fresh runtime session once
+  after the upgrade.** Which ACP session a conversation is was noted in
+  `{DATA_DIR}/sessions/<agent>/<conversation>/acp-session.json`, a file the
+  runtime's process could write; it is now noted in the store, on the
+  conversation's record, and the file is neither read nor written. An ongoing
+  conversation's first turn after the upgrade opens a new session of the
+  runtime — its history in the chat replayed as for a new conversation;
+  nothing carries the old id over. The runtime's transcript of the old session
+  stays in the agent's home (`{DATA_DIR}/homes/<agent>/claude/` or
+  `…/codex/`): no note names it any more, so nothing the engine does — a
+  reset, the retention sweep, `impi sessions delete` — deletes it; remove it
+  by hand. With the store lost, such a conversation starts afresh the same way
+  (a pi conversation still resumes from its files). Going back to v0.71 takes,
+  with the engine stopped, `impi store migrate --to 0001` on the relational
+  store first (nothing on MongoDB).
+- **For an application on crucible:** `RuntimeControl.has_memory` and
+  `memory_updated_at` are coroutines (`await` them; a runtime of your own
+  makes them `async`), and `RuntimeControl` adds `passes_commands(profile)`
+  and `set_mode(agent, session_id, mode)` — a runtime with no modes answers
+  `False` and raises `ModeRefused(MODE_REFUSED_OFF, …)`.
+  `AgentRuntime.run_stateful` takes `as_command` (default `False`): only a
+  call that says so hands the runtime a prompt reading as its own command, and
+  a runtime of your own accepts the keyword. `AcpSession(memory_dir=…)` is
+  `AcpSession(notes=…)`, and `crucible.runtimes.acp.SESSION_MAP_FILE` is gone.
+  A `Store` of your own implements `SessionNoteStore` (four methods) besides;
+  the store's own sessions table gets three columns (revision `0002`).
 
 **Added:**
+
+- **A client may choose a `claude` or `codex` agent's session mode and run its
+  runtime's own commands — off by default, and costly when on.**
+  `runtime.session_control: true` in `agent.yaml` hands the agent's clients
+  every mode and every command the runtime offers, on every gateway it is on.
+  The modes and commands travel as `session_modes` (`current`, `available[{id,
+  name, description}]`) and `runtime_commands` (`commands[{name, description,
+  inputHint}]`) events of the http and ws journals, at a process's first turn
+  and whenever they change; a ws service chooses a mode with a `set_mode
+  {agent, conversation_id, mode}` frame (needs `turns`; answered `mode_set`
+  and a journaled `session_modes` event, or an `error` with code
+  `session_control_off`, `unknown_mode`, `no_session` — run a turn first; also
+  when the session is live on another replica — `mode_not_set`, `validation`,
+  `protocol`, `not_available`), an http caller with `POST
+  /v1/agents/{agent}/conversations/{conversation}/mode {"mode": …}` (`200
+  {current, available}`; `409 session_control_off` / `no_session`, `422
+  unknown_mode`, `502 mode_not_set`; a turn running in the conversation gets a
+  `session_modes` event in its journal). The mode a client chose is remembered
+  for the conversation and put back in a later process and after a restart; a
+  reset forgets it, and while the setting is off it is not put back. A
+  person's message that starts with `/`, alone in its turn, goes to the
+  runtime as written; one in a batch, with a file, from the engine or from
+  another agent reaches the model as text, and so does one on the
+  conversation's first turn (the history replayed with it); a command is never
+  put into a running turn, and a scheduled `prompt` task starting with `/` is
+  refused, the setting on or off. **The cost:** in a mode that does not ask —
+  `acceptEdits`, `auto`, `bypassPermissions` on `claude`; `workspace-write`,
+  `agent`, `agent-full-access` on `codex` — `runtime.confirm` and the refusals
+  of a write into the runtime's home or of one naming no file no longer apply
+  to that session, only confinement does; a `claude` session still has only
+  the built-ins `runtime.tools` names, while on `codex`, whose patch tool is
+  always there, the allowlist stops holding for writes. Commands run as the
+  runtime has them (`/plugin marketplace add` installs code from anywhere,
+  Codex's `/logout` signs the agent out, Codex's `/status` prints the
+  account's email into the conversation); whatever a gateway takes for a
+  person's message counts — a Mattermost incoming-webhook post, a model
+  posting as the person through a connected account or an MCP server, an MCP
+  client's message. Every entry into such a mode is a WARNING in the log. Turn
+  it on for an agent on a personal machine or behind a trusted client —
+  docs/creating-agents.md "What turning it on costs". Slack and Mattermost
+  keep a `/` message as their own slash command and may not deliver it. A `pi`
+  profile with the setting is refused at start. For an application:
+  `crucible.ports.agent.session_control` (`SessionModes`, `SessionMode`,
+  `CommandsAvailable`, `RuntimeCommand`, `ModeRefused` and its codes,
+  `ModeSetter`, `reads_as_command`), `AgentSpec.session_control`,
+  `AcpProfile.session_control`, `Adapter.asking_modes`; `AgentFlow`,
+  `MessageCoalescer` and `OwnedFlow` are `ModeSetter`s.
+- **The runtime's session note in the store.** Which ACP session a
+  conversation is (`resume_id`), the mode a client chose (`session_mode`) and
+  when the id was last noted (`resume_noted_at`) live on the conversation's
+  record: revision `0002` of the relational store adds the three columns to
+  `sessions` (empty on existing rows; back with `impi store migrate --to
+  0001`), MongoDB keeps them as fields of the session document. Deleting the
+  record deletes the note; `impi sessions list` counts a note's session id as
+  memory kept, and a reset — whichever runtime the agent is on by then — the
+  retention sweep and `impi sessions delete` forget it. For an application:
+  `crucible.ports.agent.session_notes` (`SessionNotes`, `SessionNote`),
+  `SessionNoteStore` on every `Store`, `AcpRuntime(session_notes=)` (without
+  it, `InMemorySessionNotes`: the notes last as long as the process).
 
 - **For an application on crucible:** `InteractionsServer`, `CallbackServer`,
   `WardServer` and the runtime relay's `RelayServer` have a `port` property —
@@ -37,6 +122,12 @@ when a release is cut, and `impi update` shows the target version's section.
 
 **Changed:**
 
+- **A confined `claude` or `codex` process no longer writes the
+  conversation's directory** under `{DATA_DIR}/sessions/`: nothing of the
+  engine's is kept there for it any more, so its confinement no longer
+  grants it. A prompt starting with `/` refused on such an agent says why:
+  `… refused (runtime.session_control is off)`, or, with the setting on, `…
+  refused (not handed as a person's command)`.
 - **For developers: `make test` runs in parallel** (pytest-xdist, a worker per
   core, a 60 s timeout on every test); `make test-serial` runs the suite one
   test at a time, for chasing a failure. Run `uv sync` (or `make install`)

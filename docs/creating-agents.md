@@ -64,6 +64,9 @@ runtime:
   tools: [read, bash]     # the single capability allowlist (see "Tool gating")
   confirm: [bash]         # optional; built-ins of `tools` a person is asked about before a call
                           #   (see "Asking before a built-in runs")
+  session_control: false  # optional; claude/codex: a client may choose the runtime's session mode
+                          #   and run its own /commands. Off by default — read "What turning it on
+                          #   costs" first: a mode that does not ask takes the engine's gate away
   tools_by_gateway:       # optional; a gateway named here gets only these of `tools`
     slack: [read]         #   (a subset), or {except: [bash]} for all but some;
     http: {except: [bash]} #   one not named gets them all
@@ -516,6 +519,139 @@ model told why. Unlike a typed tool that must be confirmed, a built-in named
 here is not taken out of the agent's tool list where nobody can be asked: the
 agent keeps it, and every call of it is refused. What the model reads on a no,
 per runtime, is in [runtime-notes.md](runtime-notes.md#asking-before-a-built-in-runs).
+
+All of this holds while the session is in the mode that asks the engine. An
+agent with `runtime.session_control` on can be put in a mode that does not
+(next), and then nothing in this section is asked.
+
+### The runtime's modes and commands (`runtime.session_control`)
+
+Claude Code and Codex keep a session in one of several *modes* — how much
+the runtime asks before it acts — and have commands of their own (`/status`,
+`/review`, `/compact`) that a prompt starting with `/` runs instead of
+reaching the model. The engine keeps every session in the mode that asks it
+(`default` on `claude`, `read-only` on `codex`) and never hands the runtime a
+person's `/` as a command. `runtime.session_control: true` hands both to the
+agent's clients:
+
+```yaml
+runtime:
+  kind: claude
+  session_control: true   # off by default; read "What turning it on costs" below first
+```
+
+With it on:
+
+- **Modes.** The runtime's modes — the one in effect and every one it offers,
+  under its own names and descriptions — and its commands travel as
+  `session_modes` and `runtime_commands` events of the turn: at the first
+  turn of a process, and whenever either changes. A client chooses a mode
+  with a `set_mode` frame on ws or `POST …/conversations/{conversation}/mode`
+  on http
+  ([ws-gateway.md](ws-gateway.md#protocol-2-following-turns-whole),
+  [http-gateway.md](http-gateway.md#post-v1agentsagentconversationsconversationmode)),
+  an application through `ModeSetter` ([building-an-app.md](building-an-app.md)).
+  Every mode the runtime offers is accepted — the engine keeps no list of its
+  own — and only on a live session: before the conversation's first turn
+  (or after its process was reaped) the answer is `no_session`; run a turn
+  first. The mode a client chose is remembered for the conversation, in the
+  store: a later process of it — after the idle reaper, a reload, an engine
+  restart — is put back in it, and a reset of the conversation forgets it. A
+  mode the runtime moves to by itself is told (a `session_modes` event) but
+  not remembered; when it is one that does not ask, the log warns of it too.
+  With the setting off no event is sent; the warning still comes if the
+  runtime moves itself to a mode that does not ask.
+- **Commands.** A person's message that starts with `/`, alone in its turn,
+  goes to the runtime as written, on every gateway the agent is on — ws,
+  http, MCP, a chat — and the runtime runs it: no speaker line, no history,
+  no picture. A `/` inside a batch of several messages, in a message with a
+  file, from the engine (its own commands, a reaction's command, a scheduled
+  `turn` task) or from another agent reaches the model as text, as it always
+  did. A command is never put into a running turn: it waits, and is a turn
+  of its own. Nor is a command the conversation's first turn — its first
+  message, or the first after the runtime lost its memory of it: that turn
+  replays the history to the model, which a command would skip, so the
+  message reaches the model as text with its speaker line; send the command
+  again once the conversation is under way. A scheduled `prompt` task — a
+  memoryless run of a prompt the model may have written — is never a
+  person's command: one starting with `/` is refused, as with the setting
+  off.
+- **Chats.** Slack and Mattermost take a message that starts with `/` as
+  their own slash command: they answer one they do not know themselves and
+  do not deliver it, and `/status` may be the platform's own. A runtime's
+  command reaches the agent from a chat only where the platform delivers the
+  text. Choosing a mode from a chat takes something the application builds
+  on the shared `set_mode` port; impi builds none.
+
+With it off — the default — none of that: the session stays in the mode that
+asks, a person's `/` reaches the model with their speaker line, and a `prompt`
+task starting with `/` is refused (`AcpSlashCommandRefused`). Turning it off
+(and reloading) restarts each conversation's process at its next turn, in the
+mode that asks; a remembered mode is not put back while the setting is off,
+and stays noted for when it is turned on again. The value is `true` or
+`false` (`runtime.session_control must be true or false`, and the profile
+does not load). `pi` has no modes or commands of its own to hand over: a
+`pi` agent with the setting is refused at start — `runtime.session_control:
+this runtime has no session modes or commands of its own to hand a client
+(leave it out, or run the agent on a runtime that has them)`.
+
+#### What turning it on costs
+
+**The engine's gate is consulted only while the runtime asks it, and a mode
+that does not ask takes the gate away.** Turn the setting on only for an
+agent on a personal machine, or behind a client you trust — one person and
+their own agent — and not for an agent many people talk to.
+
+- **Modes that do not ask.** On `claude`: `acceptEdits` (an edit or a write
+  runs unasked), `auto` (Claude Code's own classifier decides) and
+  `bypassPermissions` (nothing is asked) — the last two only where Claude's
+  adapter offers them. On `codex`: `workspace-write` (a write inside the
+  workspace runs unasked), `agent` (only what Codex's own review calls unsafe
+  is asked) and `agent-full-access` (nothing is asked). Still asking:
+  `default` and `plan` on `claude`, `read-only` on `codex`. Claude's
+  `dontAsk` is not offered (`unknown_mode`).
+- **What stops holding in such a mode, for that session:** whatever the
+  engine decides when the runtime asks it — `runtime.confirm`, the refusal of
+  a write into the runtime's own home and the refusal of a write that names
+  no file. The runtime runs its built-ins without a permission request, so
+  the engine is never asked; only the process's confinement still holds
+  (Landlock — and at `confinement: off`, nothing). The allowlist of
+  built-ins (`runtime.tools`) holds where the runtime is started with only
+  those: a `claude` session has only the built-ins `runtime.tools` names, in
+  every mode. On `codex` it does not hold for writes: Codex's patch tool is
+  always there, and the allowlist kept it from writing only by refusing its
+  permission requests — in a mode that does not ask, an agent without `edit`
+  or `write` writes all the same. Codex's shell is switched off in its
+  settings, not by a mode, and stays off. (Checked: Codex in `agent` wrote a
+  file with no permission request.) The engine's own typed tools are still
+  checked at the tool server, which no mode reaches.
+- **Commands run as the runtime has them.** The engine lists none and
+  filters none; the list is the runtime's — Codex's includes the skills
+  cached in its home (`$openai-templates:*`). Some have side effects: Claude's
+  adapter's `/plugin marketplace add <url>` installs code from anywhere into
+  the agent's home; Codex's `/logout` signs the agent's account out, for every
+  conversation, until `impi runtime login` again; `/mcp` reconnects servers;
+  `/review` and `/compact` spend tokens; Codex's `/status` prints the account's
+  email, plan, session id and credits into the conversation, for whoever reads
+  it.
+- **Everyone the agent answers has it.** Who may choose a mode or run a
+  command is not the engine's to decide: anyone who can write to the agent
+  can run a command, and any ws service or http caller allowed the agent can
+  set a mode, for every conversation it holds. Narrow it in front — the
+  services and callers you hand a token, the application's own rules.
+- **A command is a person's message, as the gateway tells it.** Whatever
+  a gateway hands the engine as a person's message counts: on Mattermost a
+  post through an incoming webhook reads as a person's (only a bot's own
+  posts are told apart), so a webhook post starting with `/` runs as a
+  command; so does a message a model posts as the person through a tool that
+  writes with their account (a connected account, an MCP server), and an
+  MCP client's message — an MCP client is usually a model
+  ([security.md](security.md#known-limits)).
+- **The log says so each time.** Every time a session enters a mode that
+  does not ask, the engine logs a WARNING: `agent <name>: conversation <id>
+  is in mode '<mode>' (<how>), in which the runtime does not ask the engine
+  before it acts: …`, `<how>` being `chosen by a client`, `restored in a new
+  process` or `the runtime's own change`.
 
 ## Programs over many records (`run_python`)
 

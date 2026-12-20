@@ -1011,7 +1011,7 @@ class _Answering:
     def __getattr__(self, name: str):
         return getattr(self._inner, name)
 
-    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None):
+    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None, as_command=False):
         self.prompts.append(message)
         return PiResult(text="ok")
 

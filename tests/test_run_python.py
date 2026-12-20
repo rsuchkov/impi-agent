@@ -30,12 +30,14 @@ from crucible.python_runs import (
     RunPythonSettings,
 )
 from crucible.python_worker import (
+    CONFINED_WORKER,
     confined_worker_command,
     worker_scope,
 )
 from crucible.tools.base import UNTRUSTED_NOTE, Tool, ToolContext, Untrusted
 from crucible.tools.registry import ToolRegistry
 from crucible.tools.runner import ToolRunner
+from tests.conftest import wait_until
 
 AGENT = "assistant"
 SESSION = "assistant--c1"
@@ -443,16 +445,26 @@ async def test_with_landlock_the_worker_runs_through_the_launcher(tmp_path: Path
     assert tool._workers.confined
     # The pool starts the next worker as one ends: the command becomes the
     # confined monty once it has added the launcher's rules.
-    for _ in range(100):
-        commands = [cmd for cmd in _children() if cmd]
-        if commands and all(cmd[0].endswith(b"/monty") for cmd in commands):
-            break
-        await asyncio.sleep(0.05)
-    assert commands and all(cmd[0].endswith(b"/monty") for cmd in commands), commands
+    def all_confined() -> bool:
+        commands = _worker_commands()
+        return bool(commands) and all(cmd[0].endswith(b"/monty") for cmd in commands)
+
+    await wait_until(all_confined, timeout=20.0)
 
 
-def _children() -> list[list[bytes]]:
-    return [Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") for pid in _worker_pids()]
+def _worker_commands() -> list[list[bytes]]:
+    """The commands of this process's children that are the tool's workers —
+    the launcher, or the monty it became — skipping a child that is gone or
+    has no command line any more (a zombie), and any other test's child."""
+    commands = []
+    for pid in _worker_pids():
+        try:
+            cmd = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if any(part.endswith((b"/monty", CONFINED_WORKER.encode())) for part in cmd):
+            commands.append(cmd)
+    return commands
 
 
 def _worker_pids() -> list[str]:

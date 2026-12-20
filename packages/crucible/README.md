@@ -70,6 +70,14 @@ An application depends only on these; concretes are swappable behind them.
 - `BuiltinConfirmation` — ask a person whether a call of one of the
   runtime's own built-in tools may run (`AgentSpec.builtins_to_confirm`); the tool gate
   answers it (`crucible.interactions.builtin_gate.BuiltinCallGate`).
+- `session_control` — a runtime's session modes and its own commands, handed
+  to a client when the profile says so (`AgentSpec.session_control`, off by
+  default: a mode in which the runtime stops asking is one in which the
+  engine is not asked either): `SessionModes`, `CommandsAvailable`,
+  `ModeSetter`, `ModeRefused`.
+- `SessionNotes` (`session_notes`) — where a runtime driver notes the id a
+  runtime resumes a conversation's session by and the mode a client chose;
+  every `Store` is one, keeping the note on the conversation's record.
 
 **Chat ports** (`crucible.ports.chat`):
 - `ChatClient` — the agent's outbound platform surface: replies, reactions,

@@ -10,10 +10,12 @@ suite holds both to the same answers.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import fields
 
 from pymongo import AsyncMongoClient
 from pymongo.errors import DuplicateKeyError
 
+from crucible.ports.agent.session_notes import SessionNote
 from crucible.ports.chat.directory import AgentInfo
 from crucible.store import clock
 from crucible.store.base import (
@@ -178,6 +180,31 @@ class MongoSessionStore(
             {"$or": [{"seen_at": {"$lt": before}}, {"seen_at": {"$exists": False}}]}
         )
         return result.deleted_count
+
+    # -- session notes: fields of the conversation's document ------------------
+
+    async def session_note(self, agent: str, runtime_session_id: str) -> SessionNote | None:
+        db = await self._ready()
+        doc = await db[SESSIONS].find_one({"agent": agent, "runtime_session_id": runtime_session_id})
+        note = from_doc(SessionNote, doc) if doc else None
+        return note if note is not None and (note.resume_id or note.session_mode) else None
+
+    async def note_resume_id(self, agent: str, runtime_session_id: str, resume_id: str) -> None:
+        await self._update_session_note(agent, runtime_session_id, resume_id=resume_id, resume_noted_at=clock.now_iso())
+
+    async def note_session_mode(self, agent: str, runtime_session_id: str, mode: str) -> None:
+        await self._update_session_note(agent, runtime_session_id, session_mode=mode)
+
+    async def forget_session_note(self, agent: str, runtime_session_id: str) -> None:
+        db = await self._ready()
+        await db[SESSIONS].update_one(
+            {"agent": agent, "runtime_session_id": runtime_session_id},
+            {"$unset": {field.name: "" for field in fields(SessionNote)}},
+        )
+
+    async def _update_session_note(self, agent: str, runtime_session_id: str, **changes: str) -> None:
+        db = await self._ready()
+        await db[SESSIONS].update_one({"agent": agent, "runtime_session_id": runtime_session_id}, {"$set": changes})
 
     # -- interactions and forms ------------------------------------------------
 

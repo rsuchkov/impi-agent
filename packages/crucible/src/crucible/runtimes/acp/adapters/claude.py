@@ -112,6 +112,11 @@ MODEL_OPTION = "model"
 EFFORT_OPTION = "effort"
 MODE_OPTION = "mode"
 ASKING_MODE = "default"
+# The adapter's modes that still ask the client: ``default``, and ``plan``,
+# which changes nothing until it is left and asks as ``default`` does. In
+# ``acceptEdits`` an edit or a write runs unasked, in ``auto`` Claude Code's
+# own classifier decides, and ``bypassPermissions`` asks about nothing.
+ASKING_MODES = frozenset({ASKING_MODE, "plan"})
 # The port's thinking levels this runtime has an effort for (``refusals``
 # turns the others away at profile build).
 EFFORT_BY_THINKING: Mapping[str, str] = {
@@ -189,6 +194,7 @@ def auth_status(cli: str, env: Mapping[str, str], *, timeout_s: float = _STATUS_
 class ClaudeAdapter:
     kind = KIND
     provider = PROVIDER
+    asking_modes = ASKING_MODES
 
     def __init__(self, program: str = DEFAULT_PROGRAM) -> None:
         self.program = program

@@ -17,6 +17,12 @@ import asyncio
 import logging
 from collections.abc import Callable
 
+from crucible.ports.agent.session_control import (
+    MODE_REFUSED_OFF,
+    ModeRefused,
+    ModeSetter,
+    SessionModes,
+)
 from crucible.ports.chat.client import ChatClient
 from crucible.ports.chat.flow import (
     Flow,
@@ -69,6 +75,12 @@ class MessageCoalescer:
         if conv not in self._workers:
             return None
         return await self._flow.join(msg, chat)
+
+    async def set_mode(self, conversation_id: str, mode: str) -> SessionModes:
+        """``ModeSetter``, for the flow behind it."""
+        if not isinstance(self._flow, ModeSetter):
+            raise ModeRefused(MODE_REFUSED_OFF, f"agent {self._agent}: no mode can be set here")
+        return await self._flow.set_mode(conversation_id, mode)
 
     async def stop(self, conversation_id: str, *, gateway: str = "", user_id: str = "") -> TurnStop:
         """``StoppableSink``, for the flow behind: the coalescer is the sink a

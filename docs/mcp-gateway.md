@@ -177,6 +177,12 @@ replica coming back closes what it was running the same way. A record of a
 turn still running is kept a day from its last write, an ended one — however
 it ended — ten minutes.
 
+A request whose text starts with `/`, to an agent with
+`runtime.session_control` on, runs as the runtime's own command — the
+engine takes an MCP client's message for the person's, and an MCP client is
+usually a model, which may write one
+([creating-agents.md](creating-agents.md#what-turning-it-on-costs)).
+
 ## The two doors
 
 A token's scopes are what the person let the client do:

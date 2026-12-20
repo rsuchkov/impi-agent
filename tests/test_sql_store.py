@@ -18,9 +18,10 @@ import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Connection
+from sqlalchemy import Connection, inspect, text
 from sqlalchemy.exc import IntegrityError
 
+from crucible.ports.agent.session_notes import SessionNote
 from crucible.ports.chat.directory import AgentInfo
 from crucible.store.base import FormRecord, InteractionRecord, SchedulerHeartbeat
 from crucible.store.sql import SqlStore, dialect, migrate, sqlite_url
@@ -542,11 +543,49 @@ def test_a_url_the_store_cannot_run_on_is_named_at_composition(url: str, says: s
 async def test_a_store_moved_to_base_makes_its_tables_again_on_its_next_use(tmp_path: Path) -> None:
     store = SqlStore(sqlite_url(tmp_path / "impi.db"))
     try:
-        assert await store.migrate_schema() == ("base", "0001")
-        assert await store.migrate_schema("base") == ("0001", "base")
+        assert await store.migrate_schema() == ("base", "0002")
+        assert await store.migrate_schema("base") == ("0002", "base")
         assert await store.get_by_runtime_session("x") is None  # not "no such table"
     finally:
         await store.close()
+
+
+@pytest.mark.parametrize("backend_name", SQL_BACKENDS)
+async def test_the_session_note_columns_come_onto_a_database_at_the_baseline(backend_name: str, tmp_path: Path) -> None:
+    """A database an earlier version brought to 0001, a conversation in it:
+    0002 adds the note's columns, the conversation kept, its note empty — the
+    runtime opens a fresh session once — and back at 0001 the columns go and
+    the conversation stays."""
+    backend = backend_for(backend_name, tmp_path)
+    store = backend.open()
+    assert isinstance(store, SqlStore)
+    try:
+        assert await store.migrate_schema("0001") == ("base", "0001")
+        row = {
+            "agent": "assistant", "channel_id": "ch1", "conversation_id": "c1", "kind": "dm",
+            "runtime_session_id": "assistant--c1", "created_at": "2026-12-01T00:00:00+00:00",
+            "last_active": "2026-12-01T00:00:00+00:00",
+        }
+        # Past the store's own connection, which would bring the tables up to date first.
+        async with store._engine.begin() as connection:  # noqa: SLF001 - the database as the earlier version left it
+            await connection.execute(
+                text(f"INSERT INTO sessions ({', '.join(row)}) VALUES ({', '.join(':' + name for name in row)})"), row,
+            )
+        assert await store.migrate_schema() == ("0001", "0002")
+        [record] = await store.list()
+        assert record.runtime_session_id == "assistant--c1" and record.last_active == "2026-12-01T00:00:00+00:00"
+        assert await store.session_note("assistant", "assistant--c1") is None
+        await store.note_resume_id("assistant", "assistant--c1", "sess-1")
+        assert (await store.session_note("assistant", "assistant--c1") or SessionNote()).resume_id == "sess-1"
+        assert await store.migrate_schema("0001") == ("0002", "0001")
+        async with store._engine.connect() as connection:  # noqa: SLF001 - the store's next use would move it up again
+            kept = (await connection.exec_driver_sql("SELECT runtime_session_id FROM sessions")).all()
+            columns = {column["name"] for column in await connection.run_sync(lambda sync: inspect(sync).get_columns("sessions"))}
+        assert [tuple(row) for row in kept] == [("assistant--c1",)]
+        assert not columns & {"resume_id", "session_mode", "resume_noted_at"} and "last_gateway" in columns
+    finally:
+        await store.close()
+        backend.cleanup()
 
 
 @pytest.mark.skipif("mysql" not in SQL_BACKENDS, reason="no MySQL server in this environment")
@@ -679,7 +718,7 @@ async def test_tables_at_a_revision_this_version_does_not_know_are_refused_in_wo
     try:
         await store.migrate_schema()
         await run_sql(store, f"UPDATE {VERSION_TABLE} SET version_num = '0999'")
-        says = "at revision 0999, newer than this version knows.*newest is 0001"
+        says = "at revision 0999, newer than this version knows.*newest is 0002"
         with pytest.raises(RuntimeError, match=says):
             await store.migrate_schema()
         reopened = SqlStore(sqlite_url(tmp_path / "db.sqlite"))

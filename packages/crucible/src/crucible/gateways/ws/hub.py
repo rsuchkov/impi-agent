@@ -28,7 +28,12 @@ what a command printed — arrives as ``tool_output`` frames, live the same way:
 the one result that leaves a turn, so off unless said. A ``message`` frame may
 name the folder the agent works in (``cwd``) when the operator gave the
 service roots to name it within; the conversation keeps it for the messages
-that name none.
+that name none. For an agent whose profile hands a client its runtime's
+session modes and commands (``runtime.session_control``), the journal carries
+them (``session_modes``, ``runtime_commands`` events), a ``set_mode`` frame chooses the mode
+(answered ``mode_set``, or an ``error`` with the reason's code), and a
+``message`` that reads as the runtime's own command (``/status``) is run by
+the runtime as written.
 
 Each connection has one writer. Protocol 1 writes as it always did; once a
 hello grants protocol 2, every frame of the connection — events, deltas,
@@ -63,7 +68,12 @@ from crucible.gateways.controls import (
     control_value,
 )
 from crucible.gateways.dispatch import GatewayDispatcher
-from crucible.gateways.journal import EV_ACTIONS_RETIRED, JOURNAL_RETENTION_S
+from crucible.gateways.journal import (
+    EV_ACTIONS_RETIRED,
+    EV_SESSION_MODES,
+    JOURNAL_RETENTION_S,
+    wire_modes,
+)
 from crucible.gateways.working_dir import ConversationFolders, WorkingDirRefused
 from crucible.gateways.ws.events import (
     frame_error,
@@ -82,6 +92,7 @@ from crucible.gateways.ws.turns import (
 )
 from crucible.ports.admission import ClickNotAdmitted, ClickOrigin
 from crucible.ports.agent.runtime import NO_DELTAS, Deltas
+from crucible.ports.agent.session_control import ModeRefused, ModeSetter
 from crucible.ports.chat.client import ChatClient
 from crucible.ports.chat.directory import AgentDirectory
 from crucible.ports.chat.flow import MessageSink, StoppableSink, TurnStop
@@ -505,6 +516,8 @@ class WsHub:
             sink.submit(msg, chat)
         elif kind == "cancel":
             await self._cancel(service, allow, ws, data)
+        elif kind == "set_mode":
+            await self._set_mode(service, allow, ws, data)
         else:
             await self._error(service, ws, f"unsupported frame type {kind!r}")
 
@@ -533,6 +546,46 @@ class WsHub:
         await self._send_back(service, ws, {
             "type": "cancelled", "agent": agent, "conversation_id": data["conversation_id"],
             "cancelled": stop is TurnStop.STOPPED,
+        })
+
+    async def _set_mode(
+        self, service: str, allow: tuple[str, ...] | None, ws: web.WebSocketResponse, data: dict,
+    ) -> None:
+        """Put a conversation's runtime session in another of the runtime's
+        modes — for an agent whose profile hands them to a client
+        (``runtime.session_control``). Answered ``mode_set`` with the mode in
+        effect, and journaled as a ``session_modes`` event; refused as an ``error``
+        with the reason's code (``session_control_off``, ``unknown_mode``,
+        ``no_session``, ``mode_not_set``)."""
+        if not self._follows_turns(service):
+            await self._error(service, ws, "'set_mode' needs a hello granted 'turns'", code=ERROR_PROTOCOL)
+            return
+        for name in ("agent", "conversation_id", "mode"):
+            value = data.get(name)
+            if not isinstance(value, str) or not value.strip():
+                await self._error(service, ws, f"'{name}' must be a non-empty string", code=REFUSED_VALIDATION)
+                return
+        agent, conversation_id, mode = data["agent"].strip(), data["conversation_id"].strip(), data["mode"].strip()
+        if agent not in self._agents or not self._allowed(agent, allow):
+            await self._error(service, ws, f"unknown or not allowed agent {agent!r}", code=REFUSED_VALIDATION)
+            return
+        sink, _chat = self._agents[agent]
+        if not isinstance(sink, ModeSetter):
+            await self._error(service, ws, f"agent {agent!r} takes no mode here", code=REFUSED_NOT_AVAILABLE)
+            return
+        # The conversation as the flow keys it: the same mapping a message takes.
+        incoming = frame_to_incoming(service, {"agent": agent, "conversation_id": conversation_id, "text": ""})
+        try:
+            modes = await sink.set_mode(self._keying.key(agent, incoming), mode)
+        except ModeRefused as refused:
+            await self._send_back(service, ws, {
+                "type": "error", "code": refused.code, "detail": str(refused), "agent": agent,
+                "conversation_id": conversation_id,
+            })
+            return
+        self.emit(agent, incoming.conversation_id, EV_SESSION_MODES, **wire_modes(modes))
+        await self._send_back(service, ws, {
+            "type": "mode_set", "agent": agent, "conversation_id": conversation_id, "mode": modes.current,
         })
 
     async def _hello(self, service: str, allow: tuple[str, ...] | None, ws: web.WebSocketResponse, data: dict) -> None:

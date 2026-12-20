@@ -85,7 +85,11 @@ Three modes — two a person chooses per task, one a program opens:
   reads (`startedBy: "engine"`) — see [http-gateway.md](http-gateway.md).
 - **`prompt`** — a fresh run with no history, whose answer the scheduler posts.
   Cheaper and repeatable; use it for polls and digests that shouldn't drag the
-  whole thread into the model.
+  whole thread into the model. The prompt goes to the runtime as written: on
+  a `claude` or `codex` agent one starting with `/` is refused — with
+  `runtime.session_control` on as well, since the model may have written it
+  and only a person's message runs as the runtime's own command
+  ([creating-agents.md](creating-agents.md#what-turning-it-on-costs)).
 - **`watch`** — opened by a program, not by a person: the application is
   waiting for something outside the conversation (a pipeline, a review, a
   ticket) and wants the agent back in it when that has happened. Every period
