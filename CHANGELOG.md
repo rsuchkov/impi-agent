@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.72.0 — 2026-12-20
+
 **Breaks:**
 
 - **An old `PI_*` name of a runtime setting is no longer signposted.** The
