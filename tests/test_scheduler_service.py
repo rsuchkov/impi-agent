@@ -5,6 +5,7 @@ that follows them, because that is where a scheduler is trusted or isn't.
 """
 
 import asyncio
+import contextlib
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -46,6 +47,7 @@ from crucible.store.base import (
     TaskRunRecord,
 )
 from crucible.store.sql import SqlStore, sqlite_url
+from tests.conftest import wait_until
 
 START = datetime(2026, 8, 8, 9, 0, tzinfo=timezone.utc)
 
@@ -527,10 +529,13 @@ async def test_a_failing_tick_is_recorded_and_the_loop_keeps_going(store) -> Non
 
     sched.tick = flaky  # type: ignore[method-assign]
     loop = asyncio.create_task(sched.run())
-    await asyncio.sleep(0.05)
+    # A third tick began, so the second ran whole: the loop did not die on
+    # the first failure.
+    await wait_until(lambda: ticks["n"] > 2)
     loop.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await loop
 
-    assert ticks["n"] > 1  # it did not die on the first failure
     beat = await store.read_heartbeat()
     assert beat is not None and "the disk hiccuped" in beat.last_error
 

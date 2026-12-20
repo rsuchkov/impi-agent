@@ -235,13 +235,13 @@ async def test_the_dispatcher_forwards_to_the_registry(tmp_path: Path) -> None:
 # -- the receiver --------------------------------------------------------------
 
 
-async def _receiver(port: int, store, approvals: PendingApprovals) -> InteractionsServer:
+async def _receiver(store, approvals: PendingApprovals) -> InteractionsServer:
     server = InteractionsServer(
         _dispatcher(store, approvals),
         MattermostCallbackCodec(),
         MappingPresence({}),
         host="127.0.0.1",
-        port=port,
+        port=0,
     )
     await server.start()
     return server
@@ -262,13 +262,13 @@ async def test_an_approver_s_click_answers_and_changes_no_message(tmp_path: Path
     callback response must leave the message alone rather than race it."""
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     approvals = PendingApprovals()
-    server = await _receiver(8511, store, approvals)
+    server = await _receiver(store, approvals)
     try:
         future = approvals.register(
             "tok-1", kind="secret", principal="assistant",
             scopes=("github-token",), approvers=frozenset({APPROVER}),
         )
-        assert await _click(8511, "tok-1", ANSWER_ONCE, APPROVER) == {}
+        assert await _click(server.port, "tok-1", ANSWER_ONCE, APPROVER) == {}
         answer = await asyncio.wait_for(future, timeout=1)
         assert (answer.allowed, answer.grant_s, answer.approver) == (True, 0, APPROVER)
     finally:
@@ -281,13 +281,13 @@ async def test_a_stranger_s_click_is_told_off_and_leaves_the_card_live(
 ) -> None:
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     approvals = PendingApprovals()
-    server = await _receiver(8512, store, approvals)
+    server = await _receiver(store, approvals)
     try:
         future = approvals.register(
             "tok-1", kind="secret", principal="assistant",
             scopes=("github-token",), approvers=frozenset({APPROVER}),
         )
-        body = await _click(8512, "tok-1", ANSWER_ONCE, STRANGER)
+        body = await _click(server.port, "tok-1", ANSWER_ONCE, STRANGER)
         # Ephemeral: only the person who clicked sees it, and the buttons stay
         # up for the person the request was actually addressed to.
         assert "approver" in body["ephemeral_text"]
@@ -300,9 +300,9 @@ async def test_a_stranger_s_click_is_told_off_and_leaves_the_card_live(
 
 async def test_a_click_on_a_dead_request_retires_the_buttons(tmp_path: Path) -> None:
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
-    server = await _receiver(8513, store, PendingApprovals())
+    server = await _receiver(store, PendingApprovals())
     try:
-        body = await _click(8513, "long-gone", ANSWER_ONCE, APPROVER)
+        body = await _click(server.port, "long-gone", ANSWER_ONCE, APPROVER)
         assert "no longer active" in body["update"]["message"]
     finally:
         await server.stop()
@@ -314,7 +314,7 @@ async def test_a_window_picked_from_the_dropdown_reaches_the_broker(
 ) -> None:
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     approvals = PendingApprovals()
-    server = await _receiver(8514, store, approvals)
+    server = await _receiver(store, approvals)
     try:
         future = approvals.register(
             "tok-1", kind="secret", principal="assistant",
@@ -322,7 +322,7 @@ async def test_a_window_picked_from_the_dropdown_reaches_the_broker(
         )
         async with aiohttp.ClientSession() as session:
             async with session.post(
-                "http://127.0.0.1:8514/interact",
+                f"http://127.0.0.1:{server.port}/interact",
                 json={
                     "user_id": APPROVER,
                     "context": {APPROVAL_KEY: "tok-1", "selected_option": "grant:300"},

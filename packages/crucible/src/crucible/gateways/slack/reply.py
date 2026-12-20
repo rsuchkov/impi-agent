@@ -1,14 +1,13 @@
 """An agent's reply as Slack messages of blocks.
 
-Prose goes as mrkdwn sections (converted as before), a Markdown table as a
-``table`` block with rich text cells, a chart block (``crucible.charts``) as
-Slack's ``data_visualization`` when Slack draws that kind — bar, line, area,
-pie, within its limits — and as its title and a table otherwise; the whole is
+Prose goes as mrkdwn sections, a Markdown table as a ``table`` block with
+rich text cells, a chart block (``crucible.charts``) as Slack's
+``data_visualization`` when Slack draws that kind — bar, line, area, pie,
+within its limits — and as its title and a table otherwise; the whole is
 packed into as few messages as Slack's limits allow: fifty blocks, two charts,
 three thousand characters a section, ten thousand characters of tables a
 message. A table past what a block may hold (a hundred rows, twenty columns,
-the characters) goes the old way, flattened into a list, so nothing is lost
-for being large.
+the characters) is flattened into a list, so nothing is lost for being large.
 """
 
 import re
@@ -24,17 +23,9 @@ from crucible.charts import (
     chart_table,
     parse_chart,
 )
-from crucible.gateways.handle import REPLY_BLOCKS
 from crucible.gateways.slack.formatter import markdown_to_mrkdwn
 from crucible.gateways.slack.rich_text import rich_text_cell
 from crucible.markdown import Fence, Piece, Prose, Table, split_markdown, table_markdown
-
-# How a reply is posted: as blocks (tables and charts drawn by Slack —
-# ``REPLY_BLOCKS``, the default, kept where the config reads it), or as
-# the text alone, the way it was before blocks — kept for a deployment that
-# meets a rendering fault in blocks and wants the old look back meanwhile.
-REPLY_TEXT = "text"
-REPLY_FORMATS = (REPLY_BLOCKS, REPLY_TEXT)
 
 BLOCKS_MAX = 50  # blocks in one message
 CHARTS_MAX = 2  # data_visualization blocks in one message
@@ -54,8 +45,8 @@ TEXT_MAX = 4000  # the plain fallback a notification shows
 @dataclass(frozen=True)
 class Post:
     """One ``chat.postMessage``: its blocks, the text a notification or an old
-    client shows instead, and the Markdown it was made from — what goes the
-    old way should Slack refuse the blocks."""
+    client shows instead, and the Markdown it was made from — what goes as
+    text should Slack refuse the blocks."""
 
     blocks: tuple[dict[str, Any], ...]
     text: str
@@ -191,7 +182,7 @@ def _blocks_of(piece: Piece) -> list[_Block]:
         source = table_markdown(piece)
         if block is not None:
             return [_Block(block, source, source, table_chars=_table_chars(piece))]
-        return _section_blocks(markdown_to_mrkdwn(source), source)  # too big for a block: a list, as before
+        return _section_blocks(markdown_to_mrkdwn(source), source)  # too big for a block: a list
     text = piece.text if isinstance(piece, Prose) else ""
     if not text.strip():
         return []

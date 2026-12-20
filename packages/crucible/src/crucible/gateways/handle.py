@@ -31,18 +31,15 @@ if TYPE_CHECKING:
 
     from crucible.gateways.slack import SlackHome
 
-# Slack's defaults for the two settings of its own the config carries — here,
-# where the config reads them, because the Slack adapter's modules would
-# import Slack for every application; the adapter reads them from here too.
-# The prefix of a message shortcut an agent answers as a command: the callback
-# id starts with it and the rest is the command name (crux_summarize ->
-# "summarize"). Slack forbids custom slash commands inside threads, so a
-# shortcut is the thread-aware entry. Configurable per deployment
-# (SLACK_COMMAND_PREFIX) — a workspace may already have its own naming
-# convention. And how a reply is posted: as blocks (``REPLY_FORMATS`` of the
-# adapter's ``reply``).
+# Slack's default for the setting of its own the config carries — here, where
+# the config reads it, because the Slack adapter's modules would import Slack
+# for every application; the adapter reads it from here too. The prefix of a
+# message shortcut an agent answers as a command: the callback id starts with
+# it and the rest is the command name (crux_summarize -> "summarize"). Slack
+# forbids custom slash commands inside threads, so a shortcut is the
+# thread-aware entry. Configurable per deployment (SLACK_COMMAND_PREFIX) — a
+# workspace may already have its own naming convention.
 DEFAULT_COMMAND_SHORTCUT_PREFIX = "crux_"
-REPLY_BLOCKS = "blocks"
 
 # Gateway kinds that deliver interactive callbacks over HTTP, so a deployment with
 # any such agent needs the interactions receiver. (Slack drives its socket instead.)
@@ -72,7 +69,6 @@ class GatewayConfig:
     slack_app_token: str = ""
     slack_command_prefix: str = DEFAULT_COMMAND_SHORTCUT_PREFIX  # command shortcuts
     slack_agent_sessions: bool = False  # the bot is an agent in Slack's panel: a turn marks its session processing
-    slack_reply_format: str = REPLY_BLOCKS  # how a reply is posted: blocks (tables, charts) | text (the old way, for a while)
     dm_replies: str = DM_REPLIES_TOP  # where a top-level direct message is answered: top | thread
     # Reactions that run a command, on either chat platform; an empty map =
     # none. Needs a dispatcher, like a shortcut does.

@@ -5,6 +5,7 @@ import contextlib
 
 from crucible.gateways import LeasedGateway
 from crucible.ports.chat.gateway import AgentIdentity
+from tests.conftest import wait_until
 
 
 class _Lease:
@@ -57,22 +58,19 @@ async def test_the_gateway_runs_only_while_the_lease_is_held_and_stops_when_it_i
     leased = LeasedGateway(gateway, lease, name="gateway:slack:assistant", owner="me:2", sleep=_no_sleep)
 
     task = asyncio.ensure_future(leased.run())
-    await asyncio.sleep(0.01)
+    await wait_until(lambda: len(lease.asked) >= 2)  # asked, refused, and asked again
     assert gateway.runs == 0 and not leased.held  # waiting: somebody else holds it
     assert ("gateway:slack:assistant", "me:2") in lease.asked
 
     lease.holder = None  # the holder lapsed
-    await asyncio.sleep(0.01)
-    assert gateway.runs == 1 and leased.held
+    await wait_until(lambda: gateway.runs == 1 and leased.held)
 
     lease.holder = "other:1"  # taken away from under us (our renewal is refused)
-    await asyncio.sleep(0.01)
-    assert gateway.stops == 1 and not leased.held
+    await wait_until(lambda: gateway.stops == 1 and not leased.held)
     assert gateway.runs == 1  # not running while another holds it
 
     lease.holder = None  # ...and it comes back
-    await asyncio.sleep(0.01)
-    assert gateway.runs == 2 and leased.held
+    await wait_until(lambda: gateway.runs == 2 and leased.held)
 
     await leased.stop()
     await asyncio.wait_for(task, 1)
@@ -85,8 +83,7 @@ async def test_a_gateway_that_returns_releases_the_lease_and_the_wrapper_returns
     gateway = _Gateway()
     leased = LeasedGateway(gateway, lease, name="g", owner="me:1", sleep=_no_sleep)
     task = asyncio.ensure_future(leased.run())
-    await asyncio.sleep(0.01)
-    assert leased.held
+    await wait_until(lambda: leased.held)
     await gateway.stop()  # the platform disconnected: the gateway's own run returns
     await asyncio.wait_for(task, 1)
     assert lease.released == [("g", "me:1")] and not leased.held

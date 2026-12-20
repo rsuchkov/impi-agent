@@ -345,13 +345,13 @@ async def test_a_long_result_is_stashed_and_taken_back_with_its_mark(tmp_path: P
 
 
 async def test_a_program_is_held_to_its_limits(tmp_path: Path, closing) -> None:
-    settings = RunPythonSettings(_env_file=None, max_calls=3, timeout_s=2, memory_mb=16, code_max_chars=200)  # type: ignore[call-arg]
+    settings = RunPythonSettings(_env_file=None, max_calls=3, timeout_s=1, memory_mb=16, code_max_chars=200)  # type: ignore[call-arg]
     runner, tool = _runner(tmp_path, settings=settings)
     closing.append(tool)
     calls = await _run(runner, "await call_many('get_issue', [{'key': str(i)} for i in range(4)])")
     assert calls.outcome == OUTCOME_ERROR and "at most 3 tool calls" in calls.error
     slow = await _run(runner, "while True:\n    pass")
-    assert slow.outcome == OUTCOME_ERROR and "did not finish in 2 s" in slow.error
+    assert slow.outcome == OUTCOME_ERROR and "did not finish in 1 s" in slow.error
     big = await _run(runner, "x = []\nfor i in range(10**7):\n    x.append('y' * 1000)")
     assert big.outcome == OUTCOME_ERROR and "MemoryError" in big.error
     long = await _run(runner, "x = 1\n" * 50)

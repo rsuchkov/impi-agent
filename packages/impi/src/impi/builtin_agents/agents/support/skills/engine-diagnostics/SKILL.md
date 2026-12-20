@@ -410,13 +410,12 @@ that lost crucible's command: reinstall the engine.
   (`{DATA_DIR}/homes/<agent>/claude/` or `…/codex/`); an agent in a container of its own,
   in that container's volume — `impi sessions list` says `memory=yes|no` for
   each, or `unknown` with why when the container does not answer.
-- **`PI_… is not read any more — the setting is RUNTIME_…`** in the log or
-  from `impi health` — a setting renamed in v0.62.0 is still in `.env` under
-  its old name; its value is ignored (the default applies) until the line is
-  renamed. The seven: `RUNTIME_SESSION_DIR`, `RUNTIME_TIMEOUT`,
-  `RUNTIME_MAX_CONCURRENT_SESSIONS`, `RUNTIME_MAX_SESSIONS_PER_AGENT`,
-  `RUNTIME_SESSION_IDLE_TTL`, `RUNTIME_ACQUIRE_TIMEOUT_S`,
-  `RUNTIME_EVICT_IDLE_ON_PRESSURE`.
+- **A runtime limit set in `.env` changes nothing** — check its name:
+  `PI_TIMEOUT`, `PI_SESSION_IDLE_TTL`, `PI_SESSION_DIR`,
+  `PI_MAX_CONCURRENT_SESSIONS`, `PI_MAX_SESSIONS_PER_AGENT`,
+  `PI_ACQUIRE_TIMEOUT_S` and `PI_EVICT_IDLE_ON_PRESSURE` are not read, and
+  nothing says so; the settings are `RUNTIME_TIMEOUT`,
+  `RUNTIME_SESSION_IDLE_TTL` and so on (`$IMPI_ROOT/docs/configuration.md`).
 
 ## 3. A tool is missing or refused
 
@@ -758,12 +757,17 @@ two show the title and the table with no reason line, so compare the block
 against the limits. The numbers are never lost. A table of more than 20
 columns, more than 100 rows counting the header (99 data rows), or more than
 10 000 characters of cells is flattened into a list, as every table was
-before. A post Slack refuses as blocks (`invalid_blocks`) is posted again as
-text — the table flattened — and the log says `slack: refused the reply's
-blocks (invalid_blocks); posting that part as text`; nothing is lost, and the
-block that Slack refused is the bug to report. Should blocks render wrongly
-in general, the operator sets `SLACK_REPLY_FORMAT=text` to post every reply
-the old way meanwhile — a deprecated setting, gone in v0.63.0.
+before.
+
+A reply posted as text has one of two causes, each a bug to report, and
+nothing is lost either way. A post Slack refuses as blocks (`invalid_blocks`)
+is posted again as text — the table flattened — and the log says `slack:
+refused the reply's blocks (invalid_blocks); posting that part as text`: the
+block Slack refused is the bug. A reply the engine could not build blocks for
+goes whole as text, and the log says `slack: the reply's blocks could not be
+built; posting as text` with a traceback: the traceback is the bug. No
+setting posts every reply as text; a `SLACK_REPLY_FORMAT` left in `.env` is
+not read.
 
 ## 4. Widgets, forms or commands never arrive
 

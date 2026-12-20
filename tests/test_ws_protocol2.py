@@ -5,6 +5,7 @@ exactly. Real sockets on a port the system picks, the real flow behind."""
 
 import asyncio
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from crucible.ports.chat.types import Action, ApprovalCard, ConversationRef
 from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.session import PiResult
 from crucible.store.sql import SqlStore, sqlite_url
+from tests.conftest import wait_until
 
 PROFILE = PiProfile(name="helper", config_dir=Path("agents/helper"), timeout=5.0)
 THOUGHT = "SECRET-REASONING-91c2"
@@ -160,7 +162,7 @@ async def test_protocol_1_is_what_a_service_without_hello_gets(tmp_path: Path) -
         assert frame["type"] == "notice" and "May I?" in frame["text"] and "code" not in frame
         await ws.close()
         # Offline: the 200-frame buffer, flushed on reconnect, oldest dropped.
-        await asyncio.sleep(0.05)
+        await wait_until(lambda: "svc" not in stack.hub._conns)  # noqa: SLF001 - the hub saw it go
         for n in range(201):
             await stack.chat.post_reply(ref, f"r{n}")
         ws = await stack.connect()
@@ -294,7 +296,7 @@ async def test_events_go_on_into_the_journal_while_the_service_is_away(tmp_path:
         ws = await stack.connect()
         await _hello(ws, "turns")
         await ws.close()
-        await asyncio.sleep(0.05)
+        await wait_until(lambda: "svc" not in stack.hub._conns)  # noqa: SLF001 - the hub saw it go
         ref = ConversationRef(channel_id="svc:c9", conversation_id="svc:c9", message_id="m")
         await stack.chat.post_notice(ref, "while you were away", code="task")
         ws = await stack.connect()
@@ -414,62 +416,44 @@ def _followed(stack: _Stack, deltas: Deltas):
     return followed
 
 
-async def test_a_slow_reader_loses_deltas_first_and_is_closed_rather_than_lose_an_event(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture,
-) -> None:
-    caplog.set_level("INFO", logger="crucible.gateways.ws.hub")
-    async with _Stack(tmp_path, deltas={"svc": Deltas(text=True)}, outbox_frames=3) as stack:
-        ws = await stack.connect()
-        await _hello(ws, "turns", "deltas.text")
-        followed = _followed(stack, Deltas(text=True))  # turn.started: 1 of 3
-        # Nothing yields to the writer in between: the outbox fills.
-        for n in range(5):
-            followed.on_event(TextDelta("m1", f"d{n}"))
-        assert caplog.text.count("deltas and tool output are dropped") == 1
-        frames = [await ws.receive_json(timeout=2) for _ in range(3)]
-        assert [f["type"] for f in frames] == ["event", "delta", "delta"]
-        # Room again: the next delta goes.
-        followed.on_event(TextDelta("m1", "later"))
-        assert (await ws.receive_json(timeout=2))["text"] == "later"
-        # An event that finds no room closes the connection; it is in the journal.
-        for n in range(3):
-            followed.on_event(TextDelta("m1", f"e{n}"))
-        stack.hub.emit("helper", "svc:c1", "notice", code="kept", text="in the journal")
-        received = []
-        while (msg := await ws.receive(timeout=2)).type == aiohttp.WSMsgType.TEXT:
-            received.append(msg.json())
-        assert msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING)
-        assert ws.close_code == aiohttp.WSCloseCode.TRY_AGAIN_LATER
-        assert "kept" not in repr(received) and "closing the connection" in caplog.text
-        ws = await stack.connect()
-        await _hello(ws, "turns")
-        await ws.send_json({"type": "subscribe", "conversation_id": "c1", "after": 1})
-        assert (await ws.receive_json(timeout=2))["event"]["code"] == "kept"
-        await ws.close()
+def _text_delta(text: str) -> TextDelta:
+    return TextDelta("m1", text)
 
 
-async def test_a_slow_reader_loses_tool_output_first_and_is_closed_rather_than_lose_an_event(
+def _terminal_output(text: str) -> ToolOutput:
+    return ToolOutput(call_id="c1", tool="bash", form=OUTPUT_TERMINAL, text=text)
+
+
+@pytest.mark.parametrize(
+    ("deltas", "capability", "frame_type", "piece"),
+    [
+        (Deltas(text=True), "deltas.text", "delta", _text_delta),
+        (Deltas(tool_output=True), "tool_output", "tool_output", _terminal_output),
+    ],
+    ids=["deltas", "tool_output"],
+)
+async def test_a_slow_reader_loses_deltas_and_tool_output_first_and_is_closed_rather_than_lose_an_event(
     tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    deltas: Deltas, capability: str, frame_type: str, piece: Callable[[str], Any],
 ) -> None:
     caplog.set_level("INFO", logger="crucible.gateways.ws.hub")
-    output = Deltas(tool_output=True)
-    async with asyncio.timeout(10), _Stack(tmp_path, deltas={"svc": output}, outbox_frames=3) as stack:
+    async with asyncio.timeout(10), _Stack(tmp_path, deltas={"svc": deltas}, outbox_frames=3) as stack:
         ws = await stack.connect()
-        await _hello(ws, "turns", "tool_output")
-        followed = _followed(stack, output)  # turn.started: 1 of 3
+        await _hello(ws, "turns", capability)
+        followed = _followed(stack, deltas)  # turn.started: 1 of 3
         # Nothing yields to the writer in between: the outbox fills.
         for n in range(5):
-            followed.on_event(ToolOutput(call_id="c1", tool="bash", form=OUTPUT_TERMINAL, text=f"o{n}"))
+            followed.on_event(piece(f"o{n}"))
         assert caplog.text.count("deltas and tool output are dropped") == 1
         frames = [await ws.receive_json(timeout=2) for _ in range(3)]
-        assert [f["type"] for f in frames] == ["event", "tool_output", "tool_output"]
+        assert [f["type"] for f in frames] == ["event", frame_type, frame_type]
         assert [f["text"] for f in frames[1:]] == ["o0", "o1"]
         # Room again: the next piece goes.
-        followed.on_event(ToolOutput(call_id="c1", tool="bash", form=OUTPUT_TERMINAL, text="later"))
+        followed.on_event(piece("later"))
         assert (await ws.receive_json(timeout=2))["text"] == "later"
         # An event that finds no room closes the connection; it is in the journal.
         for n in range(3):
-            followed.on_event(ToolOutput(call_id="c1", tool="bash", form=OUTPUT_TERMINAL, text=f"e{n}"))
+            followed.on_event(piece(f"e{n}"))
         stack.hub.emit("helper", "svc:c1", "notice", code="kept", text="in the journal")
         received = []
         while (msg := await ws.receive(timeout=2)).type == aiohttp.WSMsgType.TEXT:

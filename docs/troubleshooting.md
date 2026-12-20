@@ -29,15 +29,6 @@ is refused too ("the agent's personality is missing") — it used to run on
 `pi`'s own coding prompt without a word. A skill listed as a path
 (`skills: [.pi/skills/hello]`) is not checked: write the bare name (`hello`).
 
-## "PI_SESSION_IDLE_TTL is not read any more — the setting is RUNTIME_SESSION_IDLE_TTL"
-
-The runtime's knobs lost its name in v0.62.0 (`RUNTIME_SESSION_DIR`,
-`RUNTIME_TIMEOUT`, `RUNTIME_MAX_CONCURRENT_SESSIONS`,
-`RUNTIME_MAX_SESSIONS_PER_AGENT`, `RUNTIME_SESSION_IDLE_TTL`,
-`RUNTIME_ACQUIRE_TIMEOUT_S`, `RUNTIME_EVICT_IDLE_ON_PRESSURE`; `PI_BIN` stays).
-The old name is a signpost, not an alias: its value is ignored and the default
-applies until the line in `.env` is renamed. `impi health` says the same.
-
 ## `pi` not found / turns fail immediately
 
 `pi` must be on `PATH` (`npm i -g @earendil-works/pi-coding-agent`, needs Node), or
@@ -453,10 +444,17 @@ those limits; one shown under `_chart not drawn: E_…_` is a block that broke t
 markvis format, the word saying how (`E_UNKNOWN_TYPE`, `E_BAD_NUMBER`,
 `E_EXTRA_COLUMN`…). A table of more than 20 columns, 100 rows counting the
 header or 10 000 characters is flattened into a list. None of it loses the
-numbers. A post Slack refused as blocks (`invalid_blocks`) is posted again as
-text and the log says `slack: refused the reply's blocks (…); posting that part
-as text` — the refused block is the bug to report. To post every reply the old
-way meanwhile, `SLACK_REPLY_FORMAT=text` (deprecated, goes in v0.63.0).
+numbers.
+
+A reply posted as text has one of two causes, each a bug to report:
+
+- Slack refused the blocks (`invalid_blocks`): the post goes again as text
+  and the log says `slack: refused the reply's blocks (…); posting that part
+  as text`. Report the refused block.
+- The engine could not build the blocks: the whole reply goes as text and
+  the log says `slack: the reply's blocks could not be built; posting as
+  text`, with a traceback. Report the traceback and the reply's text.
+
 Details: [creating-agents.md](creating-agents.md) "Tables and charts".
 
 ## A tool isn't available to an agent

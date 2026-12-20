@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from crucible.store.base import ConnectionLinkRecord, ConnectionRecord
-from tests.conftest import BACKENDS, backend_for
+from tests.conftest import BACKENDS, backend_for, wait_until
 from tests.fakes.connections import MemoryConnectionStore, MemoryLinkStore
 from tests.fakes.sql import run_sql
 
@@ -141,7 +141,7 @@ async def test_two_replicas_over_one_store_refresh_once(opened) -> None:
     clock.advance(3600)
     provider.gate = asyncio.Event()
     first = asyncio.ensure_future(a.grant("mattermost:u1", "gitlab"))
-    await asyncio.sleep(0.05)
+    await wait_until(lambda: provider.refreshes == 1)  # A holds the lease, at the provider
     second = asyncio.ensure_future(b.grant("mattermost:u1", "gitlab"))
     await asyncio.sleep(0.05)
     provider.gate.set()

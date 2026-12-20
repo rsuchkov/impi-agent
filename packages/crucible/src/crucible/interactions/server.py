@@ -51,6 +51,7 @@ from crucible.ports.chat.types import (
     NOT_AN_APPROVER_TEXT,
 )
 from crucible.receiver_paths import callback_path
+from crucible.server_port import bound_port
 
 logger = logging.getLogger(__name__)
 
@@ -165,15 +166,21 @@ class InteractionsServer:
         logger.info(
             "integrations receiver on http://%s:%d (%s/interact, %s/dialog, "
             "%s/command/{agent}); %s/command/%s -> %s",
-            self._host, self._port, shape, shape, shape, shape, DEFAULT_AGENT_PATH,
+            self._host, self.port, shape, shape, shape, shape, DEFAULT_AGENT_PATH,
             self._agent_for(DEFAULT_AGENT_PATH) or "nothing (name one with AGENT_NAME)",
         )
         if not self._secret:
             logger.warning(
                 "the receiver has no secret: every callback that reaches port %d is "
                 "trusted on arrival — set %s",
-                self._port, self._secret_setting,
+                self.port, self._secret_setting,
             )
+
+    @property
+    def port(self) -> int:
+        """The port the receiver listens on — the one the system chose, after
+        ``start``, when it was built with 0."""
+        return bound_port(self._runner, self._port)
 
     @web.middleware
     async def _require_secret_path(

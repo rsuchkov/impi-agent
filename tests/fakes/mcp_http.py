@@ -9,6 +9,8 @@ from typing import Any
 
 from aiohttp import web
 
+from tests.conftest import serve_app
+
 ECHO = {
     "name": "echo",
     "title": "Echo",
@@ -28,14 +30,17 @@ SERVER_INFO = {"name": "fake-http", "version": "1"}
 
 class FakeMcpHttp:
     def __init__(
-        self, port: int, *, tools: list[dict] | None = None, token: str = "", sse: bool = False,
+        self, *, tools: list[dict] | None = None, token: str = "", sse: bool = False,
         era: str = "modern", supported: tuple[str, ...] = ("2026-07-28",), reject: int = 0,
-        ttl_ms: int | None = None, delay_s: float = 0.0,
+        ttl_ms: int | None = None, hold_calls: bool = False,
     ) -> None:
-        self.port = port
+        self.port = 0  # the system's choice, once started
         self.tools = tools if tools is not None else [ECHO, WIPE]
         self.ttl_ms = ttl_ms  # how long a listing is fresh, when the server says
-        self.delay_s = delay_s  # how long a call takes before the answer goes out
+        # A call waits for ``release`` (set by ``stop``) before its answer goes
+        # out: a server that took the request and has not answered yet.
+        self.hold_calls = hold_calls
+        self.release = asyncio.Event()
         self.token = token  # when set, the Authorization header must carry it
         self.sse = sse  # answer as a one-message event stream instead of JSON
         self.era = era
@@ -54,11 +59,10 @@ class FakeMcpHttp:
         app = web.Application()
         app.router.add_post("/mcp", self._post)
         app.router.add_delete("/mcp", self._delete)
-        self._runner = web.AppRunner(app)
-        await self._runner.setup()
-        await web.TCPSite(self._runner, "127.0.0.1", self.port).start()
+        self._runner, self.port = await serve_app(app)
 
     async def stop(self) -> None:
+        self.release.set()
         if self._runner is not None:
             await self._runner.cleanup()
 
@@ -119,8 +123,8 @@ class FakeMcpHttp:
             result = {"tools": self.tools, **({"ttlMs": self.ttl_ms} if self.ttl_ms is not None else {})}
         elif method == "tools/call":
             self.calls.append((params["name"], dict(params.get("arguments") or {}), dict(request.headers)))
-            if self.delay_s:
-                await asyncio.sleep(self.delay_s)
+            if self.hold_calls:
+                await self.release.wait()
             if params["name"] == "echo":
                 result = {"content": [{"type": "text", "text": f"echo: {params['arguments'].get('text', '')}"}]}
             elif params["name"] == "wipe":

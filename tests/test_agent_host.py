@@ -8,9 +8,10 @@ side. If one of these fails, an agent would behave differently for having moved
 """
 
 import asyncio
+import contextlib
 import json
+import logging
 import os
-import socket
 import stat
 from pathlib import Path
 
@@ -35,6 +36,7 @@ from runtime_relay.server import RelayServer
 from runtime_relay.spawn import SpawnRejected
 from runtime_relay.spawn import command_args as host_command_args
 from runtime_relay.spawn import parse as host_parse
+from tests.conftest import free_port, serve_app
 
 
 def _constants(module: object) -> dict[str, object]:
@@ -233,12 +235,6 @@ for line in sys.stdin:
 """
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
 class _Rig:
     def __init__(self, runner: web.AppRunner, port: int) -> None:
         self.runner = runner
@@ -260,11 +256,30 @@ async def _serve(tmp_path: Path, **over: object) -> _Rig:
     settings: dict[str, object] = {"runtime_bin": str(runtime), "extensions": ()}
     settings.update(over)
     config = _host_config(tmp_path, profile, library, **settings)
-    port = _free_port()
-    runner = web.AppRunner(RelayServer(config).app())
-    await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", port).start()
+    runner, port = await serve_app(RelayServer(config).app())
     return _Rig(runner, port)
+
+
+async def test_the_relay_says_the_port_it_was_given(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    profile, library = _dirs(tmp_path)
+    server = RelayServer(_host_config(tmp_path, profile, library, host="127.0.0.1", port=0))
+    assert server.port == 0
+    with caplog.at_level(logging.INFO, logger="runtime_relay.server"):
+        serving = asyncio.create_task(server.run())
+        try:
+            async with asyncio.timeout(5):
+                while "listening on" not in caplog.text:
+                    await asyncio.sleep(0.01)
+            assert server.port > 0
+            assert f"listening on 127.0.0.1:{server.port} " in caplog.text  # the port it got, not 0
+            async with aiohttp.ClientSession() as session:
+                async with session.get(f"http://127.0.0.1:{server.port}{host_wire.HEALTH_PATH}") as resp:
+                    assert resp.status == 200
+        finally:
+            serving.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await serving
+    assert server.port == 0  # stopped: the configured one again
 
 
 async def test_a_turn_crosses_the_wire_and_comes_back(tmp_path: Path) -> None:
@@ -345,7 +360,7 @@ async def test_a_wrong_token_is_refused_before_anything_starts(tmp_path: Path) -
 async def test_a_host_that_is_not_there_says_so(tmp_path: Path) -> None:
     profile, library = _dirs(tmp_path)
     host = RemoteHost(
-        url=f"http://127.0.0.1:{_free_port()}", token="shared", library_root=library
+        url=f"http://127.0.0.1:{free_port()}", token="shared", library_root=library
     )
     try:
         with pytest.raises(PiHostError, match="not reachable"):
@@ -387,9 +402,7 @@ async def test_closing_the_session_stops_the_process(tmp_path: Path) -> None:
         await transport.send('"one"\n')
         assert json.loads(await anext(transport.lines())) == {"echo": "one"}
         await transport.aclose()
-        # The host has to notice and stop the runtime; give it a moment, then
-        # assert the socket really is gone rather than half-open.
-        await asyncio.sleep(0.2)
+        # The socket really is gone rather than half-open: a send fails at once.
         with pytest.raises(BrokenPipeError):
             await transport.send('"two"\n')
     finally:
@@ -1015,12 +1028,9 @@ async def test_a_host_that_cannot_answer_about_memory_says_why(tmp_path: Path) -
 
     old = web.Application()  # a relay from before the memory requests
     old.router.add_get(host_wire.HEALTH_PATH, health)
-    old_runner = web.AppRunner(old)
-    await old_runner.setup()
-    old_port = _free_port()
-    await web.TCPSite(old_runner, "127.0.0.1", old_port).start()
+    old_runner, old_port = await serve_app(old)
     hosts = {
-        "its container may not be running": RemoteHost(url=f"http://127.0.0.1:{_free_port()}", token="shared", connect_timeout=2),
+        "its container may not be running": RemoteHost(url=f"http://127.0.0.1:{free_port()}", token="shared", connect_timeout=2),
         "check its token": RemoteHost(url=rig.url, token="wrong", connect_timeout=2),
         "older than the engine's": RemoteHost(url=f"http://127.0.0.1:{old_port}", token="shared", connect_timeout=2),
     }

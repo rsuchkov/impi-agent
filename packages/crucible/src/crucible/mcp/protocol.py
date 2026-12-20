@@ -85,7 +85,8 @@ MAX_ANSWER_BYTES = 2 * 1024 * 1024
 CALL_TIMEOUT_S = 60.0
 CONNECT_TIMEOUT_S = 10.0
 # The stdio probe for the server's era waits this long for a legacy server that
-# answers nothing to an unknown method.
+# answers nothing to an unknown method — or the transport's own timeout, if
+# that is shorter.
 PROBE_TIMEOUT_S = 5.0
 SESSION_HEADER = "Mcp-Session-Id"  # legacy era only
 PROTOCOL_VERSION_HEADER = "MCP-Protocol-Version"
@@ -509,7 +510,9 @@ class StdioTransport:
         await self._write(
             process, {"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": dict(params)}
         )
-        wait = self._timeout_s if timeout_s is None else timeout_s
+        # A caller's timeout only ever shortens the wait: a transport built
+        # with a short one is not held longer by a request that asks for more.
+        wait = self._timeout_s if timeout_s is None else min(timeout_s, self._timeout_s)
         try:
             message = await asyncio.wait_for(future, timeout=wait)
         except TimeoutError as exc:

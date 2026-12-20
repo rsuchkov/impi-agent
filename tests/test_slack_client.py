@@ -220,18 +220,6 @@ async def test_a_table_in_a_reply_is_a_table_block() -> None:
     assert kw["text"] == "| A | B |\n| --- | --- |\n| 1 | 2 |"
 
 
-async def test_the_text_way_posts_as_before_and_is_the_only_other_way() -> None:
-    import pytest
-
-    web = FakeWeb()
-    client = SlackChatClient(web, reply_format="text")  # type: ignore[arg-type]
-    await client.post_reply(_ref(), "| A | B |\n|---|---|\n| x | 2 |")
-    kw = web.last("chat_postMessage")
-    assert "blocks" not in kw and kw["text"] == "• *x*\n    B: 2"
-    with pytest.raises(ValueError, match="one of blocks, text"):
-        SlackChatClient(web, reply_format="cards")  # type: ignore[arg-type]
-
-
 async def test_post_notice_is_verbatim() -> None:
     # Port contract: notices are fixed system strings, never reformatted.
     web = FakeWeb()
@@ -256,16 +244,24 @@ async def test_post_message_converts_markdown() -> None:
     assert web.last("chat_postMessage")["text"] == "*ping* <https://a.b|here>"
 
 
-async def test_long_reply_formats_before_chunking_fence_not_split() -> None:
-    # A fence longer than the chunk limit: conversion must happen before the
+async def test_long_reply_formats_before_chunking_fence_not_split(monkeypatch) -> None:
+    # The text way a reply takes when its blocks cannot be built: a fence
+    # longer than the chunk limit, so conversion must happen before the
     # splitter, and chunk boundaries must not fall mid-token (paragraph cuts).
+    import crucible.gateways.slack.client as client_module
+
+    def broken(markdown: str):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(client_module, "reply_posts", broken)
     web = FakeWeb()
-    client = SlackChatClient(web, max_post_chars=200, reply_format="text")  # type: ignore[arg-type]
+    client = SlackChatClient(web, max_post_chars=200)  # type: ignore[arg-type]
     code = "\n".join(f"line_{i} = '**not bold**'" for i in range(20))
     text = f"**intro**\n\n```python\n{code}\n```\n\ntail **bold**"
     await client.post_reply(_ref(), text)
     chunks = [kw["text"] for n, kw in web.calls if n == "chat_postMessage"]
     joined = "\n\n".join(chunks)
+    assert len(chunks) > 1 and all("blocks" not in kw for n, kw in web.calls if n == "chat_postMessage")
     assert "**not bold**" in joined          # fence content untouched
     assert "*intro*" in joined and "tail *bold*" in joined
     assert all(len(c) <= 200 for c in chunks)

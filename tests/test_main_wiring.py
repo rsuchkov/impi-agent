@@ -525,7 +525,7 @@ async def test_the_tool_trace_is_wired_in_by_default_and_its_screen_is_unlisted(
         await _closed(app)
 
 
-async def test_the_tool_trace_can_be_switched_off(tmp_path: Path) -> None:
+async def test_the_tool_trace_can_be_switched_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from crucible.interactions import TRACE_SCREEN
 
     app = build_app(_settings(tmp_path).model_copy(update={"tool_trace_enabled": False}))
@@ -538,23 +538,12 @@ async def test_the_tool_trace_can_be_switched_off(tmp_path: Path) -> None:
     finally:
         await _closed(app)
     # Nor does the http journal keep records with the trace off: the setting is one.
-    monkeypatch_env = {"HTTP_CALLER_TOKEN__PORTAL": "tok-portal"}
-    import os
-
-    saved = {k: os.environ.get(k) for k in monkeypatch_env}
-    os.environ.update(monkeypatch_env)
+    monkeypatch.setenv("HTTP_CALLER_TOKEN__PORTAL", "tok-portal")
+    app = build_app(_settings(tmp_path / "http").model_copy(update={"tool_trace_enabled": False, "gateway": "http"}))
     try:
-        app = build_app(_settings(tmp_path / "http").model_copy(update={"tool_trace_enabled": False, "gateway": "http"}))
-        try:
-            assert app.http_hub is not None and app.http_hub.turns._traces is None
-        finally:
-            await _closed(app)
+        assert app.http_hub is not None and app.http_hub.turns._traces is None
     finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        await _closed(app)
 
 
 async def test_no_interactivity_means_no_tool_trace(tmp_path: Path) -> None:
@@ -1503,26 +1492,17 @@ def test_a_collector_named_gets_the_traces_beside_the_log(tmp_path: Path) -> Non
     assert build_app(base).trace_exporter is None
 
 
-async def test_join_running_turns_reaches_the_coalescer_and_the_http_hub(tmp_path: Path) -> None:
-    import os
-
+async def test_join_running_turns_reaches_the_coalescer_and_the_http_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     base = _settings(tmp_path)
     off = build_app(base)
     assert next(iter(off.sinks_by_agent.values())).sink._join_running_turns is False  # type: ignore[attr-defined]  # noqa: SLF001
-    saved = os.environ.get("HTTP_CALLER_TOKEN__PORTAL")
-    os.environ["HTTP_CALLER_TOKEN__PORTAL"] = "tok-portal"
+    monkeypatch.setenv("HTTP_CALLER_TOKEN__PORTAL", "tok-portal")
+    on = build_app(base.model_copy(update={"join_running_turns": True, "gateway": "http"}))
     try:
-        on = build_app(base.model_copy(update={"join_running_turns": True, "gateway": "http"}))
-        try:
-            assert next(iter(on.sinks_by_agent.values())).sink._join_running_turns is True  # type: ignore[attr-defined]  # noqa: SLF001
-            assert on.http_hub is not None and on.http_hub._join_running_turns is True  # noqa: SLF001
-        finally:
-            await _closed(on)
+        assert next(iter(on.sinks_by_agent.values())).sink._join_running_turns is True  # type: ignore[attr-defined]  # noqa: SLF001
+        assert on.http_hub is not None and on.http_hub._join_running_turns is True  # noqa: SLF001
     finally:
-        if saved is None:
-            os.environ.pop("HTTP_CALLER_TOKEN__PORTAL", None)
-        else:
-            os.environ["HTTP_CALLER_TOKEN__PORTAL"] = saved
+        await _closed(on)
 
 
 def test_shared_conversation_per_author_picks_the_author_key_everywhere(tmp_path: Path) -> None:

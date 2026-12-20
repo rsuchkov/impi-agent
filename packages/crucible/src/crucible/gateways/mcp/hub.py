@@ -133,6 +133,10 @@ POLL_INTERVAL_MS = 2000
 # conversation named, joins the turn it opened: a client whose stream broke
 # sends the call again, and a second turn would answer it twice.
 REPEAT_WINDOW_S = 120.0
+# How often a turn's record is read again from the store: by a replica
+# answering for a turn another one runs, and by the one running it, for a
+# cancel another replica marked.
+RECORD_POLL_S = 1.0
 # A record of a turn still running is kept at least this long; once it has
 # ended, the task's ttl.
 _RUNNING_RETENTION_S = 24 * 3600
@@ -144,7 +148,6 @@ ERROR_INVALID_PARAMS = -32602
 ERROR_INTERNAL = -32603
 _HANDLE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _TURN_FAILED = frozenset({TurnOutcome.TIMEOUT, TurnOutcome.ERROR})
-_POLL_S = 1.0
 _RESTARTED = "the engine running this turn restarted; ask again"
 # A task's status for each of the gateway's own words.
 _TASK_STATUS = {
@@ -236,6 +239,7 @@ class McpHub:
         call_wait_s: float = CALL_WAIT_S,
         task_ttl_ms: int = TASK_TTL_MS,
         repeat_window_s: float = REPEAT_WINDOW_S,
+        record_poll_s: float = RECORD_POLL_S,
         server_info: Mapping[str, str] = SERVER_INFO,
         max_body: int = MAX_BODY_BYTES,
         routes: Iterable[web.AbstractRouteDef] = (),
@@ -269,6 +273,7 @@ class McpHub:
         self._call_wait_s = call_wait_s
         self._task_ttl_ms = task_ttl_ms
         self._repeat_window_s = repeat_window_s
+        self._record_poll_s = record_poll_s
         self._server_info = dict(server_info)
         self._max_body = max_body
         # Routes served beside /mcp on the same listener: the authorization
@@ -692,7 +697,7 @@ class McpHub:
             turn = self.turns.get(turn_id) if runner is not None else None
             if runner is not None and turn is not None:
                 # This replica runs it: its journal says each step as it happens.
-                waiter = asyncio.ensure_future(turn.journal.wait(cursor, min(left, _POLL_S)))
+                waiter = asyncio.ensure_future(turn.journal.wait(cursor, min(left, self._record_poll_s)))
                 await asyncio.wait([runner, waiter], return_when=asyncio.FIRST_COMPLETED)
                 if not waiter.done():
                     waiter.cancel()
@@ -707,7 +712,7 @@ class McpHub:
                     await progress(
                         standing_words(_standing_of(record)) if record.state == TURN_AWAITING_APPROVAL else record.step
                     )
-                await asyncio.sleep(min(left, _POLL_S))
+                await asyncio.sleep(min(left, self._record_poll_s))
 
     async def _still_running(self, record: McpTurnRecord) -> bool:
         """Whether the record's turn is still being run by a live replica."""
@@ -880,7 +885,7 @@ class McpHub:
         written = ("", "")
         cursor = 0
         while not pending.done():
-            waiter = asyncio.ensure_future(turn.journal.wait(cursor, _POLL_S))
+            waiter = asyncio.ensure_future(turn.journal.wait(cursor, self._record_poll_s))
             await asyncio.wait({pending, waiter}, return_when=asyncio.FIRST_COMPLETED)
             if not waiter.done():
                 waiter.cancel()

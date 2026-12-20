@@ -17,6 +17,7 @@ from slack_bolt.async_app import AsyncApp
 from crucible.attachments import AttachmentStore
 from crucible.gateways.slack.gateway import SlackGateway
 from crucible.gateways.slack.interactions import SlackInteractions
+from tests.conftest import wait_until
 from tests.fakes.dispatch import FakeDispatcher, FakeSink
 
 OWN = "UBOT"
@@ -280,8 +281,7 @@ async def test_a_gateway_stopped_and_run_again_opens_a_new_connection() -> None:
         await first
     assert _Handler.made[0].closed is True
     second = asyncio.create_task(gw.run())
-    await asyncio.wait_for(asyncio.sleep(0.05), 1)
-    assert len(_Handler.made) == 2 and _Handler.made[1].started.is_set()  # a fresh handler, connected
+    await wait_until(lambda: len(_Handler.made) == 2 and _Handler.made[1].started.is_set())  # a fresh handler, connected
     assert _Handler.made[1] is not _Handler.made[0]
     second.cancel()
     with contextlib.suppress(asyncio.CancelledError):

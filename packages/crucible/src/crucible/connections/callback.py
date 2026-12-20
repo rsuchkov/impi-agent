@@ -42,6 +42,7 @@ from crucible.connections.errors import (
 from crucible.connections.service import Connections
 from crucible.connections.types import Connected, CredentialForm
 from crucible.ports.connections import ProviderUnavailable
+from crucible.server_port import bound_port
 
 logger = logging.getLogger(__name__)
 
@@ -265,7 +266,13 @@ class CallbackServer:
         self._runner = web.AppRunner(app, access_log=None)
         await self._runner.setup()
         await web.TCPSite(self._runner, self._host, self._port).start()
-        logger.info("connections callback on %s:%d%s (%s/{state} for a credential)", self._host, self._port, CALLBACK_PATH, CONNECT_PATH)
+        logger.info("connections callback on %s:%d%s (%s/{state} for a credential)", self._host, self.port, CALLBACK_PATH, CONNECT_PATH)
+
+    @property
+    def port(self) -> int:
+        """The port the callback listens on — the one the system chose, after
+        ``start``, when it was built with 0."""
+        return bound_port(self._runner, self._port)
 
     async def stop(self) -> None:
         if self._runner is not None:

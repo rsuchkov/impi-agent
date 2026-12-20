@@ -36,6 +36,7 @@ from crucible.ports.connections import (
     REASON_REJECTED,
     REASON_UNREADABLE,
 )
+from tests.conftest import wait_until
 from tests.fakes.connections import MemoryConnectionStore, MemoryLinkStore
 
 OWNER = "mattermost:u1"
@@ -259,7 +260,7 @@ async def test_two_replicas_on_one_store_refresh_once() -> None:
     clock.advance(3600)
     provider.gate = asyncio.Event()
     first = asyncio.ensure_future(a.grant(OWNER, "gitlab"))
-    await asyncio.sleep(0.01)  # A holds the lease, at the provider
+    await wait_until(lambda: provider.refreshes == 1)  # A holds the lease, at the provider
     second = asyncio.ensure_future(b.grant(OWNER, "gitlab"))
     await asyncio.sleep(0.01)
     provider.gate.set()
@@ -338,7 +339,7 @@ async def test_a_refresh_whose_connection_was_replaced_meanwhile_revokes_its_pai
     clock.advance(3600)
     provider.gate = asyncio.Event()
     refreshing = asyncio.ensure_future(service.grant(OWNER, "gitlab"))
-    await asyncio.sleep(0.01)
+    await wait_until(lambda: provider.refreshes == 1)  # held at the provider
     await _connect(_service(provider, clock=clock, store=store), provider)  # a reconnect lands
     provider.gate.set()
     grant = await refreshing
@@ -357,7 +358,7 @@ async def test_a_refresh_that_lost_to_the_same_grant_revokes_nothing() -> None:
     clock.advance(3600)
     provider.gate = asyncio.Event()
     refreshing = asyncio.ensure_future(service.grant(OWNER, "gitlab"))
-    await asyncio.sleep(0.01)
+    await wait_until(lambda: provider.refreshes == 1)  # held at the provider
     record = await store.get_connection(OWNER, "gitlab")
     assert record is not None  # another replica, past an expired lease, rotates the same grant
     await store.replace_connection(replace(record, version=1, expires_at=""), expected_version=0)

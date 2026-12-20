@@ -57,6 +57,7 @@ from crucible.ports.mcp_turns import TURN_DONE
 from crucible.ports.replica import Replica
 from crucible.store.base import SessionRecord
 from crucible.tools.base import CAP_DELEGATION, CAP_FORMS, CAP_READ_LATER, CAP_WIDGETS
+from tests.conftest import wait_until
 from tests.fakes.mcp_turns import MemoryMcpTurns
 from tests.test_connections import Clock
 
@@ -187,19 +188,26 @@ class LongTool:
 
     def __init__(self) -> None:
         self.gate = asyncio.Event()
+        self.counting = asyncio.Event()  # its progress is said
         self.fail = False
 
     async def run(self, call: GatewayCall) -> str:
         await call.progress("counting")
+        self.counting.set()
         await self.gate.wait()
         if self.fail:
             raise RuntimeError("boom")
         return "counted"
 
 
-def _hub(port: int, *, script: Script = _reply, agents=("helper",), **kw) -> tuple[McpHub, dict[str, FakeSink]]:
+# Where clients reach the hub from outside: only the address a 401 names reads
+# it, so it need not be the test's own listener.
+PUBLIC = "https://mcp.example.com"
+
+
+def _hub(*, script: Script = _reply, agents=("helper",), **kw) -> tuple[McpHub, dict[str, FakeSink]]:
     kw.setdefault("store", MemoryMcpTurns())
-    hub = McpHub("127.0.0.1", port, FakeAuthorization(), public_url=f"http://127.0.0.1:{port}", **kw)
+    hub = McpHub("127.0.0.1", 0, FakeAuthorization(), public_url=PUBLIC, **kw)
     sinks: dict[str, FakeSink] = {}
     for agent in agents:
         sinks[agent] = FakeSink(script)
@@ -270,16 +278,16 @@ def _handle(answer: dict) -> str:
 
 @pytest.mark.asyncio
 async def test_discover_list_and_a_call_run_a_turn_as_the_person() -> None:
-    hub, sinks = _hub(8601, instructions="Ask helper anything.")
+    hub, sinks = _hub(instructions="Ask helper anything.")
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, answer, _ = await _rpc(s, 8601, "server/discover")
+            status, answer, _ = await _rpc(s, hub.port, "server/discover")
             assert status == 200 and answer["result"]["supportedVersions"] == [VERSION]
             assert answer["result"]["resultType"] == "complete"  # on every result
             assert answer["result"]["capabilities"] == {"tools": {}, "extensions": {TASKS_EXTENSION: {}}}
             assert answer["result"]["instructions"] == "Ask helper anything."
-            status, answer, _ = await _rpc(s, 8601, "tools/list")
+            status, answer, _ = await _rpc(s, hub.port, "tools/list")
             tools = {t["name"]: t for t in answer["result"]["tools"]}
             assert set(tools) == {"ask_agent", "wait_agent"} and answer["result"]["resultType"] == "complete"
             assert tools["ask_agent"]["inputSchema"]["required"] == ["text"]
@@ -288,7 +296,7 @@ async def test_discover_list_and_a_call_run_a_turn_as_the_person() -> None:
             assert tools["ask_agent"]["title"] == "Ask the agent" and tools["ask_agent"]["annotations"] == {"readOnlyHint": True}
             assert tools["wait_agent"]["annotations"] == {"readOnlyHint": True}
 
-            status, answer, _ = await _call(s, 8601, "ask_agent", {"text": "hello"})
+            status, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "hello"})
             assert status == 200
             result = answer["result"]
             handle = _handle(answer)
@@ -309,12 +317,12 @@ async def test_discover_list_and_a_call_run_a_turn_as_the_person() -> None:
 
             # The handle, as the tool's argument or in _meta, continues the
             # conversation; another person's same handle is another conversation.
-            _, answer, _ = await _call(s, 8601, "ask_agent", {"text": "again"}, handle=handle)
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "again"}, handle=handle)
             assert _handle(answer) == handle
             assert sinks["helper"].submitted[1].conversation_id == msg.conversation_id
-            _, answer, _ = await _call(s, 8601, "ask_agent", {"text": "once more"}, handle=handle, meta_handle=True)
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "once more"}, handle=handle, meta_handle=True)
             assert _handle(answer) == handle and sinks["helper"].submitted[2].conversation_id == msg.conversation_id
-            _, answer, _ = await _call(s, 8601, "ask_agent", {"text": "mine"}, handle=handle, token="tok-bob")
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "mine"}, handle=handle, token="tok-bob")
             assert sinks["helper"].submitted[3].conversation_id == conversation_key("bob@example.com", handle)
             assert sinks["helper"].submitted[3].username == "bob@example.com"
             # The turn ended: the registry has no running turn, the journal is kept.
@@ -326,10 +334,10 @@ async def test_discover_list_and_a_call_run_a_turn_as_the_person() -> None:
 
 @pytest.mark.asyncio
 async def test_the_engines_own_client_speaks_to_the_gateway() -> None:
-    hub, _ = _hub(8602)
+    hub, _ = _hub()
     await hub.start()
     try:
-        client = McpClient(HttpTransport(_url(8602), {"Authorization": "Bearer tok-reader"}))
+        client = McpClient(HttpTransport(_url(hub.port), {"Authorization": "Bearer tok-reader"}))
         try:
             tools = await client.list_tools()
             assert [t.name for t in tools] == ["ask_agent", "wait_agent"] and not client.legacy
@@ -343,50 +351,50 @@ async def test_the_engines_own_client_speaks_to_the_gateway() -> None:
 
 @pytest.mark.asyncio
 async def test_who_is_let_in_and_what_the_envelope_must_say() -> None:
-    hub, _ = _hub(8603, allowed_origins=("https://app.example.com",))
+    hub, _ = _hub(allowed_origins=("https://app.example.com",))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
             # No token: 401 pointing at the resource metadata.
-            status, _, headers = await _rpc(s, 8603, "tools/list", headers=_headers("nobody"))
+            status, _, headers = await _rpc(s, hub.port, "tools/list", headers=_headers("nobody"))
             assert status == 401
-            assert headers["WWW-Authenticate"] == f'Bearer resource_metadata="http://127.0.0.1:8603{RESOURCE_METADATA_PATH}"'
+            assert headers["WWW-Authenticate"] == f'Bearer resource_metadata="{PUBLIC}{RESOURCE_METADATA_PATH}"'
             # A browser from elsewhere.
-            status, _, _ = await _rpc(s, 8603, "tools/list", headers=_headers(Origin="https://evil.example.com"))
+            status, _, _ = await _rpc(s, hub.port, "tools/list", headers=_headers(Origin="https://evil.example.com"))
             assert status == 403
-            status, answer, _ = await _rpc(s, 8603, "tools/list", headers=_headers(Origin="https://app.example.com"))
+            status, answer, _ = await _rpc(s, hub.port, "tools/list", headers=_headers(Origin="https://app.example.com"))
             assert status == 200 and "tools" in answer["result"]
             # A legacy client: no version, or a handshake.
-            status, answer, _ = await _rpc(s, 8603, "initialize", headers=_headers(version=""))
+            status, answer, _ = await _rpc(s, hub.port, "initialize", headers=_headers(version=""))
             assert status == 400 and answer["error"]["code"] == -32022 and answer["error"]["data"] == {"supported": [VERSION]}
-            status, answer, _ = await _rpc(s, 8603, "tools/list", headers=_headers(version="2025-11-25"))
+            status, answer, _ = await _rpc(s, hub.port, "tools/list", headers=_headers(version="2025-11-25"))
             assert status == 400 and answer["error"]["code"] == -32022
             # Headers that contradict the body.
-            status, answer, _ = await _rpc(s, 8603, "tools/list", headers=_headers(method="tools/call"))
+            status, answer, _ = await _rpc(s, hub.port, "tools/list", headers=_headers(method="tools/call"))
             assert status == 400 and answer["error"]["code"] == -32020
             status, answer, _ = await _rpc(
-                s, 8603, "tools/call", {"name": "ask_agent", "arguments": {"text": "x"}},
+                s, hub.port, "tools/call", {"name": "ask_agent", "arguments": {"text": "x"}},
                 headers=_headers(method="tools/call", **{"Mcp-Name": "other"}),
             )
             assert status == 400 and answer["error"]["code"] == -32020
             status, answer, _ = await _rpc(
-                s, 8603, "tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": "2025-11-25"}}
+                s, hub.port, "tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": "2025-11-25"}}
             )
             assert status == 400 and answer["error"]["code"] == -32020
             # Not one request.
-            async with s.post(_url(8603), json=[{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}], headers=_headers()) as r:
+            async with s.post(_url(hub.port), json=[{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}], headers=_headers()) as r:
                 assert r.status == 400 and (await r.json())["error"]["code"] == -32600
-            async with s.post(_url(8603), data="not json", headers=_headers()) as r:
+            async with s.post(_url(hub.port), data="not json", headers=_headers()) as r:
                 assert r.status == 400 and (await r.json())["error"]["code"] == -32700
             # A notification is taken and answered nothing; what this revision
             # dropped, and what this server never had, is said so.
             body = {"jsonrpc": "2.0", "method": "notifications/initialized"}
-            async with s.post(_url(8603), json=body, headers=_headers(method="notifications/initialized")) as r:
+            async with s.post(_url(hub.port), json=body, headers=_headers(method="notifications/initialized")) as r:
                 assert r.status == 202
             for gone in ("ping", "resources/list", "tasks/result", "tasks/list", "subscriptions/listen"):
-                status, answer, _ = await _rpc(s, 8603, gone)
+                status, answer, _ = await _rpc(s, hub.port, gone)
                 assert status == 200 and answer["error"]["code"] == -32601 and answer["id"] == 1
-            async with s.get(_url(8603), headers=_headers()) as r:
+            async with s.get(_url(hub.port), headers=_headers()) as r:
                 assert r.status == 405
     finally:
         await hub.stop()
@@ -394,23 +402,23 @@ async def test_who_is_let_in_and_what_the_envelope_must_say() -> None:
 
 @pytest.mark.asyncio
 async def test_a_tool_is_there_for_the_scope_that_may_call_it() -> None:
-    hub, _ = _hub(8604, tools=(AskAgentTool(), ActTool()))
+    hub, _ = _hub(tools=(AskAgentTool(), ActTool()))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, answer, _ = await _rpc(s, 8604, "tools/list")
+            _, answer, _ = await _rpc(s, hub.port, "tools/list")
             assert [t["name"] for t in answer["result"]["tools"]] == ["ask_agent"]
-            _, answer, _ = await _rpc(s, 8604, "tools/list", headers=_headers("tok-actor", method="tools/list"))
+            _, answer, _ = await _rpc(s, hub.port, "tools/list", headers=_headers("tok-actor", method="tools/list"))
             assert [t["name"] for t in answer["result"]["tools"]] == ["ask_agent", "deploy"]
             deploy = answer["result"]["tools"][1]
             assert deploy["annotations"] == {"destructiveHint": True} and "title" not in deploy  # what its scope implies
-            status, answer, headers = await _call(s, 8604, "deploy")
+            status, answer, headers = await _call(s, hub.port, "deploy")
             assert status == 403 and answer["error"]["code"] == -32602
             assert headers["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="act"'
-            status, answer, _ = await _call(s, 8604, "deploy", token="tok-actor")
+            status, answer, _ = await _call(s, hub.port, "deploy", token="tok-actor")
             assert status == 200 and _text(answer) == "deployed" and answer["result"]["resultType"] == "complete"
             assert "_meta" not in answer["result"]  # no conversation was used
-            status, answer, _ = await _call(s, 8604, "nope")
+            status, answer, _ = await _call(s, hub.port, "nope")
             assert status == 200 and answer["error"]["code"] == -32602
     finally:
         await hub.stop()
@@ -422,20 +430,20 @@ async def test_what_goes_wrong_in_a_call_is_an_error_result_not_a_protocol_error
         await chat.post_notice(msg.ref, "The agent could not answer this time.", code="internal_error")
         return TurnOutcome.ERROR
 
-    hub, _ = _hub(8605, script=fails, tools=(AskAgentTool(), BrokenTool()))
+    hub, _ = _hub(script=fails, tools=(AskAgentTool(), BrokenTool()))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, answer, _ = await _call(s, 8605, "ask_agent", {"text": "hi"})
+            status, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "hi"})
             assert status == 200
             assert answer["result"]["isError"] is True
             assert _text(answer).startswith("The agent could not answer this time.\n\nConversation: ")
             assert _handle(answer)  # the conversation exists all the same
-            status, answer, _ = await _call(s, 8605, "ask_agent", {"text": "   "})
+            status, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "   "})
             assert answer["result"]["isError"] is True and "text" in _text(answer)
-            status, answer, _ = await _call(s, 8605, "broken")
+            status, answer, _ = await _call(s, hub.port, "broken")
             assert answer["result"]["isError"] is True and "broken failed" in _text(answer)
-            status, answer, _ = await _call(s, 8605, "ask_agent", {"text": "x"}, handle="not a handle!")
+            status, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "x"}, handle="not a handle!")
             assert status == 200 and answer["error"]["code"] == -32602
     finally:
         await hub.stop()
@@ -459,11 +467,11 @@ async def test_a_call_too_long_for_the_client_answers_with_where_the_turn_stands
         await chat.post_reply(msg.ref, "done")
         return TurnOutcome.REPLIED
 
-    hub, sinks = _hub(8606, script=slow, call_wait_s=0.2)
+    hub, sinks = _hub(script=slow, call_wait_s=0.2)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, answer, _ = await _call(s, 8606, "ask_agent", {"text": "one"})
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "one"})
             handle = _handle(answer)
             assert answer["result"]["isError"] is False
             assert "structuredContent" not in answer["result"]
@@ -473,21 +481,21 @@ async def test_a_call_too_long_for_the_client_answers_with_where_the_turn_stands
             )
             # The busy conversation: another request is told where the turn
             # stands at once, no second turn and no result of a call it did not make.
-            _, answer, _ = await _call(s, 8606, "ask_agent", {"text": "two"}, handle=handle)
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "two"}, handle=handle)
             assert "still working" in _text(answer) and len(sinks["helper"].submitted) == 1
             # The same request again without a handle: the stream broke, the client asks again.
-            _, answer, _ = await _call(s, 8606, "ask_agent", {"text": "one"})
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "one"})
             assert _handle(answer) == handle and len(sinks["helper"].submitted) == 1
             # Another request without a handle is another conversation (and waits in turn).
             gate.set()
-            _, answer, _ = await _rpc(s, 8606, "tools/call", {"name": "wait_agent", "arguments": {"conversation": handle}})
+            _, answer, _ = await _rpc(s, hub.port, "tools/call", {"name": "wait_agent", "arguments": {"conversation": handle}})
             assert _text(answer) == f"done\n\nConversation: {handle}"
             # Waiting again on a conversation that is done answers at once with the answer; an unknown one is refused.
-            _, answer, _ = await _rpc(s, 8606, "tools/call", {"name": "wait_agent", "arguments": {"conversation": handle}})
+            _, answer, _ = await _rpc(s, hub.port, "tools/call", {"name": "wait_agent", "arguments": {"conversation": handle}})
             assert _text(answer).startswith("done")
-            _, answer, _ = await _rpc(s, 8606, "tools/call", {"name": "wait_agent", "arguments": {"conversation": "nobody"}})
+            _, answer, _ = await _rpc(s, hub.port, "tools/call", {"name": "wait_agent", "arguments": {"conversation": "nobody"}})
             assert answer["result"]["isError"] is True and "no conversation" in _text(answer)
-            _, answer, _ = await _rpc(s, 8606, "tools/call", {"name": "wait_agent", "arguments": {}})
+            _, answer, _ = await _rpc(s, hub.port, "tools/call", {"name": "wait_agent", "arguments": {}})
             assert answer["result"]["isError"] is True
     finally:
         await hub.stop()
@@ -495,15 +503,15 @@ async def test_a_call_too_long_for_the_client_answers_with_where_the_turn_stands
 
 @pytest.mark.asyncio
 async def test_several_agents_are_named_and_one_is_the_default() -> None:
-    hub, sinks = _hub(8607, agents=("helper", "scribe"))
+    hub, sinks = _hub(agents=("helper", "scribe"))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, answer, _ = await _call(s, 8607, "ask_agent", {"text": "hi"})
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "hi"})
             assert answer["result"]["isError"] is True and "name the agent" in _text(answer)
-            _, answer, _ = await _call(s, 8607, "ask_agent", {"text": "hi", "agent": "scribe"})
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "hi", "agent": "scribe"})
             assert answer["result"]["isError"] is False and sinks["scribe"].submitted
-            _, answer, _ = await _call(s, 8607, "ask_agent", {"text": "hi", "agent": "nobody"})
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "hi", "agent": "nobody"})
             assert "not on this gateway" in _text(answer)
     finally:
         await hub.stop()
@@ -522,7 +530,7 @@ async def test_a_client_that_asks_for_progress_gets_the_turns_steps_as_a_stream(
         await chat.post_reply(msg.ref, "found it")
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8608, script=tools, tools=(AskAgentTool(), ProgressTool()), presenter=str.upper)
+    hub, _ = _hub(script=tools, tools=(AskAgentTool(), ProgressTool()), presenter=str.upper)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
@@ -531,7 +539,7 @@ async def test_a_client_that_asks_for_progress_gets_the_turns_steps_as_a_stream(
                 "params": {"name": "ask_agent", "arguments": {"text": "x"}, "_meta": {"progressToken": "p1"}},
             }
             headers = _headers(method="tools/call", Accept="application/json, text/event-stream")
-            async with s.post(_url(8608), json=body, headers=headers) as r:
+            async with s.post(_url(hub.port), json=body, headers=headers) as r:
                 assert r.status == 200 and r.headers["Content-Type"].startswith("text/event-stream")
                 text = await r.text()
             messages = [json.loads(chunk.split("data: ", 1)[1]) for chunk in text.strip().split("\n\n")]
@@ -544,13 +552,13 @@ async def test_a_client_that_asks_for_progress_gets_the_turns_steps_as_a_stream(
             # A tool's own progress travels the same way; without a token the
             # answer is plain JSON and the words go nowhere.
             body["params"] = {"name": "slow", "arguments": {}, "_meta": {"progressToken": 2}}
-            async with s.post(_url(8608), json=body, headers=headers) as r:
+            async with s.post(_url(hub.port), json=body, headers=headers) as r:
                 text = await r.text()
             messages = [json.loads(chunk.split("data: ", 1)[1]) for chunk in text.strip().split("\n\n")]
             assert [m["params"]["message"] for m in messages[:-1]] == ["step one", "step two"]
             assert messages[-1]["result"]["content"][0]["text"] == "done"  # not the agent's answer: as the tool said it
             body["params"] = {"name": "slow", "arguments": {}}
-            async with s.post(_url(8608), json=body, headers=headers) as r:
+            async with s.post(_url(hub.port), json=body, headers=headers) as r:
                 assert r.headers["Content-Type"].startswith("application/json")
                 assert (await r.json())["result"]["content"][0]["text"] == "done"
     finally:
@@ -574,11 +582,11 @@ async def test_a_card_goes_to_the_person_through_the_application_not_to_the_clie
         await chat.post_reply(msg.ref, "deployed")
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8609, script=asks, cards=cards)
+    hub, _ = _hub(script=asks, cards=cards)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, answer, _ = await _call(s, 8609, "ask_agent", {"text": "deploy"}, token="tok-actor")
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "deploy"}, token="tok-actor")
             assert _text(answer).startswith("deployed\n\n")
             asker, posted_card, posted_actions = cards.posted[0]
             assert asker == TOKENS["tok-actor"] and posted_actions == actions
@@ -610,11 +618,11 @@ async def test_a_read_tokens_turn_asks_nobody_even_with_a_way_to_the_person() ->
         await chat.post_reply(msg.ref, "ok")
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8621, script=asks, cards=cards)
+    hub, _ = _hub(script=asks, cards=cards)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, answer, _ = await _call(s, 8621, "ask_agent", {"text": "x"})  # tok-reader: read alone
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "x"})  # tok-reader: read alone
             assert _text(answer).startswith("ok\n\n")
             assert "may only read" in outcome["card"] and cards.posted == []  # never delivered
     finally:
@@ -637,11 +645,11 @@ async def test_without_a_way_to_reach_the_person_a_card_has_nobody_to_answer() -
         await chat.post_reply(msg.ref, "ok")
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8610, script=asks)
+    hub, _ = _hub(script=asks)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, answer, _ = await _call(s, 8610, "ask_agent", {"text": "x"})
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "x"})
             assert _text(answer).startswith("ok\n\n")
             assert "cannot answer" in outcome["card"] and "cannot click" in outcome["widget"]
     finally:
@@ -654,11 +662,11 @@ async def test_files_and_notices_read_back_as_the_answer() -> None:
         await chat.post_files(msg.ref, [OutgoingFile("report.csv", b"a,b", "text/csv")], text="Here it is")
         return TurnOutcome.ACTED
 
-    hub, _ = _hub(8611, script=sends)
+    hub, _ = _hub(script=sends)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, answer, _ = await _call(s, 8611, "ask_agent", {"text": "report"})
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "report"})
             assert _text(answer).startswith("Here it is\n\nFiles the agent produced (kept in its conversation): report.csv\n\nConversation: ")
     finally:
         await hub.stop()
@@ -728,40 +736,40 @@ async def test_a_client_with_the_tasks_extension_gets_a_task_and_polls_it() -> N
         await chat.post_reply(msg.ref, "deployed")
         return TurnOutcome.REPLIED
 
-    hub, sinks = _hub(8612, script=slow, cards=cards)
+    hub, sinks = _hub(script=slow, cards=cards)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, answer, _ = await _call(s, 8612, "ask_agent", {"text": "deploy"}, token="tok-actor", tasks=True)
+            status, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "deploy"}, token="tok-actor", tasks=True)
             assert status == 200
             created = answer["result"]
             assert created["resultType"] == "task" and created["status"] == "working"
             assert created["ttlMs"] == 600_000 and created["pollIntervalMs"] == 2000 and created["createdAt"]
             task_id = created["taskId"]
             assert "content" not in created
-            await asyncio.sleep(0.05)
-            _, answer, _ = await _task_rpc(s, 8612, "tasks/get", task_id, token="tok-actor")
+            await wait_until(lambda: cards.posted)  # the card is up
+            _, answer, _ = await _task_rpc(s, hub.port, "tasks/get", task_id, token="tok-actor")
             got = answer["result"]
             assert got["resultType"] == "complete" and got["status"] == "working"  # a card up is still the server's wait
             assert got["statusMessage"].startswith("The agent is waiting for the person's yes in their chat (deploy)")
             assert got["lastUpdatedAt"] >= got["createdAt"] and "result" not in got
             # The task, like the conversation, is the person's: another token of
             # theirs reads it; another person does not.
-            _, answer, _ = await _task_rpc(s, 8612, "tasks/get", task_id, token="tok-reader")
+            _, answer, _ = await _task_rpc(s, hub.port, "tasks/get", task_id, token="tok-reader")
             assert answer["result"]["taskId"] == task_id
-            _, answer, _ = await _task_rpc(s, 8612, "tasks/get", task_id, token="tok-bob")
+            _, answer, _ = await _task_rpc(s, hub.port, "tasks/get", task_id, token="tok-bob")
             assert answer["error"]["code"] == -32602
             # Without the extension declared, the tasks methods are not the client's.
-            _, answer, _ = await _task_rpc(s, 8612, "tasks/get", task_id, token="tok-actor", tasks=False)
+            _, answer, _ = await _task_rpc(s, hub.port, "tasks/get", task_id, token="tok-actor", tasks=False)
             assert answer["error"]["code"] == -32021
             assert answer["error"]["data"] == {"requiredCapabilities": {"extensions": {TASKS_EXTENSION: {}}}}
             # Nothing of the task asks the client for input: an update is taken and ignored.
-            _, answer, _ = await _rpc(s, 8612, "tasks/update", {"taskId": task_id, "inputResponses": {}, "_meta": WITH_TASKS},
+            _, answer, _ = await _rpc(s, hub.port, "tasks/update", {"taskId": task_id, "inputResponses": {}, "_meta": WITH_TASKS},
                                       headers=_headers("tok-actor", method="tasks/update"))
             assert answer["result"] == {"resultType": "complete"}
 
             gate.set()
-            answer = await _settled(s, 8612, task_id, token="tok-actor")
+            answer = await _settled(s, hub.port, task_id, token="tok-actor")
             done = answer["result"]
             assert done["status"] == "completed" and "statusMessage" not in done
             result = done["result"]
@@ -771,7 +779,7 @@ async def test_a_client_with_the_tasks_extension_gets_a_task_and_polls_it() -> N
             assert sinks["helper"].submitted[0].conversation_id == conversation_key("alice@example.com", handle)
             assert cards.posted[0][0] == TOKENS["tok-actor"]
             # A cancel of an ended task is acknowledged all the same (cooperative, idempotent).
-            _, answer, _ = await _task_rpc(s, 8612, "tasks/cancel", task_id, token="tok-actor")
+            _, answer, _ = await _task_rpc(s, hub.port, "tasks/cancel", task_id, token="tok-actor")
             assert answer["result"] == {"resultType": "complete"}
     finally:
         await hub.stop()
@@ -781,24 +789,24 @@ async def test_a_client_with_the_tasks_extension_gets_a_task_and_polls_it() -> N
 async def test_a_task_says_what_its_tool_says_and_is_forgotten_after_its_ttl() -> None:
     tool = LongTool()
     clock = Clock()
-    hub, _ = _hub(8613, tools=(tool,), task_ttl_ms=300, call_wait_s=0.1, clock=clock)
+    hub, _ = _hub(tools=(tool,), task_ttl_ms=300, call_wait_s=0.1, clock=clock)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, answer, _ = await _call(s, 8613, "long_job", tasks=True)
+            _, answer, _ = await _call(s, hub.port, "long_job", tasks=True)
             task_id = answer["result"]["taskId"]
             assert answer["result"]["ttlMs"] == 300
-            await asyncio.sleep(0.02)
-            _, answer, _ = await _task_rpc(s, 8613, "tasks/get", task_id)
+            await asyncio.wait_for(tool.counting.wait(), 2)
+            _, answer, _ = await _task_rpc(s, hub.port, "tasks/get", task_id)
             assert answer["result"] == {**answer["result"], "status": "working", "statusMessage": "counting"}
             # The same call for a client without tasks: the state, with the tool's word.
-            _, answer, _ = await _call(s, 8613, "long_job")
+            _, answer, _ = await _call(s, hub.port, "long_job")
             assert "(now: counting)" in _text(answer)
             tool.gate.set()
-            answer = await _settled(s, 8613, task_id)
+            answer = await _settled(s, hub.port, task_id)
             assert answer["result"]["status"] == "completed" and answer["result"]["result"]["content"][0]["text"].startswith("counted")
             clock.advance(1)
-            _, answer, _ = await _task_rpc(s, 8613, "tasks/get", task_id)
+            _, answer, _ = await _task_rpc(s, hub.port, "tasks/get", task_id)
             assert answer["error"]["code"] == -32602  # kept as long as the server said, then gone
     finally:
         await hub.stop()
@@ -811,28 +819,28 @@ async def test_cancelling_a_task_stops_its_turn() -> None:
         await chat.post_notice(msg.ref, "Stopped.", code="stopped")
         return TurnOutcome.STOPPED
 
-    hub = McpHub("127.0.0.1", 8614, FakeAuthorization(), store=MemoryMcpTurns())
+    hub = McpHub("127.0.0.1", 0, FakeAuthorization(), store=MemoryMcpTurns())
     sink = StoppableFakeSink(until_stopped)
     hub.register_agent("helper", sink, McpChatClient(hub.turns, "helper", cards=None, asker_of=hub.asker_of))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, answer, _ = await _call(s, 8614, "ask_agent", {"text": "go"}, tasks=True)
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "go"}, tasks=True)
             task_id = answer["result"]["taskId"]
-            await asyncio.sleep(0.05)
-            _, answer, _ = await _task_rpc(s, 8614, "tasks/get", task_id)
+            await wait_until(lambda: sink.submitted)  # the turn is running
+            _, answer, _ = await _task_rpc(s, hub.port, "tasks/get", task_id)
             assert answer["result"]["status"] == "working"
-            _, answer, _ = await _task_rpc(s, 8614, "tasks/cancel", task_id)
+            _, answer, _ = await _task_rpc(s, hub.port, "tasks/cancel", task_id)
             assert answer["result"] == {"resultType": "complete"}
             conversation = sink.submitted[0].conversation_id
             assert sink.stopped == [(conversation, "mcp", "alice@example.com")]
-            answer = await _settled(s, 8614, task_id)
+            answer = await _settled(s, hub.port, task_id)
             assert answer["result"]["status"] == "cancelled"
             assert hub.turns.active(conversation) is None  # the turn was closed when the flow ended it
             # The conversation is free for the next call; an unknown task is said so.
-            _, answer, _ = await _call(s, 8614, "ask_agent", {"text": "again"}, tasks=True)
+            _, answer, _ = await _call(s, hub.port, "ask_agent", {"text": "again"}, tasks=True)
             assert answer["result"]["resultType"] == "task"
-            _, answer, _ = await _task_rpc(s, 8614, "tasks/get", "nope")
+            _, answer, _ = await _task_rpc(s, hub.port, "tasks/get", "nope")
             assert answer["error"]["code"] == -32602
     finally:
         await hub.stop()
@@ -842,14 +850,14 @@ async def test_cancelling_a_task_stops_its_turn() -> None:
 async def test_a_task_whose_tool_breaks_is_completed_with_an_error_result() -> None:
     tool = LongTool()
     tool.fail = True
-    hub, _ = _hub(8615, tools=(tool,))
+    hub, _ = _hub(tools=(tool,))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, answer, _ = await _call(s, 8615, "long_job", tasks=True)
+            _, answer, _ = await _call(s, hub.port, "long_job", tasks=True)
             task_id = answer["result"]["taskId"]
             tool.gate.set()
-            answer = await _settled(s, 8615, task_id)
+            answer = await _settled(s, hub.port, task_id)
             # The tool's own failure is a result that says so, as in a plain call.
             assert answer["result"]["status"] == "completed" and answer["result"]["result"]["isError"] is True
     finally:
@@ -880,40 +888,40 @@ async def test_a_turn_of_a_replica_that_restarted_is_failed_and_another_replica_
             raise AssertionError("not asked here")
 
     live = Live()
-    hub_a, _ = _hub(8616, script=slow, store=store, replica=Replica("pod-a", "http://pod-a"), replicas=live, call_wait_s=0.1)  # type: ignore[arg-type]
-    hub_b, _ = _hub(8617, script=slow, store=store, replica=Replica("pod-b", "http://pod-b"), replicas=live, call_wait_s=0.1)  # type: ignore[arg-type]
+    hub_a, _ = _hub(script=slow, store=store, replica=Replica("pod-a", "http://pod-a"), replicas=live, call_wait_s=0.1, record_poll_s=0.05)  # type: ignore[arg-type]
+    hub_b, _ = _hub(script=slow, store=store, replica=Replica("pod-b", "http://pod-b"), replicas=live, call_wait_s=0.1, record_poll_s=0.05)  # type: ignore[arg-type]
     await hub_a.start()
     await hub_b.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, answer, _ = await _call(s, 8616, "ask_agent", {"text": "go"}, tasks=True)
+            _, answer, _ = await _call(s, hub_a.port, "ask_agent", {"text": "go"}, tasks=True)
             task_id = answer["result"]["taskId"]
             # Polled on the other pod: the record says working.
-            _, answer, _ = await _task_rpc(s, 8617, "tasks/get", task_id)
+            _, answer, _ = await _task_rpc(s, hub_b.port, "tasks/get", task_id)
             assert answer["result"]["status"] == "working"
             # Waited for on the other pod: the state, read from the record.
-            _, answer, _ = await _call(s, 8617, "ask_agent", {"text": "go"})  # the same request joins, anywhere
+            _, answer, _ = await _call(s, hub_b.port, "ask_agent", {"text": "go"})  # the same request joins, anywhere
             handle = _handle(answer)
             assert "still working" in _text(answer)
             gate.set()
-            _, answer, _ = await _rpc(s, 8617, "tools/call", {"name": "wait_agent", "arguments": {"conversation": handle}})
+            _, answer, _ = await _rpc(s, hub_b.port, "tools/call", {"name": "wait_agent", "arguments": {"conversation": handle}})
             assert _text(answer).startswith("done on a")
-            answer = await _settled(s, 8617, task_id)
+            answer = await _settled(s, hub_b.port, task_id)
             assert answer["result"]["status"] == "completed"
 
             # A cancel that lands on the other pod reaches the one that runs the turn.
             gate.clear()
-            _, answer, _ = await _call(s, 8616, "ask_agent", {"text": "second"}, tasks=True)
+            _, answer, _ = await _call(s, hub_a.port, "ask_agent", {"text": "second"}, tasks=True)
             task_id = answer["result"]["taskId"]
-            _, answer, _ = await _task_rpc(s, 8617, "tasks/cancel", task_id)
-            answer = await _settled(s, 8616, task_id)  # the running pod reads the cancel on its next poll
+            _, answer, _ = await _task_rpc(s, hub_b.port, "tasks/cancel", task_id)
+            answer = await _settled(s, hub_a.port, task_id)  # the running pod reads the cancel on its next poll
             assert answer["result"]["status"] == "cancelled"
 
             # The pod that ran a turn is gone: the turn is failed, not waited for.
-            _, answer, _ = await _call(s, 8616, "ask_agent", {"text": "third"}, tasks=True)
+            _, answer, _ = await _call(s, hub_a.port, "ask_agent", {"text": "third"}, tasks=True)
             task_id = answer["result"]["taskId"]
             live.alive.discard("pod-a")
-            _, answer, _ = await _task_rpc(s, 8617, "tasks/get", task_id)
+            _, answer, _ = await _task_rpc(s, hub_b.port, "tasks/get", task_id)
             assert answer["result"]["status"] == "failed" and "restarted" in answer["result"]["error"]["message"]
             assert answer["result"]["statusMessage"] == answer["result"]["error"]["message"]
             # And a pod coming back closes what it was running.
@@ -929,14 +937,14 @@ async def test_a_cancel_from_another_replica_is_not_wiped_by_the_owners_steps() 
     """The owner writes the record at every step; a cancel another replica
     marked between two of its writes must survive them and stop the turn."""
     store = MemoryMcpTurns()
+    steps = {"n": 0}
 
     async def busy(msg: IncomingMessage, chat: McpChatClient) -> TurnOutcome:
         record = SessionRecord("helper", msg.channel_id, msg.conversation_id, "dm", "rs-3", "t", "t")
         trace = hub_a.turns.begin(record, chat)
-        step = 0
         while not sink.gate.is_set():
-            step += 1
-            trace.on_event(TextProgress(f"step {step}"))  # a write of the record each time
+            steps["n"] += 1
+            trace.on_event(TextProgress(f"step {steps['n']}"))  # a write of the record each time
             try:
                 await asyncio.wait_for(sink.gate.wait(), 0.03)
             except asyncio.TimeoutError:
@@ -951,20 +959,20 @@ async def test_a_cancel_from_another_replica_is_not_wiped_by_the_owners_steps() 
         async def claim_conversation(self, agent, conversation, replica, *, take=False):
             raise AssertionError("not asked here")
 
-    hub_a = McpHub("127.0.0.1", 8618, FakeAuthorization(), store=store, replica=Replica("pod-a", ""), replicas=Live())  # type: ignore[arg-type]
+    hub_a = McpHub("127.0.0.1", 0, FakeAuthorization(), store=store, replica=Replica("pod-a", ""), replicas=Live())  # type: ignore[arg-type]
     sink = StoppableFakeSink(busy)
     hub_a.register_agent("helper", sink, McpChatClient(hub_a.turns, "helper", cards=None, asker_of=hub_a.asker_of))
-    hub_b, _ = _hub(8619, store=store, replica=Replica("pod-b", ""), replicas=Live())  # type: ignore[arg-type]
+    hub_b, _ = _hub(store=store, replica=Replica("pod-b", ""), replicas=Live())  # type: ignore[arg-type]
     await hub_a.start()
     await hub_b.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, answer, _ = await _call(s, 8618, "ask_agent", {"text": "go"}, tasks=True)
+            _, answer, _ = await _call(s, hub_a.port, "ask_agent", {"text": "go"}, tasks=True)
             task_id = answer["result"]["taskId"]
-            await asyncio.sleep(0.15)  # steps are being written
-            _, answer, _ = await _task_rpc(s, 8619, "tasks/cancel", task_id)
+            await wait_until(lambda: steps["n"] >= 3)  # steps are being written
+            _, answer, _ = await _task_rpc(s, hub_b.port, "tasks/cancel", task_id)
             assert answer["result"] == {"resultType": "complete"}
-            answer = await _settled(s, 8619, task_id)
+            answer = await _settled(s, hub_b.port, task_id)
             assert answer["result"]["status"] == "cancelled" and sink.stopped
     finally:
         sink.gate.set()
@@ -983,18 +991,17 @@ async def test_the_same_request_after_the_window_is_a_new_turn_and_a_stop_of_the
         return TurnOutcome.REPLIED
 
     store = MemoryMcpTurns()
-    hub, sinks = _hub(8620, script=slow, call_wait_s=0.05, repeat_window_s=120, clock=clock, store=store)
+    hub, sinks = _hub(script=slow, call_wait_s=0.05, repeat_window_s=120, clock=clock, store=store)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, first, _ = await _call(s, 8620, "ask_agent", {"text": "same"})
+            _, first, _ = await _call(s, hub.port, "ask_agent", {"text": "same"})
             clock.advance(121)
-            _, second, _ = await _call(s, 8620, "ask_agent", {"text": "same"})
+            _, second, _ = await _call(s, hub.port, "ask_agent", {"text": "same"})
             assert _handle(second) != _handle(first) and len(sinks["helper"].submitted) == 2
         await hub.stop()  # the engine stops with both turns running
-        await asyncio.sleep(0.05)
-        states = {r.state for r in store.records.values()}
-        assert states == {"failed"} and all("restarted" in r.answer for r in store.records.values())  # not a client's cancel
+        await wait_until(lambda: {r.state for r in store.records.values()} == {"failed"})
+        assert all("restarted" in r.answer for r in store.records.values())  # not a client's cancel
     finally:
         gate.set()
 

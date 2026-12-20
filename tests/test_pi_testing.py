@@ -24,8 +24,6 @@ from crucible.tools.registry import ToolRegistry
 from crucible.tools.runner import ToolRunner
 from crucible.tools.server import ToolServer
 
-PORT = 8615
-
 
 class _Directory:
     def list_agents(self) -> list:
@@ -61,7 +59,7 @@ async def test_a_scripted_turn_calls_a_real_tool_server_as_the_runtime_would() -
             allowlists={"assistant": frozenset({"whoami"})},
         ),
         tokens={"tok": "assistant"},
-        port=PORT,
+        port=0,
         session_proofs=proofs,
     )
     asked: list[tuple[SpawnRequest, str]] = []
@@ -76,7 +74,7 @@ async def test_a_scripted_turn_calls_a_real_tool_server_as_the_runtime_would() -
     await server.start()
     try:
         result = await runtime.run_stateful(
-            _profile(TOOL_URL=f"http://127.0.0.1:{PORT}", TOOL_TOKEN="tok"), "assistant--c1", "who am I?",
+            _profile(TOOL_URL=f"http://127.0.0.1:{server.port}", TOOL_TOKEN="tok"), "assistant--c1", "who am I?",
             on_event=lambda event: finished.append(event) if isinstance(event, ToolFinished) else None,
         )
         assert result.text == "It was you."
@@ -107,7 +105,7 @@ async def test_a_script_that_takes_the_tools_decides_the_turn_on_what_they_answe
             allowlists={"assistant": frozenset({"whoami"})},
         ),
         tokens={"tok": "assistant"},
-        port=PORT,
+        port=0,
         session_proofs=proofs,
     )
 
@@ -126,7 +124,7 @@ async def test_a_script_that_takes_the_tools_decides_the_turn_on_what_they_answe
     finished: list[ToolFinished] = []
     await server.start()
     try:
-        profile = _profile(TOOL_URL=f"http://127.0.0.1:{PORT}", TOOL_TOKEN="tok")
+        profile = _profile(TOOL_URL=f"http://127.0.0.1:{server.port}", TOOL_TOKEN="tok")
         result = await runtime.run_stateful(
             profile, "assistant--c1", "who?",
             on_event=lambda event: finished.append(event) if isinstance(event, ToolFinished) else None,
@@ -155,7 +153,7 @@ async def test_a_call_with_headers_of_its_own_meets_the_server_as_a_stranger_wou
             allowlists={"assistant": frozenset({"whoami"})},
         ),
         tokens={"tok": "assistant"},
-        port=PORT,
+        port=0,
         session_proofs=proofs,
     )
     host = ScriptedHost(lambda request, message: ScriptedTurn(text="ok", tool_calls=(
@@ -167,7 +165,7 @@ async def test_a_call_with_headers_of_its_own_meets_the_server_as_a_stranger_wou
     runtime = PiRuntime(hosts=HostRouter(host), session_proofs=proofs)
     await server.start()
     try:
-        await runtime.run_stateful(_profile(TOOL_URL=f"http://127.0.0.1:{PORT}", TOOL_TOKEN="tok"), "assistant--c1", "x")
+        await runtime.run_stateful(_profile(TOOL_URL=f"http://127.0.0.1:{server.port}", TOOL_TOKEN="tok"), "assistant--c1", "x")
         assert [(o.status, o.body.get("error")) for o in host.tool_outcomes] == [
             (403, "session not proven"), (403, "session not proven"), (401, "unauthorized"), (200, None),
         ]
@@ -190,17 +188,18 @@ async def test_a_failing_model_service_ends_the_turn_as_the_runtime_reports_it()
 async def test_a_turn_can_be_cancelled_and_the_conversation_goes_on() -> None:
     import asyncio
 
-    release = asyncio.Event()
+    release, running = asyncio.Event(), asyncio.Event()
 
     async def script(request: SpawnRequest, message: str) -> ScriptedTurn:
         if message == "slow":
+            running.set()
             await release.wait()
         return ScriptedTurn(text=f"re: {message}")
 
     runtime = PiRuntime(hosts=HostRouter(ScriptedHost(script)))
     try:
         turn = asyncio.ensure_future(runtime.run_stateful(_profile(), "assistant--c1", "slow"))
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(running.wait(), 2)
         assert await runtime.cancel("assistant--c1") is True
         assert (await turn).stop_reason == "aborted"
         assert (await runtime.run_stateful(_profile(), "assistant--c1", "next")).text == "re: next"

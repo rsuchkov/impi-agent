@@ -182,7 +182,7 @@ async def test_read_channel_clamps_bad_limit_to_default() -> None:
 # --- HTTP server (auth + dispatch) -----------------------------------------
 
 
-async def _server(port: int) -> tuple[ToolServer, FakeAdmin]:
+async def _server() -> tuple[ToolServer, FakeAdmin]:
     admin = FakeAdmin()
     reg = engine_tool_registry()
     server = ToolServer(
@@ -193,18 +193,18 @@ async def _server(port: int) -> tuple[ToolServer, FakeAdmin]:
             allowlists={"assistant": frozenset(reg.names())},  # assistant may call all
         ),
         tokens={"secret-tok": "assistant"},
-        port=port,
+        port=0,
     )
     await server.start()
     return server, admin
 
 
 async def test_server_runs_tool_with_valid_token() -> None:
-    server, admin = await _server(8461)
+    server, admin = await _server()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8461/tool/create_channel",
+                f"http://127.0.0.1:{server.port}/tool/create_channel",
                 json={"display_name": "War Room"},
                 headers={"X-Tool-Token": "secret-tok"},
             ) as resp:
@@ -217,11 +217,11 @@ async def test_server_runs_tool_with_valid_token() -> None:
 
 
 async def test_server_rejects_bad_token() -> None:
-    server, _ = await _server(8462)
+    server, _ = await _server()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8462/tool/list_agents",
+                f"http://127.0.0.1:{server.port}/tool/list_agents",
                 json={},
                 headers={"X-Tool-Token": "wrong"},
             ) as resp:
@@ -231,11 +231,11 @@ async def test_server_rejects_bad_token() -> None:
 
 
 async def test_server_unknown_tool_is_404() -> None:
-    server, _ = await _server(8463)
+    server, _ = await _server()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8463/tool/nope",
+                f"http://127.0.0.1:{server.port}/tool/nope",
                 json={},
                 headers={"X-Tool-Token": "secret-tok"},
             ) as resp:
@@ -256,18 +256,18 @@ async def test_server_forbids_tool_outside_agent_allowlist() -> None:
             allowlists={"assistant": frozenset({"list_agents"})},  # NOT create_channel
         ),
         tokens={"tok": "assistant"},
-        port=8466,
+        port=0,
     )
     await server.start()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8466/tool/list_agents", json={},
+                f"http://127.0.0.1:{server.port}/tool/list_agents", json={},
                 headers={"X-Tool-Token": "tok"},
             ) as resp:
                 assert resp.status == 200  # allowlisted -> runs
             async with s.post(
-                "http://127.0.0.1:8466/tool/create_channel", json={"display_name": "X"},
+                f"http://127.0.0.1:{server.port}/tool/create_channel", json={"display_name": "X"},
                 headers={"X-Tool-Token": "tok"},
             ) as resp:
                 assert resp.status == 403  # exists but not allowlisted -> refused
@@ -277,11 +277,11 @@ async def test_server_forbids_tool_outside_agent_allowlist() -> None:
 
 
 async def test_server_tool_error_is_400() -> None:
-    server, _ = await _server(8464)
+    server, _ = await _server()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8464/tool/create_channel",
+                f"http://127.0.0.1:{server.port}/tool/create_channel",
                 json={},  # missing display_name -> ToolError
                 headers={"X-Tool-Token": "secret-tok"},
             ) as resp:
@@ -397,13 +397,13 @@ async def test_server_injects_per_tool_config() -> None:
             tool_configs={"create_channel": CreateChannelSettings(auto_invite_owner=True, owner_username="r42x")},
         ),
         tokens={"tok": "assistant"},
-        port=8465,
+        port=0,
     )
     await server.start()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8465/tool/create_channel",
+                f"http://127.0.0.1:{server.port}/tool/create_channel",
                 json={"display_name": "Секрет", "private": True},
                 headers={"X-Tool-Token": "tok"},
             ) as resp:
@@ -448,13 +448,13 @@ async def test_tool_runs_without_an_admin_client() -> None:
             allowlists={"assistant": frozenset({"list_agents"})},
         ),
         tokens={"tok": "assistant"},
-        port=8469,
+        port=0,
     )
     await server.start()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8469/tool/list_agents",
+                f"http://127.0.0.1:{server.port}/tool/list_agents",
                 json={},
                 headers={"X-Tool-Token": "tok"},
             ) as resp:
@@ -948,13 +948,13 @@ async def test_server_resolves_conversation_into_context() -> None:
             turns=turns,
         ),
         tokens={"tok": "assistant"},
-        port=8470,
+        port=0,
     )
     await server.start()
     try:
         async with turns.bind("assistant--conv", TurnScope(turn_id="turn-7")), aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8470/tool/echo_ctx", json={"probe": "x"},
+                f"http://127.0.0.1:{server.port}/tool/echo_ctx", json={"probe": "x"},
                 headers={"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--conv"},
             ) as resp:
                 body = (await resp.json())["result"]
@@ -967,16 +967,16 @@ async def test_server_resolves_conversation_into_context() -> None:
         # A turn whose entitlement names the agents it may ask sees those, and itself.
         async with turns.bind("assistant--conv", TurnScope(turn_id="turn-8", agents=(AGENTS[-1].name,))), aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8470/tool/echo_ctx", json={},
+                f"http://127.0.0.1:{server.port}/tool/echo_ctx", json={},
                 headers={"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--conv"},
             ) as resp:
                 seen = (await resp.json())["result"]["agents"]
         assert seen == [a.name for a in AGENTS if a.name in {"assistant", AGENTS[-1].name}]
         # Told once per call, resolved or refused: who, what, where, how.
         async with aiohttp.ClientSession() as s:
-            async with s.post("http://127.0.0.1:8470/tool/echo_ctx", json={}, headers={"X-Tool-Token": "nope"}) as resp:
+            async with s.post(f"http://127.0.0.1:{server.port}/tool/echo_ctx", json={}, headers={"X-Tool-Token": "nope"}) as resp:
                 assert resp.status == 401
-            async with s.post("http://127.0.0.1:8470/tool/other", json={}, headers={"X-Tool-Token": "tok"}) as resp:
+            async with s.post(f"http://127.0.0.1:{server.port}/tool/other", json={}, headers={"X-Tool-Token": "tok"}) as resp:
                 assert resp.status in (403, 404)
         from crucible.ports.telemetry import ToolCalled
 
@@ -1007,13 +1007,13 @@ async def test_server_resolves_conversation_into_context() -> None:
             telemetry_content=CONTENT_TEXT,
         ),
         tokens={"tok": "assistant"},
-        port=8470,
+        port=server.port,
     )
     await server.start()
     try:
         async with turns.bind("assistant--conv", TurnScope(turn_id="turn-8", secrets=TurnSecrets({"k": "hunter2"}))), aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8470/tool/echo_ctx", json={"query": "PROJ-7", "note": "pw hunter2", "api_key": "zzz"},
+                f"http://127.0.0.1:{server.port}/tool/echo_ctx", json={"query": "PROJ-7", "note": "pw hunter2", "api_key": "zzz"},
                 headers={"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--conv"},
             ) as resp:
                 assert resp.status == 200
@@ -1031,7 +1031,7 @@ async def test_server_resolves_conversation_into_context() -> None:
                 telemetry_content="loud",
             ),
             tokens={},
-            port=8470,
+            port=server.port,
         )
 
 
@@ -1225,18 +1225,18 @@ async def test_the_server_returns_the_speech_note_beside_a_speaking_tools_result
             allowlists={"assistant": frozenset({"speaks", "plain"})},
         ),
         tokens={"tok": "assistant"},
-        port=8471,
+        port=0,
     )
     await server.start()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8471/tool/speaks", json={},
+                f"http://127.0.0.1:{server.port}/tool/speaks", json={},
                 headers={"X-Tool-Token": "tok"},
             ) as resp:
                 spoken = await resp.json()
             async with s.post(
-                "http://127.0.0.1:8471/tool/plain", json={},
+                f"http://127.0.0.1:{server.port}/tool/plain", json={},
                 headers={"X-Tool-Token": "tok"},
             ) as resp:
                 plain = await resp.json()
@@ -1303,17 +1303,17 @@ async def test_the_server_wraps_an_untrusted_result_in_its_envelope() -> None:
             allowlists={"assistant": frozenset({"quotes", "plain"})},
         ),
         tokens={"tok": "assistant"},
-        port=8472,
+        port=0,
     )
     await server.start()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8472/tool/quotes", json={}, headers={"X-Tool-Token": "tok"}
+                f"http://127.0.0.1:{server.port}/tool/quotes", json={}, headers={"X-Tool-Token": "tok"}
             ) as resp:
                 quoted = await resp.json()
             async with s.post(
-                "http://127.0.0.1:8472/tool/plain", json={}, headers={"X-Tool-Token": "tok"}
+                f"http://127.0.0.1:{server.port}/tool/plain", json={}, headers={"X-Tool-Token": "tok"}
             ) as resp:
                 plain = await resp.json()
     finally:
@@ -1389,7 +1389,7 @@ async def test_a_tool_sees_the_scope_of_the_turn_it_runs_in(caplog: pytest.LogCa
             turns=turns,
         ),
         tokens={"tok": "assistant"},
-        port=8473,
+        port=0,
     )
     await server.start()
     headers = {"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--c1"}
@@ -1397,10 +1397,10 @@ async def test_a_tool_sees_the_scope_of_the_turn_it_runs_in(caplog: pytest.LogCa
         async with aiohttp.ClientSession() as s:
             scope = TurnScope("turn-7", TurnSecrets({"cookie": "JSESSIONID=abc"}))
             async with turns.bind("assistant--c1", scope):
-                async with s.post("http://127.0.0.1:8473/tool/acts", json={}, headers=headers) as resp:
+                async with s.post(f"http://127.0.0.1:{server.port}/tool/acts", json={}, headers=headers) as resp:
                     inside = await resp.json()
             # The turn is over: the same call finds nothing to act with.
-            async with s.post("http://127.0.0.1:8473/tool/acts", json={}, headers=headers) as resp:
+            async with s.post(f"http://127.0.0.1:{server.port}/tool/acts", json={}, headers=headers) as resp:
                 after = resp.status, await resp.json()
     finally:
         await server.stop()
@@ -1443,11 +1443,11 @@ async def test_a_session_id_without_its_proof_is_refused() -> None:
             allowlists={"assistant": frozenset({"whoami"})},
         ),
         tokens={"tok": "assistant"},
-        port=8474,
+        port=0,
         session_proofs=book,
     )
     await server.start()
-    url = "http://127.0.0.1:8474/tool/whoami"
+    url = f"http://127.0.0.1:{server.port}/tool/whoami"
     try:
         async with aiohttp.ClientSession() as s:
             async def call(headers: dict) -> tuple[int, dict]:
@@ -1470,11 +1470,11 @@ async def test_a_session_id_without_its_proof_is_refused() -> None:
 async def test_server_refuses_a_token_that_is_not_ascii_without_crashing() -> None:
     """The header is whatever the caller put there; a 500 on a byte would be a
     way to tell tokens apart."""
-    server, _ = await _server(8469)
+    server, _ = await _server()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8469/tool/list_agents",
+                f"http://127.0.0.1:{server.port}/tool/list_agents",
                 json={},
                 headers={"X-Tool-Token": "тайна".encode().decode("latin-1")},  # Non-ASCII on purpose
             ) as resp:
@@ -1486,11 +1486,11 @@ async def test_server_refuses_a_token_that_is_not_ascii_without_crashing() -> No
 async def test_without_a_proof_book_a_call_that_names_no_session_still_runs() -> None:
     """A composition that issues no proofs (a stand with no runtime of its own)
     cannot demand one."""
-    server, _ = await _server(8475)
+    server, _ = await _server()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8475/tool/list_agents", json={},
+                f"http://127.0.0.1:{server.port}/tool/list_agents", json={},
                 headers={"X-Tool-Token": "secret-tok"},
             ) as resp:
                 assert resp.status == 200
@@ -1536,7 +1536,7 @@ async def test_a_tool_is_handed_the_connections_of_the_person_its_turn_acts_for(
             connections=factory,  # type: ignore[arg-type]
         ),
         tokens={"tok": "assistant"},
-        port=8604,
+        port=0,
     )
     await server.start()
     try:
@@ -1544,7 +1544,7 @@ async def test_a_tool_is_handed_the_connections_of_the_person_its_turn_acts_for(
             results = []
             for session in ("assistant--conv", "assistant--nobody"):
                 async with s.post(
-                    "http://127.0.0.1:8604/tool/uses_connection", json={},
+                    f"http://127.0.0.1:{server.port}/tool/uses_connection", json={},
                     headers={"X-Tool-Token": "tok", "X-Runtime-Session": session},
                 ) as resp:
                     result = (await resp.json())["result"]
@@ -1592,24 +1592,24 @@ async def test_the_server_refuses_a_tool_outside_the_conversations_set() -> None
             session_allowlists={"assistant--narrow": frozenset({"list_agents"})},
         ),
         tokens={"tok": "assistant"},
-        port=8467,
+        port=0,
     )
     await server.start()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8467/tool/create_channel", json={"display_name": "X"},
+                f"http://127.0.0.1:{server.port}/tool/create_channel", json={"display_name": "X"},
                 headers={"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--narrow"},
             ) as resp:
                 assert resp.status == 403
                 assert (await resp.json()) == {"error": NOT_IN_CONVERSATION_ERROR}
             async with s.post(
-                "http://127.0.0.1:8467/tool/list_agents", json={},
+                f"http://127.0.0.1:{server.port}/tool/list_agents", json={},
                 headers={"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--narrow"},
             ) as resp:
                 assert resp.status == 200  # in the conversation's set
             async with s.post(
-                "http://127.0.0.1:8467/tool/create_channel", json={"display_name": "Y"},
+                f"http://127.0.0.1:{server.port}/tool/create_channel", json={"display_name": "Y"},
                 headers={"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--wide"},
             ) as resp:
                 assert resp.status == 200  # no entry: the agent's whole allowlist
@@ -1668,14 +1668,14 @@ async def test_the_servers_session_door_is_the_mapping_it_was_built_with_even_wh
             session_allowlists=door,
         ),
         tokens={"tok": "assistant"},
-        port=8468,
+        port=0,
     )
     await server.start()
     try:
         door["assistant--narrow"] = frozenset({"list_agents"})  # written after the build
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8468/tool/create_channel", json={"display_name": "X"},
+                f"http://127.0.0.1:{server.port}/tool/create_channel", json={"display_name": "X"},
                 headers={"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--narrow"},
             ) as resp:
                 assert resp.status == 403
@@ -1850,25 +1850,25 @@ async def test_a_call_is_served_within_the_gateway_the_conversation_is_in() -> N
             conversation_resolver=resolver,
         ),
         tokens={"tok": "assistant"},
-        port=8471,
+        port=0,
     )
     await server.start()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8471/tool/needs_admin", json={},
+                f"http://127.0.0.1:{server.port}/tool/needs_admin", json={},
                 headers={"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--in-slack"},
             ) as resp:
                 assert resp.status == 403
                 assert (await resp.json()) == {"error": NOT_THROUGH_GATEWAY_ERROR}
             async with s.post(
-                "http://127.0.0.1:8471/tool/needs_admin", json={},
+                f"http://127.0.0.1:{server.port}/tool/needs_admin", json={},
                 headers={"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--in-mm"},
             ) as resp:
                 assert resp.status == 200
                 assert (await resp.json())["result"] == {"admin": "mm"}  # that gateway's admin client
             async with s.post(
-                "http://127.0.0.1:8471/tool/sees_admin", json={},
+                f"http://127.0.0.1:{server.port}/tool/sees_admin", json={},
                 headers={"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--in-slack"},
             ) as resp:
                 # Slack has no admin client: a tool there sees none, not Mattermost's.
@@ -1932,16 +1932,16 @@ async def test_a_tool_that_finds_the_call_impossible_stops_the_question_before_t
             telemetry=telemetry,
         ),
         tokens={"tok": "assistant"},  # type: ignore[arg-type]
-        port=8499,
+        port=0,
     )
     await server.start()
     try:
         async with aiohttp.ClientSession() as s:
-            async with s.post("http://127.0.0.1:8499/tool/edit_doc", json={"find": "missing"}, headers={"X-Tool-Token": "tok"}) as resp:
+            async with s.post(f"http://127.0.0.1:{server.port}/tool/edit_doc", json={"find": "missing"}, headers={"X-Tool-Token": "tok"}) as resp:
                 assert resp.status == 403
                 assert (await resp.json()) == {"error": CANNOT_RUN_ERROR.format(reason="the fragment to replace is not in the document")}
             assert gate.asked == [] and _Edit.ran == 0  # no card, nothing ran
-            async with s.post("http://127.0.0.1:8499/tool/edit_doc", json={"find": "present"}, headers={"X-Tool-Token": "tok"}) as resp:
+            async with s.post(f"http://127.0.0.1:{server.port}/tool/edit_doc", json={"find": "present"}, headers={"X-Tool-Token": "tok"}) as resp:
                 assert resp.status == 200
             assert gate.asked == ["edit_doc"] and _Edit.ran == 1
         assert [e.outcome for e in telemetry.events if isinstance(e, ToolCalled)] == ["cannot_run", "ok"]
@@ -2084,12 +2084,12 @@ async def test_a_confirmed_tool_is_refused_at_the_door_of_a_conversation_whose_g
             tool_gate=gate,  # type: ignore[arg-type]
         ),
         tokens={"tok": "assistant"},
-        port=8472,
+        port=0,
     )
     await server.start()
     try:
         async with aiohttp.ClientSession() as s, s.post(
-            "http://127.0.0.1:8472/tool/confirmed_thing", json={},
+            f"http://127.0.0.1:{server.port}/tool/confirmed_thing", json={},
             headers={"X-Tool-Token": "tok", "X-Runtime-Session": "coder--delegated"},
         ) as resp:
             assert resp.status == 403 and (await resp.json()) == {"error": NOT_THROUGH_GATEWAY_ERROR}

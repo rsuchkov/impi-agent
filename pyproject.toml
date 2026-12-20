@@ -8,6 +8,8 @@ exclude = ["packages/browser-relay"]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
+    "pytest-timeout>=2.3",
+    "pytest-xdist>=3.6",
     "ruff>=0.6",
     "import-linter>=2.0",
     "pyright>=1.1",
@@ -18,6 +20,10 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# A test that hangs fails with its stack after a minute instead of holding the
+# run (and every worker waiting on it) forever. Nothing here needs that long;
+# one that honestly does says so with @pytest.mark.timeout(...).
+timeout = 60
 
 [tool.ruff]
 # On for one rule only (PLC2701 below). Preview also WIDENS ruff's implicit

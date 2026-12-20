@@ -44,7 +44,7 @@ import hashlib
 import json
 import logging
 import secrets as tokens
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -121,8 +121,8 @@ _ABANDONED = "⌛ {tool} was withdrawn before anyone answered."
 ARGUMENTS_LIMIT = 2000
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 async def _set_waiting(views: list[tuple[ConversationView, ConversationRef]], waiting: bool) -> None:
@@ -158,6 +158,7 @@ class ToolGate:
         events: TurnFeed | None = None,
         turns: TurnScopes | None = None,
         call_grant_ttl_s: int = 86400,
+        clock: Callable[[], datetime] = _utcnow,
     ) -> None:
         self._presence = presence
         self._telemetry = telemetry
@@ -190,6 +191,12 @@ class ToolGate:
         self._approvers = approvers
         # How long a call granted ahead (``grant_call``) waits to be made.
         self._call_grant_ttl_s = call_grant_ttl_s
+        # Every time the gate reads: when a grant opens and lapses, when a
+        # card expires, when an answer is recorded.
+        self._clock = clock
+
+    def _now_iso(self) -> str:
+        return self._clock().isoformat(timespec="seconds")
 
     async def confirm(
         self,
@@ -227,7 +234,7 @@ class ToolGate:
         running_on = _running_on(place, record)
         ceiling_s = self._ceiling(running_on)
         grantable = grantable and ceiling_s > 0
-        grant = await self._ledger.live_grant(KIND_TOOL, agent, scope, now=_now()) if grantable else None
+        grant = await self._ledger.live_grant(KIND_TOOL, agent, scope, now=self._now_iso()) if grantable else None
         if grant is not None:
             await self._record(
                 agent, scope, args, DECISION_REUSED_GRANT, started, request_id,
@@ -308,7 +315,7 @@ class ToolGate:
             raise ValueError("a call granted ahead needs the person who granted it (granted_by)")
         runtime_session_id = derive_runtime_session_id(agent, conversation_id)
         scope = call_scope(tool, runtime_session_id, args)
-        now = datetime.now(timezone.utc)
+        now = self._clock()
         grant = ApprovalGrant(
             id=f"gr_{tokens.token_hex(6)}",
             kind=KIND_TOOL_CALL,
@@ -351,7 +358,7 @@ class ToolGate:
             scope = call_scope(tool, runtime_session_id, args)
         except ValueError:
             return None
-        return await self._ledger.take_grant(KIND_TOOL_CALL, agent, scope, now=_now())
+        return await self._ledger.take_grant(KIND_TOOL_CALL, agent, scope, now=self._now_iso())
 
     def _tell(self, agent: str, tool: str, outcome: str, started: float, turn_id: str, parent_turn_id: str, grant_s: int = 0) -> None:
         if self._telemetry is None:
@@ -414,7 +421,7 @@ class ToolGate:
             token, kind=KIND_TOOL, principal=agent, scopes=(tool,), approvers=who
         )
         expires_at = (
-            datetime.now(timezone.utc) + timedelta(seconds=self._timeout)
+            self._clock() + timedelta(seconds=self._timeout)
         ).isoformat(timespec="seconds")
         card = _card(agent, tool, args, preview, display_name=display_name, expires_at=expires_at)
         named = _named(tool, display_name)
@@ -507,7 +514,7 @@ class ToolGate:
 
     async def _open_window(self, agent: str, tool: str, scope: str, answer: Approval, ceiling_s: int) -> str:
         seconds = min(answer.grant_s, ceiling_s)
-        now = datetime.now(timezone.utc)
+        now = self._clock()
         grant = ApprovalGrant(
             id=f"gr_{tokens.token_hex(6)}",
             kind=KIND_TOOL,
@@ -532,7 +539,7 @@ class ToolGate:
         await self._ledger.record_decision(
             ApprovalAudit(
                 id=f"au_{tokens.token_hex(8)}",
-                at=_now(),
+                at=self._now_iso(),
                 kind=KIND_TOOL,
                 principal=agent,
                 scope=scope,

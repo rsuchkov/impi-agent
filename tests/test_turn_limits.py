@@ -14,6 +14,7 @@ from crucible.runtimes.common.limits import (
     TurnStalled,
     limit_turn,
 )
+from tests.conftest import wait_until
 
 
 class Progress:
@@ -136,10 +137,11 @@ async def test_no_idle_limit_means_no_stall() -> None:
 async def test_the_wrap_up_note_goes_once_at_its_time_and_again_when_asked_for() -> None:
     progress, said = Progress(), Said()
     result, task = await _held(TurnLimits(timeout=5.0, wrap_up_after=0.03), progress, said=said)
-    await asyncio.sleep(0.1)
+    await wait_until(lambda: said.notes)
+    await asyncio.sleep(0.05)  # a few more readings of the clocks: still once
     assert said.notes == [WRAP_UP_NOTE] and progress.wrapped_up
     progress.wrapped_up = False  # a message read mid-turn asks for the note again
-    await asyncio.sleep(0.05)
+    await wait_until(lambda: len(said.notes) == 2)
     assert said.notes == [WRAP_UP_NOTE, WRAP_UP_NOTE]
     result.set_result("rounded off")
     await task
@@ -149,7 +151,7 @@ async def test_the_budget_note_goes_once_and_the_turn_stops_a_quarter_past_the_b
     progress, said = Progress(), Said()
     result, task = await _held(TurnLimits(timeout=5.0, tokens_per_turn=1000), progress, said=said)
     progress.tokens_used = 1000
-    await asyncio.sleep(0.05)
+    await wait_until(lambda: said.notes)
     assert said.notes == [BUDGET_NOTE] and progress.budget_told
     progress.tokens_used = 1200
     await asyncio.sleep(0.05)

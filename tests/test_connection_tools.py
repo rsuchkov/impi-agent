@@ -26,12 +26,14 @@ from impi.connection_tools import (
     api_target,
 )
 from impi.connections import NarrowedConnections
+from tests.conftest import serve_app
 from tests.fakes.connections import MemoryConnectionStore, MemoryLinkStore
 from tests.test_connections import FakeProvider
 from tests.test_tools import AGENTS, FakeDirectory
 
-PORT = 8621
-API = f"http://127.0.0.1:{PORT}/api/v4"
+# Where a test that sends nothing says the API is; one that sends reads the
+# address of the stand-in it was given (the ``api`` fixture's ``url``).
+API = "http://127.0.0.1:8621/api/v4"
 OWNER = "mattermost:u1"
 
 
@@ -40,6 +42,7 @@ class ProviderApi:
 
     def __init__(self) -> None:
         self.seen: list[tuple[str, str, str, object]] = []
+        self.url = ""  # where it is served, once it is
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         body = await request.json() if request.can_read_body else None
@@ -61,22 +64,21 @@ async def api():
     provider_api = ProviderApi()
     app = web.Application()
     app.router.add_route("*", "/{tail:.*}", provider_api.handle)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", PORT).start()
+    runner, port = await serve_app(app)
+    provider_api.url = f"http://127.0.0.1:{port}/api/v4"
     try:
         yield provider_api
     finally:
         await runner.cleanup()
 
 
-def _settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **extra: str) -> ConnectedApiSettings:
+def _settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api_url: str = API, **extra: str) -> ConnectedApiSettings:
     env = tmp_path / ".env"
     env.write_text("\n".join(f"{k}={v}" for k, v in {
         "CONNECTION_CLIENT_ID__GITLAB": "c",
         "CONNECTION_CLIENT_SECRET__GITLAB": "s",
         "CONNECTION_BASE_URL__GITLAB": "https://gitlab.example.com",
-        "CONNECTION_API_URL__GITLAB": API,
+        "CONNECTION_API_URL__GITLAB": api_url,
         **extra,
     }.items()))
     for key in ("CONNECTION_API_URL__GITLAB", "CONNECTIONS_COMMAND"):
@@ -153,7 +155,7 @@ async def test_a_read_carries_the_persons_token_to_the_api(
 ) -> None:
     service = await _connected(FakeProvider())
     result = await ConnectedApiRead().execute(
-        _ctx(service, _settings(tmp_path, monkeypatch)), {"provider": "gitlab", "path": "user"},
+        _ctx(service, _settings(tmp_path, monkeypatch, api.url)), {"provider": "gitlab", "path": "user"},
     )
     assert result == {"status": 200, "body": {"route": "user", "body": None}}
     assert api.seen == [("GET", "/api/v4/user", "Bearer access-1", None)]
@@ -164,7 +166,7 @@ async def test_a_write_sends_its_method_and_body(
     api: ProviderApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = await _connected(FakeProvider())
-    ctx = _ctx(service, _settings(tmp_path, monkeypatch))
+    ctx = _ctx(service, _settings(tmp_path, monkeypatch, api.url))
     result = await ConnectedApiWrite().execute(
         ctx, {"provider": "gitlab", "method": "post", "path": "projects/1/issues", "body": {"title": "t"}},
     )
@@ -179,7 +181,7 @@ async def test_outside_a_direct_message_nothing_is_called(
     api: ProviderApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = await _connected(FakeProvider())
-    ctx = _ctx(service, _settings(tmp_path, monkeypatch), kind=KIND_CHANNEL)
+    ctx = _ctx(service, _settings(tmp_path, monkeypatch, api.url), kind=KIND_CHANNEL)
     for tool, args in (
         (ConnectedApiRead(), {"provider": "gitlab", "path": "user"}),
         (ConnectedApiWrite(), {"provider": "gitlab", "method": "POST", "path": "user"}),
@@ -201,7 +203,7 @@ async def test_not_connected_sends_the_person_to_the_screen_never_for_a_token(
     service = await _connected(FakeProvider(), connect=False)
     with pytest.raises(ToolError) as raised:
         await ConnectedApiRead().execute(
-            _ctx(service, _settings(tmp_path, monkeypatch)), {"provider": "gitlab", "path": "user"},
+            _ctx(service, _settings(tmp_path, monkeypatch, api.url)), {"provider": "gitlab", "path": "user"},
         )
     assert "/connections" in str(raised.value) and "Never ask them for a token" in str(raised.value)
     assert api.seen == []
@@ -211,12 +213,12 @@ async def test_a_provider_the_agent_may_not_use_is_refused_before_any_call(
     api: ProviderApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = await _connected(FakeProvider())
-    ctx = _ctx(service, _settings(tmp_path, monkeypatch, CONNECTION_API_URL__JIRA=API), allowed=("jira",))
+    ctx = _ctx(service, _settings(tmp_path, monkeypatch, api.url, CONNECTION_API_URL__JIRA=api.url), allowed=("jira",))
     with pytest.raises(ToolError, match="not a provider you may use"):
         await ConnectedApiRead().execute(ctx, {"provider": "gitlab", "path": "user"})
     with pytest.raises(ToolError, match="no API address"):
         await ConnectedApiRead().execute(
-            _ctx(service, _settings(tmp_path, monkeypatch)), {"provider": "unknown", "path": "user"},
+            _ctx(service, _settings(tmp_path, monkeypatch, api.url)), {"provider": "unknown", "path": "user"},
         )
     assert api.seen == []
 
@@ -227,7 +229,7 @@ async def test_a_401_ends_the_connection_and_asks_for_a_new_one(
     service = await _connected(FakeProvider())
     with pytest.raises(ToolError, match="connect again with /connections"):
         await ConnectedApiRead().execute(
-            _ctx(service, _settings(tmp_path, monkeypatch)), {"provider": "gitlab", "path": "expired"},
+            _ctx(service, _settings(tmp_path, monkeypatch, api.url)), {"provider": "gitlab", "path": "expired"},
         )
     assert await service.connected(OWNER) == {}
 
@@ -237,7 +239,7 @@ async def test_a_redirect_is_answered_not_followed(
 ) -> None:
     service = await _connected(FakeProvider())
     result = await ConnectedApiRead().execute(
-        _ctx(service, _settings(tmp_path, monkeypatch)), {"provider": "gitlab", "path": "elsewhere"},
+        _ctx(service, _settings(tmp_path, monkeypatch, api.url)), {"provider": "gitlab", "path": "elsewhere"},
     )
     assert result["status"] == 302 and len(api.seen) == 1
 
@@ -246,7 +248,7 @@ async def test_a_long_answer_is_cut_and_says_so_and_text_stays_text(
     api: ProviderApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = await _connected(FakeProvider())
-    ctx = _ctx(service, _settings(tmp_path, monkeypatch))
+    ctx = _ctx(service, _settings(tmp_path, monkeypatch, api.url))
     big = await ConnectedApiRead().execute(ctx, {"provider": "gitlab", "path": "big"})
     assert len(big["body"]) == MAX_RESPONSE_CHARS and str(MAX_RESPONSE_CHARS + 5) in big["truncated"]
     plain = await ConnectedApiRead().execute(ctx, {"provider": "gitlab", "path": "plain"})

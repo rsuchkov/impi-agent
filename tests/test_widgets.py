@@ -101,7 +101,7 @@ class SinkSpy:
 
 
 async def _integrations(
-    port: int, store, *, gateways: dict | None = None
+    store, *, gateways: dict | None = None
 ) -> tuple[InteractionsServer, SinkSpy, PendingUiRequests]:
     spy = SinkSpy()
     pending = PendingUiRequests()
@@ -109,7 +109,7 @@ async def _integrations(
         store, presence_of(object(), sink=spy, gateways=gateways), pending, store  # type: ignore[arg-type]
     )
     server = InteractionsServer(
-        dispatcher, MattermostCallbackCodec(), MappingPresence({}), host="127.0.0.1", port=port
+        dispatcher, MattermostCallbackCodec(), MappingPresence({}), host="127.0.0.1", port=0
     )
     await server.start()
     return server, spy, pending
@@ -119,7 +119,7 @@ async def test_click_feeds_choice_back_into_conversation(tmp_path: Path) -> None
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     svc = InteractionService(presence_of(poster), store, store, store, callback_url="http://x/interact")
-    server, spy, _pending = await _integrations(8471, store)
+    server, spy, _pending = await _integrations(store)
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM, gateway="mattermost")  # the speaker wrote there
         await svc.ask("assistant", rec.runtime_session_id, "Choose", ["Yes", "No"])
@@ -127,7 +127,7 @@ async def test_click_feeds_choice_back_into_conversation(tmp_path: Path) -> None
 
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8471/interact",
+                f"http://127.0.0.1:{server.port}/interact",
                 json={"user_id": "uid-roman", "context": {"token": token, "value": "Yes"}},
             ) as resp:
                 assert resp.status == 200
@@ -149,7 +149,7 @@ async def test_select_pick_feeds_selected_option_back(tmp_path: Path) -> None:
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     svc = InteractionService(presence_of(poster), store, store, store, callback_url="http://x/interact")
-    server, spy, _pending = await _integrations(8473, store)
+    server, spy, _pending = await _integrations(store)
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
         await svc.ask("assistant", rec.runtime_session_id, "City?", ["A", "B"], style="select")
@@ -157,7 +157,7 @@ async def test_select_pick_feeds_selected_option_back(tmp_path: Path) -> None:
 
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8473/interact",
+                f"http://127.0.0.1:{server.port}/interact",
                 json={"user_id": "u", "context": {"token": token, "selected_option": "B"}},
             ) as resp:
                 assert resp.status == 200
@@ -173,13 +173,13 @@ async def test_blocking_click_resolves_pending_and_skips_sink(tmp_path: Path) ->
     # A blocking UI request's click resolves the waiting Future (the paused turn
     # continues) and must NOT feed a synthetic message into the sink.
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
-    server, spy, pending = await _integrations(8474, store)
+    server, spy, pending = await _integrations(store)
     try:
         fut = pending.register("tok1", method="confirm", agent="assistant", conversation_id="dm1")
 
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8474/interact",
+                f"http://127.0.0.1:{server.port}/interact",
                 json={"user_id": "u", "context": {"token": "tok1", "value": "Allow"}},
             ) as resp:
                 assert resp.status == 200
@@ -194,11 +194,11 @@ async def test_blocking_click_resolves_pending_and_skips_sink(tmp_path: Path) ->
 
 async def test_click_with_used_token_is_benign(tmp_path: Path) -> None:
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
-    server, spy, _pending = await _integrations(8472, store)
+    server, spy, _pending = await _integrations(store)
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8472/interact",
+                f"http://127.0.0.1:{server.port}/interact",
                 json={"user_id": "u", "context": {"token": "unknown", "value": "Yes"}},
             ) as resp:
                 assert resp.status == 200  # not an error — buttons just retired
@@ -234,7 +234,7 @@ async def test_picked_person_reaches_the_agent_as_a_name(tmp_path: Path) -> None
         store, presence_of(FakeChat(), sink=spy), PendingUiRequests(), store
     )
     server = InteractionsServer(
-        dispatcher, MattermostCallbackCodec(), MappingPresence({}), host="127.0.0.1", port=8477
+        dispatcher, MattermostCallbackCodec(), MappingPresence({}), host="127.0.0.1", port=0
     )
     await server.start()
     try:
@@ -245,7 +245,7 @@ async def test_picked_person_reaches_the_agent_as_a_name(tmp_path: Path) -> None
         async with aiohttp.ClientSession() as s:
             # MM echoes the whole context back and adds the picked id.
             async with s.post(
-                "http://127.0.0.1:8477/interact",
+                f"http://127.0.0.1:{server.port}/interact",
                 json={"user_id": "uid", "context": {**ctx, "selected_option": "u-42"}},
             ) as resp:
                 assert resp.status == 200
@@ -265,7 +265,7 @@ async def test_the_log_does_not_replay_the_click(
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     svc = InteractionService(presence_of(poster), store, store, store, callback_url="http://x/interact")
-    server, _spy, _pending = await _integrations(8479, store)
+    server, _spy, _pending = await _integrations(store)
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
         await svc.ask("assistant", rec.runtime_session_id, "Choose", ["Yes", "No"])
@@ -273,7 +273,7 @@ async def test_the_log_does_not_replay_the_click(
         with caplog.at_level(logging.INFO, logger="crucible.interactions.server"):
             async with aiohttp.ClientSession() as s:
                 async with s.post(
-                    "http://127.0.0.1:8479/interact",
+                    f"http://127.0.0.1:{server.port}/interact",
                     json={"user_id": "u1", "context": {"token": token, "value": "Yes"}},
                 ) as resp:
                     assert resp.status == 200
@@ -294,13 +294,13 @@ async def test_what_a_screen_tells_the_clicker_alone_comes_back_as_an_ephemeral_
             return Redrawn(f"for {user_id} only")
 
     server = InteractionsServer(
-        _Screens(), MattermostCallbackCodec(), MappingPresence({}), host="127.0.0.1", port=8605,  # type: ignore[arg-type]
+        _Screens(), MattermostCallbackCodec(), MappingPresence({}), host="127.0.0.1", port=0,  # type: ignore[arg-type]
     )
     await server.start()
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8605/interact",
+                f"http://127.0.0.1:{server.port}/interact",
                 json={"user_id": "u1", "post_id": "p1", "context": {"screen": "connections", "state": "{}", "value": "x"}},
             ) as resp:
                 body = await resp.json()
@@ -314,14 +314,14 @@ async def test_a_click_comes_back_through_the_gateway_the_widget_was_posted_on(t
     poster = FakePoster()
     svc = InteractionService(presence_of(poster), store, store, store, callback_url="http://x/interact")
     slack_chat = object()
-    server, spy, _pending = await _integrations(8472, store, gateways={"slack": slack_chat})
+    server, spy, _pending = await _integrations(store, gateways={"slack": slack_chat})
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM, gateway="slack")  # the widget went out on Slack
         await svc.ask("assistant", rec.runtime_session_id, "Choose", ["Yes", "No"])
         token = poster.posted[0][2][0].context["token"]
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8472/interact",
+                f"http://127.0.0.1:{server.port}/interact",
                 json={"user_id": "uid-roman", "context": {"token": token, "value": "Yes"}},
             ) as resp:
                 assert resp.status == 200
@@ -400,7 +400,7 @@ async def test_a_widget_asked_in_a_direct_message_answered_in_a_thread_goes_ther
     poster = FakePoster()
     turns = TurnRegistry()
     svc = InteractionService(presence_of(poster), store, store, store, callback_url="http://x/interact", places=turns)
-    server, spy, _pending = await _integrations(8473, store)
+    server, spy, _pending = await _integrations(store)
     try:
         rec, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM, gateway="mattermost")
         async with turns.bind(rec.runtime_session_id, None, place=TurnPlace("mattermost", "p1")):
@@ -410,7 +410,7 @@ async def test_a_widget_asked_in_a_direct_message_answered_in_a_thread_goes_ther
         token = poster.posted[0][2][0].context["token"]
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8473/interact",
+                f"http://127.0.0.1:{server.port}/interact",
                 json={"user_id": "uid-1", "context": {"token": token, "value": "Yes"}},
             ) as resp:
                 assert resp.status == 200
@@ -423,7 +423,7 @@ async def test_a_widget_asked_in_a_direct_message_answered_in_a_thread_goes_ther
         token = poster.posted[1][2][0].context["token"]
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8473/interact", json={"user_id": "uid-1", "context": {"token": token, "value": "Yes"}},
+                f"http://127.0.0.1:{server.port}/interact", json={"user_id": "uid-1", "context": {"token": token, "value": "Yes"}},
             ) as resp:
                 assert resp.status == 200
         assert spy.submitted[1].ref.thread_root_id == ""

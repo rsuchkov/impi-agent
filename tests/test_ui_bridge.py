@@ -8,15 +8,8 @@ from crucible.interactions.ui_bridge import WidgetUiBridge
 from crucible.ports.agent.ui import UiRequest
 from crucible.ports.chat.types import KIND_DM, Action, ConversationRef
 from crucible.store.sql import SqlStore, sqlite_url
+from tests.conftest import wait_until
 from tests.fakes.presence import presence_of
-
-
-async def _wait_until(predicate, timeout: float = 1.0) -> None:
-    async def _poll() -> None:
-        while not predicate():
-            await asyncio.sleep(0.005)
-
-    await asyncio.wait_for(_poll(), timeout=timeout)
 
 
 class FakePoster:
@@ -54,7 +47,7 @@ async def test_a_token_minted_on_a_replica_names_it(tmp_path: Path) -> None:
         bridge = _bridge(store, poster, pending, replica_id="a1")
         req = UiRequest(request_id="r1", method="confirm", title="Send email?", message="to Bob")
         task = asyncio.ensure_future(bridge.request(rec.runtime_session_id, req))
-        await _wait_until(lambda: len(poster.posted) >= 1)
+        await wait_until(lambda: len(poster.posted) >= 1)
         token = poster.posted[0][2][0].context["token"]
         assert token.startswith("a1.") and pending.resolve(token, CONFIRM_YES)
         await task
@@ -71,7 +64,7 @@ async def test_confirm_posts_two_buttons_and_resolves_on_click(tmp_path: Path) -
         req = UiRequest(request_id="r1", method="confirm", title="Send email?", message="to Bob")
         task = asyncio.ensure_future(bridge.request(rec.runtime_session_id, req))
 
-        await _wait_until(lambda: len(poster.posted) >= 1)
+        await wait_until(lambda: len(poster.posted) >= 1)
         _, text, actions, _ = poster.posted[0]
         assert text == "Send email?\n\nto Bob"
         assert [a.label for a in actions] == ["Allow", "Block"]  # a confirm -> two buttons
@@ -94,7 +87,7 @@ async def test_confirm_block_click_declines(tmp_path: Path) -> None:
                 rec.runtime_session_id, UiRequest(request_id="r", method="confirm", title="?")
             )
         )
-        await _wait_until(lambda: len(poster.posted) >= 1)
+        await wait_until(lambda: len(poster.posted) >= 1)
         pending.resolve(poster.posted[0][2][0].context["token"], "Block")
         outcome = await task
         assert outcome.confirmed is False
@@ -110,7 +103,7 @@ async def test_select_posts_dropdown_and_resolves_with_value(tmp_path: Path) -> 
         req = UiRequest(request_id="r2", method="select", title="Pick one", options=("A", "B", "C"))
         task = asyncio.ensure_future(_bridge(store, poster, pending).request(rec.runtime_session_id, req))
 
-        await _wait_until(lambda: len(poster.posted) >= 1)
+        await wait_until(lambda: len(poster.posted) >= 1)
         action = poster.posted[0][2][0]
         assert action.kind == "select"
         assert [c.label for c in action.options] == ["A", "B", "C"]
@@ -162,7 +155,7 @@ async def test_cancel_for_conversation_unblocks_outstanding(tmp_path: Path) -> N
                 rec.runtime_session_id, UiRequest(request_id="r", method="confirm", title="?")
             )
         )
-        await _wait_until(lambda: len(poster.posted) >= 1)
+        await wait_until(lambda: len(poster.posted) >= 1)
 
         assert pending.cancel_for_conversation("assistant", "dm1") == 1
         outcome = await task
@@ -205,7 +198,7 @@ async def test_a_question_is_asked_in_the_thread_the_turn_answers_in(tmp_path: P
         req = UiRequest(request_id="r1", method="confirm", title="Send email?", message="to Bob")
         async with turns.bind(rec.runtime_session_id, None, place=TurnPlace("slack", "1700.1")):
             task = asyncio.ensure_future(bridge.request(rec.runtime_session_id, req))
-            await _wait_until(lambda: len(poster.posted) >= 1)
+            await wait_until(lambda: len(poster.posted) >= 1)
             assert poster.posted[0][0].thread_root_id == "1700.1"
             pending.resolve(poster.posted[0][2][0].context["token"], CONFIRM_YES)
             await task
@@ -246,7 +239,7 @@ async def test_in_a_turn_nobody_waits_in_nothing_is_posted_and_the_question_is_l
             task = asyncio.ensure_future(bridge.request(
                 rec.runtime_session_id, UiRequest(request_id="r4", method="confirm", title="Again?"),
             ))
-            await _wait_until(lambda: len(poster.posted) == 1)
+            await wait_until(lambda: len(poster.posted) == 1)
             assert pending.resolve(poster.posted[0][2][0].context["token"], CONFIRM_YES)
             assert (await task).confirmed is True
     finally:

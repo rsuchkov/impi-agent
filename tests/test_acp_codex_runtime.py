@@ -203,13 +203,20 @@ async def test_a_session_refused_for_want_of_a_login_says_how_to_get_in(tmp_path
 async def test_a_write_that_names_no_file_is_refused_whatever_the_allowlist(
     tmp_path: Path, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Where it writes cannot be checked against the runtime's home, so it does not write."""
-    runtime, log = _codex_runtime(tmp_path)
+    """Where it writes cannot be checked against the runtime's home, so it does not
+    write — refused before anybody is asked, even where the profile would ask."""
+    from crucible.ports.agent.confirmation import ConfirmOutcome
+    from tests.test_acp_builtin_calls import _Person
+
+    person = _Person(ConfirmOutcome.ALLOWED)
+    runtime, log = _codex_runtime(tmp_path, builtin_confirmation=person)
+    profile = _codex_profile(tmp_path, builtins_to_confirm=("edit",))
     try:
         async with asyncio.timeout(TURN_BOUND_S):
-            result = await runtime.run_stateful(_codex_profile(tmp_path), "assistant--c1", "codex edit-unnamed")
+            result = await runtime.run_stateful(profile, "assistant--c1", "codex edit-unnamed")
     finally:
         await runtime.close()
+    assert person.asked == [] and result.stop_reason == "cancelled"
     assert result.text == REFUSED_NOTE.format(title="Edit files")
     assert [e["outcome"]["optionId"] for e in _noted(log, "permission")] == ["cancel"]
     assert "would write without saying where" in caplog.text

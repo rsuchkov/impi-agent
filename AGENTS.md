@@ -21,8 +21,9 @@ directly: every agent turn is delegated to the external
 | `make run-bg` | run in the background, logging to `data/logs/engine.log` |
 | `make stop` | stop the engine and sweep orphaned `pi` children |
 | `make reload` | hot-reload agent profiles (re-read every `agent.yaml` + `.pi/`) |
-| `make test` | the runtime extensions' `node --test` (needs Node 22.6+), then `uv run pytest` |
-| `make lint` | ruff + import-linter (layer boundaries) + the two text checks in `scripts/` + pyright |
+| `make test` | the runtime extensions' `node --test` (needs Node 22.6+), then `uv run pytest -n auto --dist worksteal -q` — in parallel, a worker per core |
+| `make test-serial` | the same suite in one process with `-v`: for chasing a failure, or a test that fails only beside another |
+| `make lint` | ruff + import-linter (layer boundaries) + the text checks in `scripts/` + pyright |
 | `make relay-lint` | `go vet` + `gofmt` over the browser relay (skipped without Go) |
 | `make relay-test` | `go test -race` over the browser relay (skipped without Go) |
 | `make installer-lint` | shellcheck + `bash -n` over `install.sh` / `installer/` |
@@ -180,13 +181,37 @@ duplicate architecture here.
 
 - **Boundaries are enforced.** `make lint` runs ruff (incl. import sorting),
   import-linter (the layer contracts), `check_names`, `check_runtimes` and
-  `check_facades` (the layout and text rules above), and pyright (basic). Keep
-  it green.
+  `check_facades` (the layout and text rules above), `check_test_ports` (the
+  ports rule under Testing), and pyright (basic). Keep it green.
 
 ## Testing
 
 Tests are offline (no network) and live under `tests/`. Add tests with changes,
-keep the suite green (`uv run pytest`), and keep `make lint` green before finishing.
+keep the suite green (`make test`), and keep `make lint` green before finishing.
+
+The suite runs in parallel, so a test may share nothing with another but what
+it was handed:
+
+- **A server in a test binds port 0 and the test reads `.port` after
+  `start()`** (every server the engine starts has the property). Build URLs
+  from it. Where an address must be known before the server starts — a URL
+  its own constructor takes — `free_port()` in `tests/conftest.py` gives one,
+  with a narrow race; `serve_app()` there serves a test's own aiohttp app on
+  a port of the system's choosing. `scripts/check_test_ports.py` (part of
+  `make lint`) refuses a fixed port.
+- **Files go under `tmp_path`, environment through `monkeypatch`** — never a
+  fixed path, the working directory, or `os.environ` by hand.
+- **Wait on an event or a clock, not on wall time.** A test that sleeps to let
+  something happen is slow when it passes and flaky when the machine is busy:
+  wait for the condition itself (`wait_until()` in `tests/conftest.py`, an
+  `asyncio.Event`), drive time with a fake clock, or give the code under
+  test a short threshold by parameter. A public module constant that exists
+  to be tuned (`REDRAW_INTERVAL_S`, `POLL_INTERVAL`) may be patched through
+  `monkeypatch`; a private name (`_POLL_S`, `_now`) may not — make it a
+  parameter of the code instead.
+- **Every test has a minute** (`timeout = 60` in `pyproject.toml`): a hang
+  fails with its stack instead of holding the run. A test that honestly needs
+  longer says so with `@pytest.mark.timeout(...)`.
 
 ## Commits and changes
 

@@ -90,7 +90,7 @@ def test_a_message_goes_over_the_wire_whole_but_for_its_secrets_and_its_files_pa
     assert back.raw == {"platform": {"ts": "1700.9"}}
 
 
-async def _hub(port: int, tmp_path: Path, token: str = "shared", **kw) -> tuple[HttpHub, FakeSink, FakeDispatcher, FakeChat]:
+async def _hub(tmp_path: Path, token: str = "shared", **kw) -> tuple[HttpHub, FakeSink, FakeDispatcher, FakeChat]:
     sink, chat = FakeSink(kw.pop("script", _acted)), FakeChat()
     dispatcher = FakeDispatcher()
     presence = MappingPresence({"helper": AgentSink(sink=sink, gateways={"slack": chat, "mattermost": FakeChat()}, default="mattermost")})
@@ -99,7 +99,7 @@ async def _hub(port: int, tmp_path: Path, token: str = "shared", **kw) -> tuple[
         attachments=AttachmentStore(tmp_path / "files", max_bytes=1024),
         keying=kw.pop("keying", None),
     )
-    hub = HttpHub("127.0.0.1", port, TokenCallers({}), directory=FakeDirectory(), max_wait_s=0.2, routes=internal.routes)
+    hub = HttpHub("127.0.0.1", 0, TokenCallers({}), directory=FakeDirectory(), max_wait_s=0.2, routes=internal.routes)
     await hub.start()
     return hub, sink, dispatcher, chat
 
@@ -113,10 +113,10 @@ _CHATS: list = []
 
 
 async def test_a_forwarded_turn_runs_on_the_owner_through_the_gateways_chat_and_answers_with_its_outcome(tmp_path: Path) -> None:
-    hub, sink, _, slack = await _hub(8571, tmp_path)
+    hub, sink, _, slack = await _hub(tmp_path)
     forwarder = HubForwarder("shared")
     try:
-        outcome = await forwarder.forward_turn("http://127.0.0.1:8571", "helper", [_message(tmp_path)])
+        outcome = await forwarder.forward_turn(f"http://127.0.0.1:{hub.port}", "helper", [_message(tmp_path)])
         assert outcome is TurnOutcome.ACTED
         assert len(sink.submitted) == 1
         got = sink.submitted[0]
@@ -158,12 +158,12 @@ async def test_a_forwarded_turn_brings_back_what_its_tools_left_on_the_turn(tmp_
         msg.turn.add_awaiting(waited)
         return TurnOutcome.REPLIED
 
-    hub, _, _, _ = await _hub(8576, tmp_path, script=gated)
+    hub, _, _, _ = await _hub(tmp_path, script=gated)
     forwarder = HubForwarder("shared")
     try:
         msg = _message(tmp_path)
         msg = replace(msg, turn=replace(msg.turn, nobody_waits=True))  # type: ignore[arg-type]
-        assert await forwarder.forward_turn("http://127.0.0.1:8576", "helper", [msg]) is TurnOutcome.REPLIED
+        assert await forwarder.forward_turn(f"http://127.0.0.1:{hub.port}", "helper", [msg]) is TurnOutcome.REPLIED
         assert msg.turn is not None and msg.turn.flags == {"x", "checked"} and msg.turn.awaiting == [waited]
         result = requested_result(TurnOutcome.REPLIED, msg)
         assert result.flags == frozenset({"x", "checked"}) and result.awaiting == (waited,)
@@ -180,38 +180,38 @@ def test_an_owner_that_says_nothing_of_the_turn_leaves_the_scope_as_it_was(tmp_p
 
 
 async def test_a_forwarded_click_is_answered_by_the_dispatcher_here(tmp_path: Path) -> None:
-    hub, _, dispatcher, _ = await _hub(8572, tmp_path)
+    hub, _, dispatcher, _ = await _hub(tmp_path)
     forwarder = HubForwarder("shared")
     try:
         dispatcher.approval_outcome = ApprovalOutcome.NOT_ALLOWED
-        answer = await forwarder.forward_click("http://127.0.0.1:8572", ClickKind.APPROVAL, "a1.tok", "once", "U9", "slack")
+        answer = await forwarder.forward_click(f"http://127.0.0.1:{hub.port}", ClickKind.APPROVAL, "a1.tok", "once", "U9", "slack")
         assert answer is ForwardedClick.NOT_ALLOWED
         assert dispatcher.approvals == [("a1.tok", "once", "U9", "slack")]  # the clicker and their gateway
         dispatcher.resolves = True
-        assert await forwarder.forward_click("http://127.0.0.1:8572", ClickKind.PENDING, "a1.tok2", "yes", "U9", "") is ForwardedClick.RESOLVED
+        assert await forwarder.forward_click(f"http://127.0.0.1:{hub.port}", ClickKind.PENDING, "a1.tok2", "yes", "U9", "") is ForwardedClick.RESOLVED
         assert dispatcher.pending == [("a1.tok2", "yes")]
         dispatcher.resolves = False
-        assert await forwarder.forward_click("http://127.0.0.1:8572", ClickKind.PENDING, "a1.tok3", "yes", "U9", "") is ForwardedClick.NOT_MINE
+        assert await forwarder.forward_click(f"http://127.0.0.1:{hub.port}", ClickKind.PENDING, "a1.tok3", "yes", "U9", "") is ForwardedClick.NOT_MINE
     finally:
         await forwarder.aclose()
         await hub.stop()
 
 
 async def test_the_internal_routes_refuse_a_stranger_and_an_unknown_agent(tmp_path: Path) -> None:
-    hub, sink, _, _ = await _hub(8573, tmp_path)
+    hub, sink, _, _ = await _hub(tmp_path)
     wrong = HubForwarder("not-the-secret")
     right = HubForwarder("shared")
     try:
         with pytest.raises(ForwardFailed, match="401"):
-            await wrong.forward_turn("http://127.0.0.1:8573", "helper", [_message(tmp_path)])
+            await wrong.forward_turn(f"http://127.0.0.1:{hub.port}", "helper", [_message(tmp_path)])
         assert sink.submitted == []
         with pytest.raises(ForwardFailed, match="404"):
-            await right.forward_turn("http://127.0.0.1:8573", "nobody", [_message(tmp_path)])
+            await right.forward_turn(f"http://127.0.0.1:{hub.port}", "nobody", [_message(tmp_path)])
         async with aiohttp.ClientSession() as s:
-            async with s.post(f"http://127.0.0.1:8573{TURNS_PATH}", data="not json",
+            async with s.post(f"http://127.0.0.1:{hub.port}{TURNS_PATH}", data="not json",
                               headers={"Authorization": "Bearer shared"}) as r:
                 assert r.status == 422
-            async with s.post(f"http://127.0.0.1:8573{CLICKS_PATH}", json={"kind": "WHATEVER", "token": "t"},
+            async with s.post(f"http://127.0.0.1:{hub.port}{CLICKS_PATH}", json={"kind": "WHATEVER", "token": "t"},
                               headers={"Authorization": "Bearer shared"}) as r:
                 assert r.status == 422
         with pytest.raises(ForwardFailed):
@@ -227,13 +227,13 @@ async def test_a_forwarded_clicks_kind_is_the_admissions_word_and_goes_by_its_na
     """One vocabulary: a kind a replica forwards is the admission's word for
     the click; on the wire it goes by its name, as it always has."""
     assert {k.value for k in ClickKind} == {CLICK_APPROVAL, CLICK_PENDING}
-    hub, _, dispatcher, _ = await _hub(8577, tmp_path)
+    hub, _, dispatcher, _ = await _hub(tmp_path)
     try:
         async with aiohttp.ClientSession() as s:
-            async with s.post(f"http://127.0.0.1:8577{CLICKS_PATH}", json={"kind": "APPROVAL", "token": "a1.t", "value": "once", "user_id": "U9"},
+            async with s.post(f"http://127.0.0.1:{hub.port}{CLICKS_PATH}", json={"kind": "APPROVAL", "token": "a1.t", "value": "once", "user_id": "U9"},
                               headers={"Authorization": "Bearer shared"}) as r:
                 assert r.status == 200 and (await r.json())["outcome"] == "RESOLVED"
-            async with s.post(f"http://127.0.0.1:8577{CLICKS_PATH}", json={"kind": CLICK_APPROVAL, "token": "a1.t"},
+            async with s.post(f"http://127.0.0.1:{hub.port}{CLICKS_PATH}", json={"kind": CLICK_APPROVAL, "token": "a1.t"},
                               headers={"Authorization": "Bearer shared"}) as r:
                 assert r.status == 422
         assert dispatcher.approvals == [("a1.t", "once", "U9", "")]
@@ -248,12 +248,12 @@ def test_a_forwarded_clicks_outcomes_are_the_approval_outcomes() -> None:
 
 
 async def test_whether_a_person_may_answer_is_asked_of_the_replica_that_holds_the_question(tmp_path: Path) -> None:
-    hub, _, dispatcher, _ = await _hub(8573, tmp_path)
+    hub, _, dispatcher, _ = await _hub(tmp_path)
     forwarder = HubForwarder("shared")
     try:
         dispatcher.answerers = {"U9"}
-        assert await forwarder.ask_may_answer("http://127.0.0.1:8573", "a1.tok", "U9", "slack") is True
-        assert await forwarder.ask_may_answer("http://127.0.0.1:8573", "a1.tok", "U8", "slack") is False
+        assert await forwarder.ask_may_answer(f"http://127.0.0.1:{hub.port}", "a1.tok", "U9", "slack") is True
+        assert await forwarder.ask_may_answer(f"http://127.0.0.1:{hub.port}", "a1.tok", "U8", "slack") is False
     finally:
         await forwarder.aclose()
         await hub.stop()
@@ -267,10 +267,10 @@ async def test_a_forwarded_file_is_saved_under_the_conversation_as_the_owner_key
         def one_persons(self, agent, msg) -> bool:
             return msg.direct
 
-    hub, sink, _, _ = await _hub(8574, tmp_path, keying=_TaskKey())
+    hub, sink, _, _ = await _hub(tmp_path, keying=_TaskKey())
     forwarder = HubForwarder("shared")
     try:
-        assert await forwarder.forward_turn("http://127.0.0.1:8574", "helper", [_message(tmp_path)]) is TurnOutcome.ACTED
+        assert await forwarder.forward_turn(f"http://127.0.0.1:{hub.port}", "helper", [_message(tmp_path)]) is TurnOutcome.ACTED
         got = sink.submitted[-1]
         store = AttachmentStore(tmp_path / "files", max_bytes=1024)
         assert Path(got.attachments[0].path).parent == store.conversation_dir("helper", "task-7")

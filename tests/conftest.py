@@ -1,5 +1,8 @@
 """Shared fixtures. The store backends live here because they are the one thing
-several test files need to agree on.
+several test files need to agree on; so do the few helpers every test that
+serves something or waits on something uses (``free_port``, ``serve_app``,
+``wait_until``), since the suite runs in parallel and a copy that drifts back
+to a fixed port or a sleep is how it stops doing so.
 
 A second store implementation is only trustworthy if it answers the same
 questions the first one does, so the behaviour tests run against every backend
@@ -10,18 +13,59 @@ reopened — belongs in that backend's own test file, not here.
 
 import asyncio
 import os
+import socket
+import ssl
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from aiohttp import web
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from crucible.server_port import bound_port
 from crucible.store.base import Store
 from crucible.store.sql import SqlStore, sqlite_url
+
+
+def free_port() -> int:
+    """A port nothing listens on right now, for an address a test must know
+    before its server starts — a URL the server's own constructor takes, or a
+    setting the application reads once. The system picks it and the probe
+    closes, so something else may take it before the server binds: a narrow
+    window, and the reason to build a server with port 0 and read ``.port``
+    after ``start()`` wherever the order allows."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+async def serve_app(
+    app: web.Application, *, host: str = "127.0.0.1", ssl_context: ssl.SSLContext | None = None,
+) -> tuple[web.AppRunner, int]:
+    """Serve a test's own aiohttp application (a fake upstream, a fake broker)
+    on a port the system picks: the runner, for the test to clean up, and the
+    port it got."""
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, host, 0, ssl_context=ssl_context).start()
+    return runner, bound_port(runner, 0)
+
+
+async def wait_until(predicate: Callable[[], object], timeout: float = 2.0) -> None:
+    """Return as soon as ``predicate()`` is true — what a test waits for,
+    instead of a sleep long enough on a quiet machine. Fails after
+    ``timeout`` seconds, which only a broken test reaches."""
+
+    async def poll() -> None:
+        while not predicate():
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(poll(), timeout=timeout)
+
 
 # A Mongo backend needs a real server: the claim protocol rests on atomicity
 # that only a server provides, and a fake would agree with us for the wrong

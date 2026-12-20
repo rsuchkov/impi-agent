@@ -24,6 +24,7 @@ from typing import Any
 
 from aiohttp import web
 
+from crucible.server_port import bound_port
 from ward.ca import OPERATOR_CN, CertificateAuthority
 from ward.operations import Operations
 from ward.ports import (
@@ -113,7 +114,13 @@ class WardServer:
             self._runner, self._host, self._port, ssl_context=self._ssl
         ).start()
         logger.info("ward listening on https://%s:%d (client certificate required)",
-                    self._host, self._port)
+                    self._host, self.port)
+
+    @property
+    def port(self) -> int:
+        """The port the broker listens on — the one the system chose, after
+        ``start``, when it was built with 0."""
+        return bound_port(self._runner, self._port)
 
     async def stop(self) -> None:
         if self._runner is not None:

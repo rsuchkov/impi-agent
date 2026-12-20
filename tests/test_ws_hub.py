@@ -1,6 +1,5 @@
 """WsHub over real websockets on a local port (offline, aiohttp client)."""
 
-import asyncio
 import base64
 from pathlib import Path
 
@@ -12,6 +11,7 @@ from crucible.gateways.ws.hub import WsHub
 from crucible.ports.chat.directory import AgentInfo
 from crucible.ports.chat.flow import TurnStop
 from crucible.ports.chat.types import ConversationRef, OutgoingFile
+from tests.conftest import wait_until
 
 
 class FakeSink:
@@ -33,8 +33,8 @@ class FakeDirectory:
         ]
 
 
-def _hub(port: int, services: dict) -> WsHub:
-    return WsHub("127.0.0.1", port, services, directory=FakeDirectory())
+def _hub(services: dict) -> WsHub:
+    return WsHub("127.0.0.1", 0, services, directory=FakeDirectory())
 
 
 async def _connect(session: aiohttp.ClientSession, port: int, token: str):
@@ -43,21 +43,13 @@ async def _connect(session: aiohttp.ClientSession, port: int, token: str):
     )
 
 
-async def _wait_until(predicate, timeout: float = 1.0) -> None:
-    async def _poll() -> None:
-        while not predicate():
-            await asyncio.sleep(0.005)
-
-    await asyncio.wait_for(_poll(), timeout=timeout)
-
-
 async def test_rejects_unknown_token() -> None:
-    hub = _hub(8471, {"probe": ("good-token", None)})
+    hub = _hub({"probe": ("good-token", None)})
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
             try:
-                await _connect(session, 8471, "bad-token")
+                await _connect(session, hub.port, "bad-token")
                 raise AssertionError("expected WSServerHandshakeError")
             except aiohttp.WSServerHandshakeError as exc:
                 assert exc.status == 401
@@ -66,19 +58,19 @@ async def test_rejects_unknown_token() -> None:
 
 
 async def test_message_frame_reaches_the_agent_sink_namespaced() -> None:
-    hub = _hub(8472, {"probe": ("tok", None)})
+    hub = _hub({"probe": ("tok", None)})
     sink = FakeSink()
     chat = WsChatClient(hub, "helper")
     hub.register_agent("helper", sink, chat)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
-            ws = await _connect(session, 8472, "tok")
+            ws = await _connect(session, hub.port, "tok")
             await ws.send_json({
                 "type": "message", "agent": "helper",
                 "conversation_id": "user-1", "text": "hi",
             })
-            await _wait_until(lambda: sink.submitted)
+            await wait_until(lambda: sink.submitted)
             msg, got_chat = sink.submitted[0]
             assert msg.conversation_id == "probe:user-1"
             assert got_chat is chat
@@ -88,14 +80,14 @@ async def test_message_frame_reaches_the_agent_sink_namespaced() -> None:
 
 
 async def test_allowlist_blocks_foreign_agent_with_error_frame() -> None:
-    hub = _hub(8473, {"probe": ("tok", ("scribe",))})
+    hub = _hub({"probe": ("tok", ("scribe",))})
     sink = FakeSink()
     hub.register_agent("helper", sink, WsChatClient(hub, "helper"))
     hub.register_agent("scribe", FakeSink(), WsChatClient(hub, "scribe"))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
-            ws = await _connect(session, 8473, "tok")
+            ws = await _connect(session, hub.port, "tok")
             await ws.send_json({
                 "type": "message", "agent": "helper",
                 "conversation_id": "c", "text": "hi",
@@ -109,13 +101,13 @@ async def test_allowlist_blocks_foreign_agent_with_error_frame() -> None:
 
 
 async def test_agents_discovery_lists_only_allowed_registered_agents() -> None:
-    hub = _hub(8474, {"probe": ("tok", ("helper",))})
+    hub = _hub({"probe": ("tok", ("helper",))})
     hub.register_agent("helper", FakeSink(), WsChatClient(hub, "helper"))
     hub.register_agent("scribe", FakeSink(), WsChatClient(hub, "scribe"))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
-            ws = await _connect(session, 8474, "tok")
+            ws = await _connect(session, hub.port, "tok")
             await ws.send_json({"type": "agents"})
             frame = await ws.receive_json(timeout=2)
             assert frame["type"] == "agents"
@@ -130,14 +122,14 @@ async def test_agents_discovery_lists_only_allowed_registered_agents() -> None:
 async def test_reply_routes_to_the_owning_service_and_strips_namespace() -> None:
     # Two services, same agent, SAME client conversation id: replies must reach
     # each service's own socket with its own (un-namespaced) conversation id.
-    hub = _hub(8475, {"one": ("tok-1", None), "two": ("tok-2", None)})
+    hub = _hub({"one": ("tok-1", None), "two": ("tok-2", None)})
     chat = WsChatClient(hub, "helper")
     hub.register_agent("helper", FakeSink(), chat)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
-            ws1 = await _connect(session, 8475, "tok-1")
-            ws2 = await _connect(session, 8475, "tok-2")
+            ws1 = await _connect(session, hub.port, "tok-1")
+            ws2 = await _connect(session, hub.port, "tok-2")
             ref1 = ConversationRef("one:user-7", "one:user-7", "m")
             ref2 = ConversationRef("two:user-7", "two:user-7", "m")
             await chat.post_reply(ref1, "for one")
@@ -162,7 +154,7 @@ async def test_reply_routes_to_the_owning_service_and_strips_namespace() -> None
 
 
 async def test_offline_replies_buffer_and_flush_on_reconnect() -> None:
-    hub = _hub(8476, {"probe": ("tok", None)})
+    hub = _hub({"probe": ("tok", None)})
     chat = WsChatClient(hub, "helper")
     hub.register_agent("helper", FakeSink(), chat)
     await hub.start()
@@ -170,7 +162,7 @@ async def test_offline_replies_buffer_and_flush_on_reconnect() -> None:
         ref = ConversationRef("probe:u1", "probe:u1", "m")
         await chat.post_reply(ref, "answer while offline")  # no connection yet
         async with aiohttp.ClientSession() as session:
-            ws = await _connect(session, 8476, "tok")
+            ws = await _connect(session, hub.port, "tok")
             frame = await ws.receive_json(timeout=2)
             assert frame["text"] == "answer while offline"
             assert frame["conversation_id"] == "u1"
@@ -180,14 +172,14 @@ async def test_offline_replies_buffer_and_flush_on_reconnect() -> None:
 
 
 async def test_new_connection_supersedes_the_old_one() -> None:
-    hub = _hub(8477, {"probe": ("tok", None)})
+    hub = _hub({"probe": ("tok", None)})
     chat = WsChatClient(hub, "helper")
     hub.register_agent("helper", FakeSink(), chat)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
-            ws_old = await _connect(session, 8477, "tok")
-            ws_new = await _connect(session, 8477, "tok")
+            ws_old = await _connect(session, hub.port, "tok")
+            ws_new = await _connect(session, hub.port, "tok")
             # The old socket is closed by the hub; the new one gets traffic.
             closed = await ws_old.receive(timeout=2)
             assert closed.type in (
@@ -202,13 +194,13 @@ async def test_new_connection_supersedes_the_old_one() -> None:
 
 
 async def test_garbage_and_unknown_frames_answer_error_but_keep_the_socket() -> None:
-    hub = _hub(8478, {"probe": ("tok", None)})
+    hub = _hub({"probe": ("tok", None)})
     sink = FakeSink()
     hub.register_agent("helper", sink, WsChatClient(hub, "helper"))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
-            ws = await _connect(session, 8478, "tok")
+            ws = await _connect(session, hub.port, "tok")
             await ws.send_str("{not json")
             assert (await ws.receive_json(timeout=2))["type"] == "error"
             await ws.send_json({"type": "telepathy"})
@@ -220,7 +212,7 @@ async def test_garbage_and_unknown_frames_answer_error_but_keep_the_socket() -> 
                 "type": "message", "agent": "helper",
                 "conversation_id": "c", "text": "ok",
             })
-            await _wait_until(lambda: sink.submitted)
+            await wait_until(lambda: sink.submitted)
             await ws.close()
     finally:
         await hub.stop()
@@ -229,7 +221,7 @@ async def test_garbage_and_unknown_frames_answer_error_but_keep_the_socket() -> 
 async def test_inline_files_are_stored_and_travel_with_the_message(tmp_path) -> None:
     store = AttachmentStore(tmp_path, max_bytes=1024)
     hub = WsHub(
-        "127.0.0.1", 8478, {"probe": ("tok", None)},
+        "127.0.0.1", 0, {"probe": ("tok", None)},
         directory=FakeDirectory(), attachments=store,
     )
     sink = FakeSink()
@@ -237,14 +229,14 @@ async def test_inline_files_are_stored_and_travel_with_the_message(tmp_path) -> 
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
-            ws = await _connect(session, 8478, "tok")
+            ws = await _connect(session, hub.port, "tok")
             await ws.send_json({
                 "type": "message", "agent": "helper", "conversation_id": "user-1",
                 "text": "",
                 "files": [{"name": "photo.jpg", "mime": "image/jpeg",
                            "data": base64.b64encode(b"JPEGDATA").decode()}],
             })
-            await _wait_until(lambda: sink.submitted)
+            await wait_until(lambda: sink.submitted)
             msg, _ = sink.submitted[0]
             (attachment,) = msg.attachments
             assert attachment.mime == "image/jpeg"
@@ -257,7 +249,7 @@ async def test_inline_files_are_stored_and_travel_with_the_message(tmp_path) -> 
 async def test_undecodable_file_answers_error_and_never_reaches_the_agent(tmp_path) -> None:
     store = AttachmentStore(tmp_path, max_bytes=1024)
     hub = WsHub(
-        "127.0.0.1", 8479, {"probe": ("tok", None)},
+        "127.0.0.1", 0, {"probe": ("tok", None)},
         directory=FakeDirectory(), attachments=store,
     )
     sink = FakeSink()
@@ -265,7 +257,7 @@ async def test_undecodable_file_answers_error_and_never_reaches_the_agent(tmp_pa
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
-            ws = await _connect(session, 8479, "tok")
+            ws = await _connect(session, hub.port, "tok")
             await ws.send_json({
                 "type": "message", "agent": "helper", "conversation_id": "user-1",
                 "text": "look", "files": [{"name": "a.png", "data": "not base64!"}],
@@ -279,13 +271,13 @@ async def test_undecodable_file_answers_error_and_never_reaches_the_agent(tmp_pa
 
 
 async def test_a_sent_file_reaches_the_service_as_a_file_frame() -> None:
-    hub = _hub(8480, {"probe": ("tok", None)})
+    hub = _hub({"probe": ("tok", None)})
     chat = WsChatClient(hub, "helper")
     hub.register_agent("helper", FakeSink(), chat)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
-            ws = await _connect(session, 8480, "tok")
+            ws = await _connect(session, hub.port, "tok")
             ref = ConversationRef(
                 channel_id="probe:user-1", conversation_id="probe:user-1",
                 message_id="m1", thread_root_id="",
@@ -309,7 +301,7 @@ async def test_a_sent_file_reaches_the_service_as_a_file_frame() -> None:
 
 
 async def test_a_file_sent_while_offline_is_buffered_like_a_reply() -> None:
-    hub = _hub(8481, {"probe": ("tok", None)})
+    hub = _hub({"probe": ("tok", None)})
     chat = WsChatClient(hub, "helper")
     hub.register_agent("helper", FakeSink(), chat)
     await hub.start()
@@ -321,7 +313,7 @@ async def test_a_file_sent_while_offline_is_buffered_like_a_reply() -> None:
         await chat.post_files(ref, [OutgoingFile(name="a.txt", data=b"x")])
 
         async with aiohttp.ClientSession() as session:
-            ws = await _connect(session, 8481, "tok")
+            ws = await _connect(session, hub.port, "tok")
             frame = await ws.receive_json(timeout=2)
             assert frame["type"] == "file" and frame["name"] == "a.txt"
             await ws.close()
@@ -332,13 +324,13 @@ async def test_a_file_sent_while_offline_is_buffered_like_a_reply() -> None:
 async def test_a_token_that_is_not_ascii_is_refused_not_crashed() -> None:
     """The header is whatever the caller put there; the comparison must answer
     401 to it, not 500 — a crash on a byte is a way to tell tokens apart."""
-    hub = _hub(8489, {"probe": ("good-token", None)})
+    hub = _hub({"probe": ("good-token", None)})
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
             try:
                 await session.ws_connect(
-                    "http://127.0.0.1:8489/ws",
+                    f"http://127.0.0.1:{hub.port}/ws",
                     headers={"Authorization": "Bearer " + "тайна".encode().decode("latin-1")},  # Non-ASCII on purpose
                 )
                 raise AssertionError("expected WSServerHandshakeError")
@@ -358,7 +350,7 @@ async def test_a_ws_file_is_saved_under_the_conversation_as_the_application_keys
 
     store = AttachmentStore(tmp_path, max_bytes=1024)
     hub = WsHub(
-        "127.0.0.1", 8479, {"probe": ("tok", None)},
+        "127.0.0.1", 0, {"probe": ("tok", None)},
         directory=FakeDirectory(), attachments=store, keying=_TaskKey(),
     )
     sink = FakeSink()
@@ -366,12 +358,12 @@ async def test_a_ws_file_is_saved_under_the_conversation_as_the_application_keys
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
-            ws = await _connect(session, 8479, "tok")
+            ws = await _connect(session, hub.port, "tok")
             await ws.send_json({
                 "type": "message", "agent": "helper", "conversation_id": "user-1", "text": "",
                 "files": [{"name": "photo.jpg", "mime": "image/jpeg", "data": base64.b64encode(b"JPEGDATA").decode()}],
             })
-            await _wait_until(lambda: sink.submitted)
+            await wait_until(lambda: sink.submitted)
             msg, _ = sink.submitted[0]
             assert Path(msg.attachments[0].path).parent == store.conversation_dir("helper", "task-7")
             await ws.close()
@@ -389,14 +381,14 @@ async def test_a_cancel_frame_stops_the_conversations_turn_and_says_whether_one_
             self.stopped.append(conversation_id)
             return TurnStop.STOPPED if len(self.stopped) == 1 else TurnStop.NOTHING_RUNNING  # the first time something ran
 
-    hub = _hub(8479, {"probe": ("tok", None)})
+    hub = _hub({"probe": ("tok", None)})
     sink = StoppableSink()
     hub.register_agent("helper", sink, WsChatClient(hub, "helper"))
     hub.register_agent("scribe", FakeSink(), WsChatClient(hub, "scribe"))  # cannot stop
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
-            ws = await _connect(session, 8479, "tok")
+            ws = await _connect(session, hub.port, "tok")
             await ws.send_json({"type": "cancel", "agent": "helper", "conversation_id": "user-1"})
             assert await ws.receive_json() == {"type": "cancelled", "agent": "helper", "conversation_id": "user-1", "cancelled": True}
             assert sink.stopped == ["probe:user-1"]  # the key the flow uses, namespaced like a message
@@ -414,13 +406,13 @@ async def test_a_cancel_frame_stops_the_conversations_turn_and_says_whether_one_
 
 async def test_a_private_notice_is_a_notice_frame_with_its_link() -> None:
     # A service's frames reach that service alone; the link rides beside the text.
-    hub = _hub(8476, {"one": ("tok-1", None)})
+    hub = _hub({"one": ("tok-1", None)})
     chat = WsChatClient(hub, "helper")
     hub.register_agent("helper", FakeSink(), chat)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as session:
-            ws = await _connect(session, 8476, "tok-1")
+            ws = await _connect(session, hub.port, "tok-1")
             ref = ConversationRef("one:user-7", "one:user-7", "m")
             await chat.whisper_notice(ref, "user-7", "Sign in first.", code="not_admitted", link="https://idp.example/s", label="Sign in")
             await chat.whisper_notice(ref, "user-7", "Not now.", code="not_admitted")

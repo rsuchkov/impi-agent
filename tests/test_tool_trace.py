@@ -48,6 +48,7 @@ from crucible.ports.traces import (
 )
 from crucible.store.base import SessionRecord
 from crucible.store.sql import SqlStore, sqlite_url
+from tests.conftest import wait_until
 from tests.fakes.fake_chat import FakeChat
 from tests.fakes.presence import presence_of
 
@@ -325,7 +326,7 @@ async def test_the_trace_is_stored_before_the_button_that_opens_it(store, monkey
     monkeypatch.setattr(chat, "update_cards", update)
     trace = TurnTrace(store, chat, _record(), callback_url=CB, after=TRACE_AFTER_BUTTON)
     trace.on_event(_started(0))
-    await asyncio.sleep(0.02)  # let the counter be drawn
+    await wait_until(lambda: chat.posted_cards)  # the counter is drawn
     trace.on_event(_finished(0, error=True))
     await trace.end()
 
@@ -418,9 +419,10 @@ def test_trace_ref_hangs_the_trace_off_a_top_level_message_only() -> None:
     assert trace_ref(keyed, prompt).channel_id == "portal:task-7"  # no gateway named: the record's own
 
 
-async def test_captions_and_remarks_show_on_the_counter_and_captions_stay_in_the_rows(store) -> None:
+async def test_captions_and_remarks_show_on_the_counter_and_captions_stay_in_the_rows(store, monkeypatch) -> None:
     from crucible.ports.agent.events import TextProgress
 
+    monkeypatch.setattr("crucible.interactions.tooltrace.REDRAW_INTERVAL_S", 0.05)  # a redraw a second, sooner
     chat = FakeChat()
     trace = TurnTrace(store, chat, _record(), callback_url=CB, after=TRACE_AFTER_BUTTON)
     trace.on_event(TextProgress("Looking at the ticket first"))  # before any call: no message yet
@@ -428,16 +430,16 @@ async def test_captions_and_remarks_show_on_the_counter_and_captions_stay_in_the
     assert chat.posted_cards == []
 
     trace.on_event(ToolStarted(call_id="c0", tool="read_issue", args={"key": "X-1"}, caption="Reading X-1"))
-    await asyncio.sleep(0.02)
+    await wait_until(lambda: chat.posted_cards)
     assert chat.posted_cards[0][1][0].text == "⚙️ Running 1 tool… · Reading X-1"
     trace.on_event(TextProgress("Found it, now the comments"))
     trace.on_event(ToolStarted(call_id="c1", tool="bash", args={"command": "ls"}))  # no caption
-    await asyncio.sleep(1.1)
+    await wait_until(lambda: bool(chat.updated))
     assert chat.updated[-1][1][0].text == "⚙️ Running 2 tools… · Found it, now the comments"
     # The last call finishes: the line stops naming it and says the answer is on its way.
     trace.on_event(ToolFinished(call_id="c0", tool="read_issue"))
     trace.on_event(ToolFinished(call_id="c1", tool="bash"))
-    await asyncio.sleep(1.1)
+    await wait_until(lambda: len(chat.updated) >= 2)
     assert chat.updated[-1][1][0].text == "⚙️ 2 tools done · writing the answer…"
     await trace.end()
 
@@ -523,20 +525,24 @@ async def test_the_widget_counter_shows_the_awaiting_call(tmp_path) -> None:
         trace = ToolTrace(store, callback_url=CB).begin(record, chat)
         trace.on_event(ToolStarted("c1", "comment", {"key": "P-1"}, caption="Commenting on P-1"))
         trace.on_event(CallAwaiting("comment"))
-        await asyncio.sleep(0.05)
-        drawn = [card.text for _, cards, _ in chat.posted_cards for card in cards]
-        drawn += [card.text for _, cards in chat.updated for card in cards]
-        assert any("waiting for you: Commenting on P-1" in text for text in drawn)
+
+        def drawn() -> list[str]:
+            return [card.text for _, cards, _ in chat.posted_cards for card in cards] + [
+                card.text for _, cards in chat.updated for card in cards
+            ]
+
+        await wait_until(lambda: any("waiting for you: Commenting on P-1" in text for text in drawn()))
         trace.on_event(ToolFinished("c1", "comment"))
         await trace.end()
     finally:
         await store.close()
 
 
-async def test_the_counter_carries_the_steps_and_goes_when_the_turn_is_over(tmp_path) -> None:
+async def test_the_counter_carries_the_steps_and_goes_when_the_turn_is_over(tmp_path, monkeypatch) -> None:
     from crucible.ports.chat.types import STEP_DONE, STEP_FAILED, STEP_RUNNING
     from crucible.store.sql import SqlStore, sqlite_url
 
+    monkeypatch.setattr("crucible.interactions.tooltrace.REDRAW_INTERVAL_S", 0.05)  # a redraw a second, sooner
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     chat = FakeChat()
     try:
@@ -546,16 +552,21 @@ async def test_the_counter_carries_the_steps_and_goes_when_the_turn_is_over(tmp_
         trace.on_event(ToolFinished("c1", "search", is_error=True))
         trace.on_event(ToolStarted("c2", "jira_comment", {}, caption="Commenting on P-1"))
         trace.on_event(CallAwaiting("jira_comment"))
-        await asyncio.sleep(0.05)
-        drawn = [cards for _, cards, _ in chat.posted_cards] + [cards for _, cards in chat.updated]
-        card = drawn[-1][0]
+
+        def last_drawn():
+            drawn = [cards for _, cards, _ in chat.posted_cards] + [cards for _, cards in chat.updated]
+            return drawn[-1][0] if drawn else None
+
+        await wait_until(lambda: (card := last_drawn()) is not None and "waiting for you" in card.text)
+        card = last_drawn()
+        assert card is not None
         assert card.text.startswith("⚙️ Running 2 tools… · waiting for you: Commenting on P-1")
         assert [(s.id, s.title, s.state, s.note) for s in card.steps] == [
             ("c1", "Searching for x", STEP_FAILED, ""),
             ("c2", "Commenting on P-1", STEP_RUNNING, "waiting for you"),
         ]
         trace.on_event(ToolFinished("c2", "jira_comment"))
-        await asyncio.sleep(1.1)  # the counter is redrawn once a second
+        await wait_until(lambda: bool(chat.updated) and chat.updated[-1][1][0].steps[-1].state == STEP_DONE)
         assert [s.state for s in chat.updated[-1][1][0].steps][-1] == STEP_DONE
         await trace.end()
         assert chat.deleted == ["widget-post-id"]  # the progress message is gone; the reply stands alone
@@ -594,7 +605,7 @@ async def test_the_widget_is_posted_at_the_conversations_address_on_the_turns_ga
             record, chat, anchor=ConversationRef("C9", "1700.1", message_id="1700.5", thread_root_id="1700.1"), gateway="slack",
         )
         trace.on_event(ToolStarted("c1", "read", {}, caption="Reading a.txt"))
-        await asyncio.sleep(0.05)
+        await wait_until(lambda: chat.posted_cards)
         ref = chat.posted_cards[0][0]
         assert (ref.channel_id, ref.thread_root_id) == ("C9", "1700.1")  # Slack's ids, in the task's thread
         await trace.end()

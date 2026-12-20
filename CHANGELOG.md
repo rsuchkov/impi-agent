@@ -6,7 +6,49 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+**Breaks:**
+
+- **An old `PI_*` name of a runtime setting is no longer signposted.** The
+  seven knobs renamed in v0.62.0 (`PI_SESSION_DIR`, `PI_TIMEOUT`,
+  `PI_MAX_CONCURRENT_SESSIONS`, `PI_MAX_SESSIONS_PER_AGENT`,
+  `PI_SESSION_IDLE_TTL`, `PI_ACQUIRE_TIMEOUT_S`, `PI_EVICT_IDLE_ON_PRESSURE`)
+  were signposted at start-up and by `impi health` (`… is not read any more —
+  the setting is RUNTIME_…`); neither says so now: the old name is simply not
+  read, and the default applies until the line is renamed to its `RUNTIME_*`
+  name. `Settings.renamed_settings_in_environment` and `RENAMED_SETTINGS` are
+  gone from `crucible.config`. Rename any `PI_*` line in `.env` to its
+  `RUNTIME_*` name.
+- **`SLACK_REPLY_FORMAT` is gone; replies are blocks**, falling back to text
+  only when blocks cannot be built or Slack refuses them. A deployment that
+  still sets `SLACK_REPLY_FORMAT=text` is not told: the variable is ignored
+  like any other unknown one, and its replies go as blocks. For an application
+  on crucible: `GatewayConfig.slack_reply_format`, `SlackChatClient(reply_format=)`
+  and the constants `REPLY_BLOCKS` (`crucible.gateways.handle`), `REPLY_TEXT`
+  and `REPLY_FORMATS` (`crucible.gateways.slack.reply`) are gone.
+
+**Added:**
+
+- **For an application on crucible:** `InteractionsServer`, `CallbackServer`,
+  `WardServer` and the runtime relay's `RelayServer` have a `port` property —
+  the port the system chose, once started, when built with 0.
+  `McpHub(record_poll_s=)` says how often a turn's record is read again from
+  the store (1 s, as before), and `ToolGate(clock=)` is the time the gate
+  reads for its grants, cards and records (the system's, by default).
+
+**Changed:**
+
+- **For developers: `make test` runs in parallel** (pytest-xdist, a worker per
+  core, a 60 s timeout on every test); `make test-serial` runs the suite one
+  test at a time, for chasing a failure. Run `uv sync` (or `make install`)
+  once to get pytest-xdist and pytest-timeout. `make lint` also runs
+  `scripts/check_test_ports.py`, which refuses a test that binds a server to a
+  fixed port.
+
+**Fixed:**
+
+- The protocol-era probe of an MCP server over stdio respects a transport's
+  shorter timeout: a server built with `timeout_s` under 5 s is no longer
+  held 5 s by the first question it is asked.
 
 ## v0.71.0 — 2026-12-20
 

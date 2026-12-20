@@ -526,8 +526,6 @@ def _build_units(
 
 
 def build_app(settings: ImpiSettings) -> App:
-    for old, new in settings.renamed_settings_in_environment():
-        logger.warning("%s is not read any more — the setting is %s", old, new)
     # The shared skill library: profiles resolve `registry:<name>` through it.
     library = SkillLibrary(settings.resolved_skills_path)
     user_store, engine_store = open_profile_stores(settings, library)

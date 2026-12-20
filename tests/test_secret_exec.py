@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from aiohttp import web
 
+from tests.conftest import free_port, serve_app
 from ward.ca import CertificateAuthority
 from wardline import exec_cli
 
@@ -31,15 +32,12 @@ class StubEngine:
         self.requests: list[dict] = []
         self.headers: list[dict] = []
         self._runner: web.AppRunner | None = None
+        self.port = 0  # the system's choice, once started
 
-    async def start(self, port: int, root: Path) -> None:
+    async def start(self, root: Path) -> None:
         app = web.Application()
         app.router.add_post("/lease", self._lease)
-        self._runner = web.AppRunner(app)
-        await self._runner.setup()
-        await web.TCPSite(
-            self._runner, "127.0.0.1", port, ssl_context=_server_context(root)
-        ).start()
+        self._runner, self.port = await serve_app(app, ssl_context=_server_context(root))
 
     async def stop(self) -> None:
         if self._runner is not None:
@@ -136,10 +134,10 @@ async def test_a_granted_lease_execs_the_command_with_the_value(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     engine = StubEngine()
-    await engine.start(8521, tmp_path)
+    await engine.start(tmp_path)
     runner = _Exec()
     monkeypatch.setattr(exec_cli.os, "execvpe", runner)
-    _env(monkeypatch, 8521, tmp_path)
+    _env(monkeypatch, engine.port, tmp_path)
     try:
         code = await _run(
             [
@@ -174,10 +172,10 @@ async def test_several_fields_of_one_secret_arrive_as_several_variables(
     engine = StubEngine(
         {"granted": True, "values": {"SMTP_USER": "bot", "SMTP_PASS": "hunter2"}}
     )
-    await engine.start(8522, tmp_path)
+    await engine.start(tmp_path)
     runner = _Exec()
     monkeypatch.setattr(exec_cli.os, "execvpe", runner)
-    _env(monkeypatch, 8522, tmp_path)
+    _env(monkeypatch, engine.port, tmp_path)
     try:
         code = await _run(
             [
@@ -206,10 +204,10 @@ async def test_two_different_secrets_travel_in_one_request(
     """The client has always allowed it; this pins that the wire carries both in
     a single ask rather than the caller having to nest two invocations."""
     engine = StubEngine({"granted": True, "values": {"GH": "ghp", "NPM": "npm"}})
-    await engine.start(8530, tmp_path)
+    await engine.start(tmp_path)
     runner = _Exec()
     monkeypatch.setattr(exec_cli.os, "execvpe", runner)
-    _env(monkeypatch, 8530, tmp_path)
+    _env(monkeypatch, engine.port, tmp_path)
     try:
         code = await _run(
             ["--env", "GH=vault://github-token", "--env", "NPM=vault://npm-token",
@@ -233,10 +231,10 @@ async def test_every_refusal_prints_the_same_line_and_runs_nothing(
     """The engine already collapses its reasons to one word; this asserts the
     client does not reintroduce a difference of its own."""
     engine = StubEngine({"granted": False, "status": "refused"})
-    await engine.start(8523, tmp_path)
+    await engine.start(tmp_path)
     runner = _Exec()
     monkeypatch.setattr(exec_cli.os, "execvpe", runner)
-    _env(monkeypatch, 8523, tmp_path)
+    _env(monkeypatch, engine.port, tmp_path)
     try:
         seen = set()
         for ref in ("vault://absent", "vault://theirs", "vault://mine"):
@@ -253,9 +251,9 @@ async def test_an_unavailable_store_is_a_different_and_temporary_failure(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     engine = StubEngine({"granted": False, "status": "unavailable"})
-    await engine.start(8524, tmp_path)
+    await engine.start(tmp_path)
     monkeypatch.setattr(exec_cli.os, "execvpe", _Exec())
-    _env(monkeypatch, 8524, tmp_path)
+    _env(monkeypatch, engine.port, tmp_path)
     try:
         code = await _run(["--env", "T=vault://github-token", "--", "gh"])
         assert code == exec_cli.EXIT_UNAVAILABLE
@@ -268,7 +266,7 @@ async def test_an_engine_that_is_not_listening_is_also_temporary(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     monkeypatch.setattr(exec_cli.os, "execvpe", _Exec())
-    _env(monkeypatch, 8525, tmp_path)  # nothing started on this port
+    _env(monkeypatch, free_port(), tmp_path)  # nothing listens on it
     code = exec_cli.main(["--env", "T=vault://github-token", "--", "gh"])
     assert code == exec_cli.EXIT_UNAVAILABLE
     assert "not available" in capsys.readouterr().err
@@ -280,8 +278,8 @@ async def test_a_rejected_request_reports_the_engine_s_own_complaint(
     """A 400 is this process's fault, not an authorization answer, so it says
     what was wrong — and the engine's 400s never mention what exists."""
     engine = StubEngine({"error": "bindings must be a non-empty list"}, status=400)
-    await engine.start(8526, tmp_path)
-    _env(monkeypatch, 8526, tmp_path)
+    await engine.start(tmp_path)
+    _env(monkeypatch, engine.port, tmp_path)
     try:
         code = await _run(["--env", "T=vault://github-token", "--", "gh"])
         assert code == exec_cli.EXIT_USAGE
@@ -294,8 +292,8 @@ async def test_an_unknown_token_is_a_configuration_problem(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     engine = StubEngine({"error": "unauthorized"}, status=401)
-    await engine.start(8527, tmp_path)
-    _env(monkeypatch, 8527, tmp_path)
+    await engine.start(tmp_path)
+    _env(monkeypatch, engine.port, tmp_path)
     try:
         code = await _run(["--env", "T=vault://github-token", "--", "gh"])
         assert code == exec_cli.EXIT_CONFIG
@@ -308,8 +306,8 @@ async def test_a_command_that_does_not_exist_says_which_one(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     engine = StubEngine()
-    await engine.start(8528, tmp_path)
-    _env(monkeypatch, 8528, tmp_path)
+    await engine.start(tmp_path)
+    _env(monkeypatch, engine.port, tmp_path)
     try:
         missing = str(tmp_path / "no-such-binary")
         code = await _run(["--env", "T=vault://github-token", "--", missing])
@@ -330,8 +328,8 @@ async def test_a_nonsense_answer_is_treated_as_a_refusal(
     monkeypatch.setattr(exec_cli.os, "execvpe", runner)
     for answer in ({"granted": True}, {"granted": True, "values": "nope"}, {}):
         engine = StubEngine(answer)
-        await engine.start(8529, tmp_path)
-        _env(monkeypatch, 8529, tmp_path)
+        await engine.start(tmp_path)
+        _env(monkeypatch, engine.port, tmp_path)
         try:
             code = await _run(["--env", "T=vault://github-token", "--", "gh"])
         finally:

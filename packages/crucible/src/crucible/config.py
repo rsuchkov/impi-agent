@@ -325,13 +325,6 @@ class Settings(BaseSettings):
     # one Slack opens under the person's message for the status alone. Per
     # agent: AGENTS_SLACK_AGENT_SESSIONS__<AGENT>.
     slack_agent_sessions: bool = False
-    # How a Slack reply is posted: ``blocks`` — tables and charts drawn by
-    # Slack — or ``text``, the way before blocks. ``text`` is deprecated: kept
-    # for a deployment that meets a rendering fault in blocks and wants the old
-    # look back meanwhile; it goes in v0.63.0. The words are
-    # ``crucible.gateways.slack.reply.REPLY_*``, repeated here because the
-    # settings may not import a gateway.
-    slack_reply_format: str = "blocks"
     # Where a top-level direct message is answered, on Mattermost and Slack
     # alike: `top` — at the top of the DM, as before; `thread` — in a thread
     # under the person's message (where a Slack agent session lives). The
@@ -657,14 +650,6 @@ class Settings(BaseSettings):
     @classmethod
     def _dm_replies_is_a_place(cls, value: str) -> str:
         return _checked_dm_replies("DM_REPLIES", value)
-
-    @field_validator("slack_reply_format")
-    @classmethod
-    def _slack_reply_format_is_a_way(cls, value: str) -> str:
-        word = value.strip().lower()
-        if word not in ("blocks", "text"):
-            raise ValueError(f"SLACK_REPLY_FORMAT must be blocks or text, not {value!r}")
-        return word
 
     @field_validator("tool_trace_after")
     @classmethod
@@ -1167,14 +1152,6 @@ class Settings(BaseSettings):
             return None
         return Path(self.data_dir) / "pi-sessions"
 
-    def renamed_settings_in_environment(self) -> list[tuple[str, str]]:
-        """The settings renamed in v0.62.0 that the deployment still sets by
-        their old name, in the process environment or the ``.env`` beside it —
-        ``(old, new)`` pairs for a warning. The old name is not read: this is a
-        signpost, not an alias."""
-        present = {**self._dotenv, **os.environ}
-        return [(old, new) for old, new in RENAMED_SETTINGS.items() if old in present]
-
     @property
     def scheduler(self) -> SchedulerSettings:
         return SchedulerSettings(
@@ -1228,20 +1205,6 @@ class Settings(BaseSettings):
         """The MCP servers the deployment declares (``docs/mcp.md``): ``_mcp``
         beside the agents, one YAML and one snapshot per server."""
         return Path(self.agents_path or ".") / "_mcp"  # crucible.mcp.library.MCP_DIR
-
-
-# The runtime's knobs stopped carrying its name in v0.62.0, when the pool and
-# the limits they set became every runtime's. Not aliases: a deployment that
-# still sets the old name is told so at startup, and the value is not read.
-RENAMED_SETTINGS: dict[str, str] = {
-    "PI_SESSION_DIR": "RUNTIME_SESSION_DIR",
-    "PI_TIMEOUT": "RUNTIME_TIMEOUT",
-    "PI_MAX_CONCURRENT_SESSIONS": "RUNTIME_MAX_CONCURRENT_SESSIONS",
-    "PI_MAX_SESSIONS_PER_AGENT": "RUNTIME_MAX_SESSIONS_PER_AGENT",
-    "PI_SESSION_IDLE_TTL": "RUNTIME_SESSION_IDLE_TTL",
-    "PI_ACQUIRE_TIMEOUT_S": "RUNTIME_ACQUIRE_TIMEOUT_S",
-    "PI_EVICT_IDLE_ON_PRESSURE": "RUNTIME_EVICT_IDLE_ON_PRESSURE",
-}
 
 
 def load_settings() -> Settings:

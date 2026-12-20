@@ -10,6 +10,7 @@ import pytest
 from crucible.confinement import ProcessScope
 from crucible.ports.agent.errors import AgentBusy, AgentError, AgentTimeout
 from crucible.runtimes.common.pool import ManagedSession, SessionPool
+from tests.conftest import wait_until
 
 
 class FakeSession:
@@ -191,8 +192,7 @@ async def test_a_waiting_turn_takes_the_slot_a_dropped_session_frees() -> None:
     pool: SessionPool[FakeSession] = SessionPool(capacity=1, acquire_timeout=5.0, evict_idle_on_pressure=False)
     await _run(pool, FakeSession(), "assistant--T1")
     waiting = asyncio.ensure_future(_run(pool, FakeSession(), "assistant--T2"))
-    await asyncio.sleep(0.02)
-    assert pool.stats().waiting == 1
+    await wait_until(lambda: pool.stats().waiting == 1)
     await pool.drop("assistant--T1")
     assert await waiting == "answer:hi"
 

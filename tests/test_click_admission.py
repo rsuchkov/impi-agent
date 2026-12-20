@@ -8,7 +8,6 @@ hub's refusal on http. Without an admission every click goes through as it
 always did."""
 
 import asyncio
-import socket
 from pathlib import Path
 
 import aiohttp
@@ -75,6 +74,7 @@ from crucible.ports.chat.types import (
 from crucible.ports.replica import Replica
 from crucible.store.base import FormRecord, InteractionRecord, Store, UsageRecord
 from crucible.store.sql import SqlStore, sqlite_url
+from tests.conftest import free_port
 from tests.fakes.fake_chat import FakeChat
 from tests.test_http_hub import FakeDirectory, FakeSink
 
@@ -83,12 +83,6 @@ LATE = "uid-late"  # a person whose sign-in has expired
 TEXT = "Sign in again to go on."
 LINK = "https://sso.example/start"
 WAIT = 2.0  # every wait is bounded: a lost answer fails rather than hangs
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class Rule:
@@ -264,7 +258,7 @@ async def test_the_budget_holds_the_clicks_that_start_a_turn_and_lets_the_rest_t
 
 
 async def _receiver(engine: Engine) -> tuple[InteractionsServer, int]:
-    port = _free_port()
+    port = free_port()
     server = InteractionsServer(
         engine.dispatcher, MattermostCallbackCodec(), engine.presence, host="127.0.0.1", port=port,
         dialog_submit_url="http://x/dialog", command_tokens=lambda _agent: ("ctok",),
@@ -516,7 +510,7 @@ async def test_http_a_click_not_admitted_is_refused_in_the_hubs_shape_and_the_ca
         await asyncio.wait_for(done.wait(), WAIT)
         return TurnOutcome.ACTED
 
-    port = _free_port()
+    port = free_port()
     sink = FakeSink(asks)
     hub = HttpHub("127.0.0.1", port, TokenCallers({"portal": ("tok-portal", None)}), directory=FakeDirectory(),
                   max_wait_s=0.2, dispatcher=dispatcher)
@@ -574,7 +568,7 @@ async def test_a_forwarded_click_is_judged_where_its_question_is_and_told_where_
     receiver_store = SqlStore(sqlite_url(tmp_path / "b2.sqlite"))
     rule = Rule(LATE)
     holder = Engine(holder_store, rule, replica=Replica("a1"))
-    hub_port = _free_port()
+    hub_port = free_port()
     internal = InternalRoutes("shared", holder.presence, dispatcher=holder.dispatcher)
     hub = HttpHub("127.0.0.1", hub_port, TokenCallers({}), directory=FakeDirectory(), max_wait_s=0.2, routes=internal.routes)
     forwarder = HubForwarder("shared")
@@ -657,7 +651,7 @@ async def test_http_a_card_the_conversation_holds_is_refused_the_same_way(tmp_pa
     approvals = PendingApprovals()
     dispatcher = InteractionDispatcher(store, MappingPresence({}), PendingUiRequests(), store, approvals=approvals, admission=rule)
     future = approvals.register("ap-1", kind="tool", principal="helper", scopes=("dangerous",))
-    port = _free_port()
+    port = free_port()
     hub = HttpHub("127.0.0.1", port, TokenCallers({"portal": ("tok-portal", None)}), directory=FakeDirectory(),
                   max_wait_s=0.2, dispatcher=dispatcher)
     hub.register_agent("helper", FakeSink(), HttpChatClient(hub.turns, "helper"))

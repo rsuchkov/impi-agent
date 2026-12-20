@@ -139,19 +139,6 @@ async def test_interaction_is_one_shot(store: Store) -> None:
     assert await store.take_interaction("unknown") is None
 
 
-async def test_get_or_create_records_last_user_and_refreshes_it(store: Store) -> None:
-    rec, created = await store.get_or_create(
-        "assistant", "ch1", "root1", KIND_THREAD, user_id="u-first"
-    )
-    assert created and rec.last_user_id == "u-first"
-    # A later turn by another user in the same conversation refreshes it,
-    # so a mid-turn tool addresses THIS turn's user.
-    rec2, created2 = await store.get_or_create(
-        "assistant", "ch1", "root1", KIND_THREAD, user_id="u-second"
-    )
-    assert not created2 and rec2.last_user_id == "u-second"
-
-
 async def test_touch_updates_last_user_when_given(store: Store) -> None:
     await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD, user_id="u1")
     await store.touch("assistant", "root1", user_id="u2")

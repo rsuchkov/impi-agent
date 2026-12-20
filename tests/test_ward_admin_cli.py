@@ -11,12 +11,12 @@ does and a stub without it would prove nothing.
 """
 
 import asyncio
-import json
 from pathlib import Path
 
 import pytest
 from aiohttp import web
 
+from tests.conftest import free_port, serve_app
 from ward.ca import OPERATOR_CN, CertificateAuthority
 from ward.server import mutual_tls
 from wardline import admin_cli as cli
@@ -33,20 +33,16 @@ class StubBroker:
         self.bodies: list[dict] = []
         self.answers: dict[str, dict] = {}
         self._runner: web.AppRunner | None = None
+        self.port = 0  # the system's choice, once started
 
-    async def start(self, port: int, root: Path) -> None:
+    async def start(self, root: Path) -> None:
         _CA_MATERIAL.write(root / "ca.crt", root / "ca.key")
         _CA.issue_server(("localhost", "127.0.0.1")).write(root / "b.crt", root / "b.key")
         app = web.Application()
         app.router.add_route("*", "/{tail:.*}", self._any)
-        self._runner = web.AppRunner(app)
-        await self._runner.setup()
-        await web.TCPSite(
-            self._runner, "127.0.0.1", port,
-            ssl_context=mutual_tls(
-                certificate=root / "b.crt", key=root / "b.key", ca=root / "ca.crt"
-            ),
-        ).start()
+        self._runner, self.port = await serve_app(
+            app, ssl_context=mutual_tls(certificate=root / "b.crt", key=root / "b.key", ca=root / "ca.crt"),
+        )
 
     async def stop(self) -> None:
         if self._runner is not None:
@@ -109,7 +105,7 @@ def test_with_no_operator_identity_it_says_so(
 async def test_an_unreachable_broker_is_reported_as_such(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    _operator(monkeypatch, 8591, tmp_path)  # nothing is listening there
+    _operator(monkeypatch, free_port(), tmp_path)  # nothing is listening there
     assert await _run(["ls"]) == 1
     assert "cannot reach the secret broker" in capsys.readouterr().err
 
@@ -133,8 +129,8 @@ async def test_listing_renders_what_the_broker_returned(
             {"name": "orphan", "stored": True, "policy": None},
         ]
     }
-    await broker.start(8592, tmp_path)
-    _operator(monkeypatch, 8592, tmp_path)
+    await broker.start(tmp_path)
+    _operator(monkeypatch, broker.port, tmp_path)
     try:
         assert await _run(["ls"]) == 0
         out = capsys.readouterr().out
@@ -148,8 +144,8 @@ async def test_setting_a_policy_sends_the_parsed_duration(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     broker = StubBroker()
-    await broker.start(8593, tmp_path)
-    _operator(monkeypatch, 8593, tmp_path)
+    await broker.start(tmp_path)
+    _operator(monkeypatch, broker.port, tmp_path)
     try:
         code = await _run(
             ["policy", "set", "github-token",
@@ -169,8 +165,8 @@ async def test_removing_a_secret_reports_the_windows_it_closed(
     broker.answers["DELETE /secrets/github-token"] = {
         "removed": "github-token", "windows_closed": 2
     }
-    await broker.start(8594, tmp_path)
-    _operator(monkeypatch, 8594, tmp_path)
+    await broker.start(tmp_path)
+    _operator(monkeypatch, broker.port, tmp_path)
     try:
         assert await _run(["rm", "github-token", "--yes"]) == 0
         assert "2 open window(s)" in capsys.readouterr().out
@@ -192,8 +188,8 @@ async def test_the_ledger_shows_the_decision_the_command_and_the_reason(
             }
         ]
     }
-    await broker.start(8595, tmp_path)
-    _operator(monkeypatch, 8595, tmp_path)
+    await broker.start(tmp_path)
+    _operator(monkeypatch, broker.port, tmp_path)
     try:
         assert await _run(["audit", "--agent", "assistant"]) == 0
         out = capsys.readouterr().out
@@ -214,8 +210,8 @@ async def test_minting_an_identity_writes_it_where_the_engine_looks(
     broker.answers["POST /certs/newbie"] = {
         "certificate": issued.certificate, "key": issued.key, "ca": _CA.certificate
     }
-    await broker.start(8596, tmp_path)
-    _operator(monkeypatch, 8596, tmp_path)
+    await broker.start(tmp_path)
+    _operator(monkeypatch, broker.port, tmp_path)
     certs = tmp_path / "issued"
     try:
         assert await _run(["cert", "newbie", "--dir", str(certs)]) == 0
@@ -237,11 +233,11 @@ async def test_a_broker_that_does_not_know_this_operator_says_so(
     async def _refuse(request: web.Request) -> web.Response:
         return web.json_response({"error": "not found"}, status=404)
 
-    await broker.start(8597, tmp_path)
+    await broker.start(tmp_path)
     broker._any = _refuse  # type: ignore[method-assign]
     await broker.stop()
-    await broker.start(8598, tmp_path)
-    _operator(monkeypatch, 8598, tmp_path)
+    await broker.start(tmp_path)
+    _operator(monkeypatch, broker.port, tmp_path)
     try:
         assert await _run(["ls"]) == 1
         assert "operator certificate" in capsys.readouterr().err
@@ -271,12 +267,6 @@ def test_a_field_argument_must_be_a_pair() -> None:
     assert cli._split_field("password=hunter2") == ("password", "hunter2")
 
 
-def test_the_payload_is_plain_json() -> None:
-    assert json.loads(json.dumps({"fields": dict([cli._split_field("a=b")])})) == {
-        "fields": {"a": "b"}
-    }
-
-
 # -- unlocking without typing a key ------------------------------------------------
 
 
@@ -288,8 +278,8 @@ async def test_unlock_reads_the_material_from_a_file(
     wrote is the shape this reads."""
     broker = StubBroker()
     broker.answers["POST /unlock"] = {"usable": True}
-    await broker.start(8599, tmp_path)
-    _operator(monkeypatch, 8599, tmp_path)
+    await broker.start(tmp_path)
+    _operator(monkeypatch, broker.port, tmp_path)
     material = tmp_path / "recovery.txt"
     material.write_text(
         "WARD_UNSEAL_KEY=key-1\nWARD_SECRET_ID=sid-1\nWARD_ROLE_ID=role-1\n"
@@ -306,7 +296,7 @@ async def test_half_the_material_is_an_error_not_a_surprise_prompt(
 ) -> None:
     """Falling back to a prompt mid-script is how an automated unlock hangs
     forever with nobody watching."""
-    _operator(monkeypatch, 8600, tmp_path)
+    _operator(monkeypatch, free_port(), tmp_path)
     material = tmp_path / "half.txt"
     material.write_text("WARD_UNSEAL_KEY=key-1\n")
     assert await _run(["unlock", "--from", str(material)]) == 1
@@ -316,7 +306,7 @@ async def test_half_the_material_is_an_error_not_a_surprise_prompt(
 async def test_a_missing_material_file_says_so(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    _operator(monkeypatch, 8601, tmp_path)
+    _operator(monkeypatch, free_port(), tmp_path)
     assert await _run(["unlock", "--from", str(tmp_path / "nope.txt")]) == 1
     assert "cannot read" in capsys.readouterr().err
 
@@ -329,8 +319,8 @@ async def test_rotate_reports_the_new_credential(
 ) -> None:
     broker = StubBroker()
     broker.answers["POST /rotate"] = {"secret_id": "fresh-secret-id"}
-    await broker.start(8602, tmp_path)
-    _operator(monkeypatch, 8602, tmp_path)
+    await broker.start(tmp_path)
+    _operator(monkeypatch, broker.port, tmp_path)
     try:
         assert await _run(["rotate"]) == 0
     finally:
@@ -344,8 +334,8 @@ async def test_rotate_machine_prints_only_the_credential(
     """Same rule as the ceremony's: stdout is for a file, not for a terminal."""
     broker = StubBroker()
     broker.answers["POST /rotate"] = {"secret_id": "fresh-secret-id"}
-    await broker.start(8603, tmp_path)
-    _operator(monkeypatch, 8603, tmp_path)
+    await broker.start(tmp_path)
+    _operator(monkeypatch, broker.port, tmp_path)
     try:
         assert await _run(["rotate", "--machine"]) == 0
     finally:

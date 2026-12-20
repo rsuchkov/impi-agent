@@ -988,14 +988,13 @@ the program to draw. This is the agent's reply (`post_reply`): a message the
 agent sends elsewhere with `send_message` gets the chart as a table on
 Mattermost and goes as text on Slack. The Slack hint tells the agent the
 format and the limits; nothing is asked of the profile. A post Slack refuses
-as blocks is posted again as text, flattened, and the log says so. Should
-blocks render wrongly in general, `SLACK_REPLY_FORMAT=text` posts every reply
-the way before (text alone, tables flattened) meanwhile — a deprecated setting
-that goes in v0.63.0. A `ws` agent talks to your own programs over the engine's
-WebSocket hub, an `http` agent over a request/turn API for programs that cannot
-hold a socket — neither has a per-agent token; access is authorized by the
-callers' own tokens (see [ws-gateway.md](ws-gateway.md),
-[http-gateway.md](http-gateway.md)). Kinds mix freely in one engine.
+as blocks is posted again as text, flattened, and the log says so; so is a
+reply whose blocks could not be built. A `ws` agent talks to your own
+programs over the engine's WebSocket hub, an `http` agent over a request/turn
+API for programs that cannot hold a socket — neither has a per-agent token;
+access is authorized by the callers' own tokens (see
+[ws-gateway.md](ws-gateway.md), [http-gateway.md](http-gateway.md)). Kinds mix
+freely in one engine.
 
 ## Commands (slash commands / shortcuts)
 

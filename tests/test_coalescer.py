@@ -7,6 +7,7 @@ import pytest
 from crucible.flows.coalescer import MessageCoalescer
 from crucible.ports.chat.flow import TurnOutcome, TurnStop
 from crucible.ports.chat.types import KIND_DM, ConversationRef, IncomingMessage
+from tests.conftest import wait_until
 from tests.fakes.fake_chat import FakeChat
 
 
@@ -47,7 +48,7 @@ async def test_messages_during_a_turn_coalesce_into_one_next_batch() -> None:
 
     assert flow.batches == [["p1"]]  # only the first turn started so far
     flow.release()
-    await asyncio.sleep(0.02)
+    await wait_until(lambda: len(flow.batches) == 2)
 
     # p2 and p3 were merged into ONE follow-up batch, not two turns.
     assert flow.batches == [["p1"], ["p2", "p3"]]
@@ -78,11 +79,10 @@ async def test_worker_survives_a_flow_crash() -> None:
     flow = Crasher()
     co = MessageCoalescer(flow)
     co.submit(_msg("p1"), chat=FakeChat())
-    await asyncio.sleep(0.01)
+    await wait_until(lambda: flow.calls == 1)
     # A second burst still gets processed (the crash didn't wedge the coalescer).
     co.submit(_msg("p2"), chat=FakeChat())
-    await asyncio.sleep(0.01)
-    assert flow.calls == 2
+    await wait_until(lambda: flow.calls == 2)
 
 
 # -- tracked submits (turns the engine starts itself) --------------------------
@@ -184,10 +184,10 @@ async def test_two_gateways_messages_of_one_conversation_queue_behind_one_turn()
     await asyncio.sleep(0)
     co.submit(_msg("p2", conv="portal:task-7"), chat)  # same task: waits for p1's turn
     co.submit(_msg("p3", conv="portal:task-8"), chat)  # another task: runs now
-    await asyncio.sleep(0.05)
+    await wait_until(lambda: len(flow.batches) == 2)
     assert flow.batches == [["p1"], ["p3"]]
     flow.release()
-    await asyncio.sleep(0.05)
+    await wait_until(lambda: len(flow.batches) == 3)
     assert flow.batches == [["p1"], ["p3"], ["p2"]]
 
 
@@ -242,7 +242,7 @@ async def test_with_joining_on_a_message_during_a_turn_goes_to_that_turn_and_a_b
     co.submit(_msg("p1"), chat=FakeChat())
     await asyncio.sleep(0)
     co.submit(_msg("p2"), chat=FakeChat())  # mid-turn: joins it
-    await asyncio.sleep(0.01)
+    await wait_until(lambda: flow.steered)
     assert flow.steered == ["p2"] and flow.batches == [["p1"]]
     # The sink's own steer, for a gateway that asks before it submits: a conversation with no turn says None.
     assert await co.join(_msg("q1", conv="cQ"), FakeChat()) is None
@@ -258,7 +258,7 @@ async def test_with_joining_on_a_message_during_a_turn_goes_to_that_turn_and_a_b
     await asyncio.sleep(0)
     co2.submit(_msg("a2"), chat=FakeChat())
     plain.release()
-    await asyncio.sleep(0.02)
+    await wait_until(lambda: len(plain.batches) == 2)
     assert plain.steered == [] and plain.batches == [["a1"], ["a2"]]
 
 
@@ -268,10 +268,10 @@ async def test_a_joined_message_the_turn_did_not_read_becomes_the_next_turn() ->
     co.submit(_msg("p1"), chat=FakeChat())
     await asyncio.sleep(0)
     co.submit(_msg("p2"), chat=FakeChat())
-    await asyncio.sleep(0.01)
+    await wait_until(lambda: flow.steered)
     assert flow.steered == ["p2"]
     flow.release()
-    await asyncio.sleep(0.03)
+    await wait_until(lambda: len(flow.batches) == 2)
     assert flow.batches == [["p1"], ["p2"]]  # not read: queued, and run as the next turn
     # A message with files, or a synthetic one, never joins: it queues.
     from dataclasses import replace
@@ -285,7 +285,7 @@ async def test_a_joined_message_the_turn_did_not_read_becomes_the_next_turn() ->
     co3.submit(replace(_msg("b2"), attachments=(Attachment(name="a.txt", path="/tmp/a.txt", mime="text/plain", size=1),)), chat=FakeChat())
     co3.submit(replace(_msg("b3"), synthetic=True), chat=FakeChat())
     flow2.release()
-    await asyncio.sleep(0.03)
+    await wait_until(lambda: len(flow2.batches) == 2)
     assert flow2.steered == [] and flow2.batches == [["b1"], ["b2", "b3"]]
     # A flow that will not take a message (another person's, say) says None: it queues for the next turn.
     class _Picky(SteeringFlow):
@@ -299,7 +299,7 @@ async def test_a_joined_message_the_turn_did_not_read_becomes_the_next_turn() ->
     co4.submit(replace(_msg("d2"), user_id="u2"), chat=FakeChat())
     await asyncio.sleep(0.01)
     picky.release()
-    await asyncio.sleep(0.03)
+    await wait_until(lambda: len(picky.batches) == 2)
     assert picky.steered == [] and picky.batches == [["d1"], ["d2"]]
 
 
@@ -312,8 +312,8 @@ async def test_messages_that_joined_and_were_never_read_all_run_once_the_turn_en
     co.submit(_msg("p1"), chat=FakeChat())
     await asyncio.sleep(0)
     co.submit(_msg("p2"), chat=FakeChat())  # joins; the turn will not read it
-    await asyncio.sleep(0.01)
+    await wait_until(lambda: flow.steered)
     flow.release()
     co.submit(_msg("p3"), chat=FakeChat())  # arrives as the turn ends
-    await asyncio.sleep(0.03)
+    await wait_until(lambda: sum(len(b) for b in flow.batches[1:]) == 2)
     assert flow.batches[0] == ["p1"] and sorted(m for b in flow.batches[1:] for m in b) == ["p2", "p3"]

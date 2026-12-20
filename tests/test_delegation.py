@@ -107,6 +107,7 @@ from crucible.store.base import (
 from crucible.store.sql import SqlStore, sqlite_url
 from crucible.tools.base import CAP_DELEGATION, CAP_READ_LATER, ToolContext, ToolError
 from crucible.turns import TurnRegistry
+from tests.conftest import wait_until
 from tests.fakes.fake_chat import FakeChat
 
 AGENTS = StaticDirectory([
@@ -858,7 +859,7 @@ async def test_a_trusted_agent_is_asked_with_no_card_as_the_person_with_what_the
         assert message.event is None  # the task alone: context is the default
         assert message.turn.nobody_waits is False  # somebody waits in the asker's turn, so in the task's
         waiting = asyncio.ensure_future(svc.await_answers("assistant", rsid, [task_id]))
-        await asyncio.sleep(0.01)
+        await wait_until(lambda: clock.paused)
         assert clock.paused == [f"+{rsid}"]  # the asker's turn waits on another agent, not on its model
         release.set()
         views = await waiting

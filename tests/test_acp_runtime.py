@@ -63,7 +63,7 @@ class _Directory:
 
 
 @asynccontextmanager
-async def _tool_server(port: int, book: SessionProofBook) -> AsyncIterator[ToolDoor]:
+async def _tool_server(book: SessionProofBook) -> AsyncIterator[ToolDoor]:
     """The engine's HTTP door with one tool for the assistant, proofs checked:
     the door the agent's profile names."""
     server = ToolServer(
@@ -72,11 +72,11 @@ async def _tool_server(port: int, book: SessionProofBook) -> AsyncIterator[ToolD
             directory=_Directory(),  # type: ignore[arg-type]
             admins={}, allowlists={"assistant": frozenset({"whoami"})},
         ),
-        tokens={"tok-assistant": "assistant"}, port=port, session_proofs=book,
+        tokens={"tok-assistant": "assistant"}, port=0, session_proofs=book,
     )
     await server.start()
     try:
-        yield ToolDoor(url=f"http://127.0.0.1:{port}", token="tok-assistant")
+        yield ToolDoor(url=f"http://127.0.0.1:{server.port}", token="tok-assistant")
     finally:
         await server.stop()
 
@@ -301,13 +301,17 @@ async def test_a_fresh_process_resumes_the_remembered_session(tmp_path: Path) ->
     try:
         await runtime.run_stateful(profile, "assistant--c1", "one")
         assert runtime.has_memory("assistant", "assistant--c1") and runtime.memory_updated_at("assistant", "assistant--c1") is not None
-        assert await runtime.drop_agent_sessions("assistant") == 1
+        # Dropping the session ends the process and keeps the memory.
+        assert await runtime.drop_session("assistant", "assistant--c1") is True
+        assert runtime.stats().alive == 0 and runtime.has_memory("assistant", "assistant--c1")
+        assert await runtime.drop_session("assistant", "assistant--c1") is False
         result = await runtime.run_stateful(profile, "assistant--c1", "two")
     finally:
         await runtime.close()
     assert result.text == "echo: two"
     [opened] = _noted(log, "new_session")
     [resumed] = _noted(log, "resume_session")
+    assert not _noted(log, "delete_session")
     assert resumed["sessionId"] == opened["sessionId"] and resumed["systemPrompt"]["mode"] == "override"
     # The adapter's options travel with the resume too, or it runs on its defaults.
     assert resumed["meta"] == opened["meta"] and resumed["meta"]["claudeCode"]["options"]["tools"]
@@ -333,7 +337,7 @@ async def test_a_session_that_cannot_be_resumed_starts_afresh(tmp_path: Path) ->
 async def test_an_engine_tool_is_called_at_the_tool_server_as_the_conversation(tmp_path: Path) -> None:
     book = SessionProofBook()
     events: list[Any] = []
-    async with _tool_server(8644, book) as door:
+    async with _tool_server(book) as door:
         runtime, log = _runtime(tmp_path, session_proofs=book)
         profile = _profile(tmp_path, tool_door=door)
         try:
@@ -476,7 +480,7 @@ async def test_without_steering_a_message_cannot_join(tmp_path: Path) -> None:
     runtime, log = _runtime(tmp_path)
     profile = _profile(tmp_path)
     try:
-        turn = asyncio.create_task(runtime.run_stateful(profile, "assistant--c1", "sleep 1"))
+        turn = asyncio.create_task(runtime.run_stateful(profile, "assistant--c1", "sleep 0.5"))
         await _wait_for(log, "prompt")
         assert await runtime.join_turn("assistant--c1", "and this too") is False
         result = await turn
@@ -520,22 +524,6 @@ async def test_reset_deletes_the_session_on_the_adapters_side_and_the_note(tmp_p
         await runtime.close()
     first, second = _noted(log, "new_session")
     assert first["sessionId"] != second["sessionId"] and not _noted(log, "resume_session")
-
-
-async def test_dropping_a_session_ends_the_process_and_the_next_turn_resumes_it(tmp_path: Path) -> None:
-    runtime, log = _runtime(tmp_path)
-    profile = _profile(tmp_path)
-    try:
-        await runtime.run_stateful(profile, "assistant--c1", "one")
-        assert await runtime.drop_session("assistant", "assistant--c1") is True
-        assert runtime.stats().alive == 0 and runtime.has_memory("assistant", "assistant--c1")
-        assert await runtime.drop_session("assistant", "assistant--c1") is False
-        await runtime.run_stateful(profile, "assistant--c1", "two")
-    finally:
-        await runtime.close()
-    [opened] = _noted(log, "new_session")
-    assert [e["sessionId"] for e in _noted(log, "resume_session")] == [opened["sessionId"]]
-    assert not _noted(log, "delete_session")
 
 
 async def test_reset_of_a_conversation_whose_session_is_not_live_opens_one_to_delete_it(tmp_path: Path) -> None:
@@ -728,11 +716,11 @@ async def test_a_question_the_model_asks_is_put_to_the_person_and_answered(tmp_p
 async def test_the_turn_s_clock_stands_while_the_person_answers(tmp_path: Path) -> None:
     class _Slow(_Person):
         async def request(self, runtime_session_id: str, req: UiRequest) -> UiOutcome:
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(0.8)  # past the turn's timeout
             return await super().request(runtime_session_id, req)
 
     runtime, _ = _runtime(tmp_path, ui_bridge=_Slow(UiOutcome(value="Postgres")))
-    profile = _profile(tmp_path, tools=("ask_user_confirm",), timeout=1.0)
+    profile = _profile(tmp_path, tools=("ask_user_confirm",), timeout=0.5)
     try:
         result = await runtime.run_stateful(profile, "assistant--c1", _ask(_WHICH_DB))
     finally:

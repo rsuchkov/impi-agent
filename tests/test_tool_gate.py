@@ -194,7 +194,7 @@ class Rig:
     clock: FakeClock
 
 
-async def _rig(tmp_path: Path, port: int, *, gated: bool = True, **over) -> Rig:
+async def _rig(tmp_path: Path, *, gated: bool = True, **over) -> Rig:
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     record, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM)
     poster = FakePoster()
@@ -213,6 +213,7 @@ async def _rig(tmp_path: Path, port: int, *, gated: bool = True, **over) -> Rig:
         events=over.pop("events", None),
         turns=over.pop("turns", None),
         call_grant_ttl_s=over.pop("call_grant_ttl_s", 86400),
+        **({"clock": over.pop("gate_clock")} if "gate_clock" in over else {}),
     )
     dangerous, plain = Dangerous(), Harmless()
     clock = FakeClock()
@@ -227,11 +228,11 @@ async def _rig(tmp_path: Path, port: int, *, gated: bool = True, **over) -> Rig:
             clock=clock,
         ),
         tokens={"secret-tok": "assistant"},
-        port=port,
+        port=0,
     )
     await server.start()
     return Rig(
-        server, store, poster, approvals, dangerous, plain, record.runtime_session_id, port, clock
+        server, store, poster, approvals, dangerous, plain, record.runtime_session_id, server.port, clock
     )
 
 
@@ -274,7 +275,7 @@ async def _close(rig: Rig) -> None:
 async def test_a_call_that_skips_the_runtime_is_still_asked_about(tmp_path: Path) -> None:
     """The whole point: this request never went through the extension, and it
     still has to wait for a human."""
-    rig = await _rig(tmp_path, 8541)
+    rig = await _rig(tmp_path)
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
         await _answer(rig, ANSWER_ONCE)
@@ -287,7 +288,7 @@ async def test_a_call_that_skips_the_runtime_is_still_asked_about(tmp_path: Path
 
 
 async def test_a_refusal_means_the_tool_does_not_run(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8542)
+    rig = await _rig(tmp_path)
     try:
         pending = asyncio.create_task(_call_told(rig, "dangerous"))
         await _answer(rig, ANSWER_DENY)
@@ -302,7 +303,7 @@ async def test_nobody_answering_is_a_refusal_the_model_can_tell_from_a_no(tmp_pa
     """Silence refuses the call, like a no — but the model is told it was
     silence: a person who is away may still be asked when they are back, a
     person who said no may not."""
-    rig = await _rig(tmp_path, 8543, timeout_s=0.05)
+    rig = await _rig(tmp_path, timeout_s=0.05)
     try:
         status, told = await _call_told(rig, "dangerous")
         assert status == 403
@@ -324,7 +325,7 @@ async def test_nobody_answering_is_a_refusal_the_model_can_tell_from_a_no(tmp_pa
 async def test_with_no_gate_a_confirmed_tool_is_refused_not_run(tmp_path: Path) -> None:
     """Fail closed. A composition with no way to ask cannot answer yes on a
     human's behalf."""
-    rig = await _rig(tmp_path, 8544, gated=False)
+    rig = await _rig(tmp_path, gated=False)
     try:
         assert await _call(rig, "dangerous") == 403
         assert rig.tool.ran == 0
@@ -333,7 +334,7 @@ async def test_with_no_gate_a_confirmed_tool_is_refused_not_run(tmp_path: Path) 
 
 
 async def test_a_tool_that_needs_no_confirmation_is_not_gated(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8545)
+    rig = await _rig(tmp_path)
     try:
         assert await _call(rig, "harmless") == 200
         assert rig.plain.ran == 1
@@ -348,7 +349,7 @@ async def test_a_tool_that_needs_no_confirmation_is_not_gated(tmp_path: Path) ->
 async def test_the_card_shows_what_the_tool_says_the_call_would_do(tmp_path: Path) -> None:
     """The arguments are the model's account; the preview is the tool's — read
     from the system, with the current value beside the new one."""
-    rig = await _rig(tmp_path, 8553)
+    rig = await _rig(tmp_path)
     rig.tool.preview = CallPreview(
         title="move IPA-7 to another status",
         rows=(
@@ -374,7 +375,7 @@ async def test_the_card_shows_what_the_tool_says_the_call_would_do(tmp_path: Pat
 
 
 async def test_a_preview_that_fails_leaves_the_arguments_on_the_card(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8554)
+    rig = await _rig(tmp_path)
 
     async def boom(ctx, args):
         raise RuntimeError("the record could not be read")
@@ -407,7 +408,7 @@ async def _call_and_hang_up(rig: Rig, name: str, *, after: float) -> None:
 async def test_a_call_abandoned_while_waiting_cannot_be_approved_later(tmp_path: Path) -> None:
     """The model was told the call failed; a click after that must not run it —
     not now, not as a duplicate of the retry the model is about to make."""
-    rig = await _rig(tmp_path, 8552)
+    rig = await _rig(tmp_path)
     try:
         await _call_and_hang_up(rig, "dangerous", after=0.2)
         for _ in range(400):
@@ -435,7 +436,7 @@ async def test_the_turn_clock_is_paused_while_the_gate_waits(tmp_path: Path) -> 
     """A person deciding is not the runtime being stuck: the wait for the card
     is taken out of the turn's timeout — for exactly the session that is waiting,
     and only for as long as it waits."""
-    rig = await _rig(tmp_path, 8551)
+    rig = await _rig(tmp_path)
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
         for _ in range(400):
@@ -457,7 +458,7 @@ async def test_the_turn_clock_is_paused_while_the_gate_waits(tmp_path: Path) -> 
 
 
 async def test_a_window_stops_the_next_call_from_asking(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8546)
+    rig = await _rig(tmp_path)
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
         await _answer(rig, "grant:900")
@@ -474,7 +475,7 @@ async def test_a_window_stops_the_next_call_from_asking(tmp_path: Path) -> None:
 
 
 async def test_the_window_is_capped_however_it_was_asked_for(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8547, max_grant_s=300)
+    rig = await _rig(tmp_path, max_grant_s=300)
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
         card = await _answer(rig, "grant:86400")
@@ -491,7 +492,7 @@ async def test_a_window_belongs_to_the_conversation_it_was_opened_in(tmp_path: P
     """The people who were asked are the people the window covers. Another
     conversation of the same agent — someone else talking to it, who saw no
     card — is asked afresh."""
-    rig = await _rig(tmp_path, 8550, timeout_s=0.05)
+    rig = await _rig(tmp_path, timeout_s=0.05)
     other, _ = await rig.store.get_or_create("assistant", "dm2", "dm2", KIND_DM)
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
@@ -514,7 +515,7 @@ async def test_a_window_of_another_kind_does_not_open_a_tool(tmp_path: Path) -> 
     """Every kind shares one table, so this is worth pinning: a window some other
     consumer opened over the name `dangerous` — a secret, say — must not let the
     tool `dangerous` run."""
-    rig = await _rig(tmp_path, 8548, timeout_s=0.05)
+    rig = await _rig(tmp_path, timeout_s=0.05)
     try:
         from crucible.store.base import ApprovalGrant
 
@@ -540,7 +541,7 @@ async def test_a_conversation_that_names_no_person_may_be_answered_by_anyone_in_
 ) -> None:
     """A record that never had a user — nobody's message to address the card
     to — leaves the question to whoever is watching."""
-    rig = await _rig(tmp_path, 8549)  # the record names no last user
+    rig = await _rig(tmp_path)  # the record names no last user
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
         for _ in range(400):
@@ -555,7 +556,7 @@ async def test_a_conversation_that_names_no_person_may_be_answered_by_anyone_in_
 
 
 async def test_the_card_names_the_agent_and_the_tool(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8550)
+    rig = await _rig(tmp_path)
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
         card = await _answer(rig, ANSWER_ONCE)
@@ -626,7 +627,7 @@ def test_promising_a_gate_and_not_wiring_one_is_a_composition_error(tmp_path: Pa
 async def test_a_refusal_for_want_of_anyone_to_ask_is_filed_under_the_same_scope(
     tmp_path: Path,
 ) -> None:
-    rig = await _rig(tmp_path, 8555)
+    rig = await _rig(tmp_path)
     try:
         # A session the store does not know: nowhere to post, nobody to ask —
         # and the model is told that, not that somebody said no.
@@ -646,7 +647,7 @@ async def test_the_gate_asks_with_the_card_as_data(tmp_path: Path) -> None:
     for, the facts, the deadline — and each channel draws it its own way."""
     from datetime import datetime, timedelta, timezone
 
-    rig = await _rig(tmp_path, 8556, timeout_s=90.0)
+    rig = await _rig(tmp_path, timeout_s=90.0)
     rig.tool.preview = CallPreview("move IPA-7", (PreviewRow("Status", "Done", before="Open"),), danger=True)
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
@@ -667,7 +668,7 @@ async def test_the_gate_asks_with_the_card_as_data(tmp_path: Path) -> None:
 async def test_the_verdict_rewrites_the_card_with_its_facts_kept(tmp_path: Path) -> None:
     """The card is the history: what was allowed, for what, with the rows a
     person decided by still on it — and no buttons."""
-    rig = await _rig(tmp_path, 8557)
+    rig = await _rig(tmp_path)
     rig.tool.preview = CallPreview("move IPA-7", (PreviewRow("Status", "Done", before="Open"),))
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
@@ -687,7 +688,7 @@ async def test_the_verdict_rewrites_the_card_with_its_facts_kept(tmp_path: Path)
 async def test_a_tool_with_a_display_name_is_named_by_it_and_keeps_its_id_as_a_row(tmp_path: Path) -> None:
     """A person reads "Add a comment", not an identifier; the operator and the
     audit still get the id."""
-    rig = await _rig(tmp_path, 8558, timeout_s=0.05)
+    rig = await _rig(tmp_path, timeout_s=0.05)
     rig.tool.display_name = "Add a comment"  # pyright: ignore[reportAttributeAccessIssue]
     rig.tool.preview = CallPreview("comment on IPA-7", ())
     try:
@@ -753,7 +754,7 @@ async def _asked(rig: Rig) -> str:
 async def test_the_person_who_asked_the_agent_is_the_one_who_may_answer(tmp_path: Path) -> None:
     """In a shared channel the stranger who talked the model into a call must
     not be the one who approves it."""
-    rig = await _rig(tmp_path, 8561)
+    rig = await _rig(tmp_path)
     await rig.store.touch("assistant", "dm1", "uid-asker")
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
@@ -767,7 +768,7 @@ async def test_the_person_who_asked_the_agent_is_the_one_who_may_answer(tmp_path
 
 
 async def test_named_approvers_replace_the_asker(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8562, approvers=("uid-lead", "uid-ops"))
+    rig = await _rig(tmp_path, approvers=("uid-lead", "uid-ops"))
     await rig.store.touch("assistant", "dm1", "uid-asker")
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
@@ -784,7 +785,7 @@ async def test_a_gateway_may_ask_who_may_answer_before_showing_the_card(tmp_path
     """``may_answer`` judges a person as ``resolve`` will judge their click:
     named approvers or anyone when nobody is named — and nothing once the
     question is over."""
-    rig = await _rig(tmp_path, 8565, approvers=("uid-lead",))
+    rig = await _rig(tmp_path, approvers=("uid-lead",))
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
         token = await _asked(rig)
@@ -808,7 +809,7 @@ async def test_a_gate_that_never_asked_says_why_and_the_model_does_not_retry(tmp
         async def confirm(self, agent, tool, args, *, runtime_session_id, preview=None, display_name="", grantable=True):
             return NotAsked("third write this turn without a question in between")
 
-    rig = await _rig(tmp_path, 8559)
+    rig = await _rig(tmp_path)
     rig.server._runner._tool_gate = Budget()  # the composition's choice of gate
     try:
         status, told = await _call_told(rig, "dangerous")
@@ -823,7 +824,7 @@ async def test_a_previews_verbatim_block_reaches_the_card_whole(tmp_path: Path) 
     """A tool that shows a script asks the person to read it as written: the
     preview's block goes to the card as its block, uncut — not as a row, and
     not trimmed the way raw arguments are."""
-    rig = await _rig(tmp_path, 8560, timeout_s=90.0)
+    rig = await _rig(tmp_path, timeout_s=90.0)
     script = "\n".join(f"line {i}: issue.update(x)" for i in range(400))
     rig.tool.preview = CallPreview(
         "run a script on IPA-7", (PreviewRow("Issue", "IPA-7"),), danger=True,
@@ -854,7 +855,7 @@ async def test_the_card_is_posted_in_every_gateway_and_the_first_answer_closes_t
     from crucible.store.base import GatewayAddress
 
     slack = FakePoster()
-    rig = await _rig(tmp_path, 8562, by_gateway={"slack": slack})
+    rig = await _rig(tmp_path, by_gateway={"slack": slack})
     try:
         await rig.store.set_gateway_address(
             "assistant", "dm1", "mattermost", GatewayAddress("dm1", "dm1", KIND_DM)
@@ -888,7 +889,7 @@ async def test_the_asker_is_named_as_a_person_so_a_click_from_another_gateway_co
         def key(self, gateway: str, user_id: str) -> str:
             return {("mattermost", CLICKER): "roman", ("slack", "U0123"): "roman"}.get((gateway, user_id), user_id)
 
-    rig = await _rig(tmp_path, 8564, people=_People())
+    rig = await _rig(tmp_path, people=_People())
     try:
         await rig.store.get_or_create("assistant", "dm1", "dm1", KIND_DM, user_id=CLICKER, gateway="mattermost")  # the asker, on Mattermost
         pending = asyncio.create_task(_call(rig, "dangerous"))
@@ -921,7 +922,7 @@ async def test_on_a_tasks_turn_the_approver_is_the_person_on_the_gateway_they_ca
 
     turns = TurnRegistry()
     telemetry = _Telemetry()
-    rig = await _rig(tmp_path, 8566, people=_People(), turns=turns, telemetry=telemetry)
+    rig = await _rig(tmp_path, people=_People(), turns=turns, telemetry=telemetry)
     try:
         await rig.store.get_or_create("assistant", "dm1", "dm1", KIND_DM, user_id="U0123", gateway="trusted-delegation")
         async with turns.bind(rig.session, TurnScope(turn_id="t", attributes={ON_BEHALF_OF_GATEWAY_ATTRIBUTE: "slack"})):
@@ -957,7 +958,7 @@ async def test_on_a_trusted_tasks_turn_the_card_and_the_wait_are_the_askers_conv
         asker="assistant", asker_session_id="assistant--asker", to="jira", poster=slack, ref=slack_ref,  # type: ignore[arg-type]
         elsewhere=((panel, panel_ref),),  # type: ignore[arg-type]
     ))
-    rig = await _rig(tmp_path, 8569, by_gateway={"trusted-delegation": TrustedDelegationChatClient(links, keeps=False)})
+    rig = await _rig(tmp_path, by_gateway={"trusted-delegation": TrustedDelegationChatClient(links, keeps=False)})
     try:
         await rig.store.get_or_create("assistant", "dm1", "dm1", KIND_DM, gateway="trusted-delegation")
         pending = asyncio.create_task(_call(rig, "dangerous"))
@@ -972,7 +973,7 @@ async def test_on_a_trusted_tasks_turn_the_card_and_the_wait_are_the_askers_conv
 
 
 async def test_a_cards_token_names_the_replica_that_asked(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8563, replica_id="a1")
+    rig = await _rig(tmp_path, replica_id="a1")
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
         card = await _answer(rig, ANSWER_ONCE)
@@ -989,7 +990,7 @@ async def test_the_card_is_posted_where_the_conversation_last_spoke(tmp_path: Pa
     from crucible.store.base import GatewayAddress
 
     slack = FakePoster()
-    rig = await _rig(tmp_path, 8561, by_gateway={"slack": slack})
+    rig = await _rig(tmp_path, by_gateway={"slack": slack})
     try:
         await rig.store.set_gateway_address("assistant", "dm1", "slack", GatewayAddress("C9", "1700.1", KIND_THREAD))
         await rig.store.get_or_create("assistant", "dm1", "dm1", KIND_DM, gateway="slack")
@@ -1020,7 +1021,7 @@ async def test_every_card_is_told_with_how_it_ended_and_how_long_it_waited(tmp_p
     from crucible.ports.telemetry import CardAnswered
 
     telemetry = _Telemetry()
-    rig = await _rig(tmp_path, 8566, telemetry=telemetry)
+    rig = await _rig(tmp_path, telemetry=telemetry)
     try:
         pending = asyncio.create_task(_call(rig, "dangerous"))
         await _answer(rig, ANSWER_ONCE)
@@ -1047,7 +1048,7 @@ async def test_the_card_is_posted_in_the_thread_the_turn_answers_in_on_the_gatew
     from crucible.turns import TurnRegistry
 
     slack, turns = FakePoster(), TurnRegistry()
-    rig = await _rig(tmp_path, 8563, by_gateway={"slack": slack}, places=turns)
+    rig = await _rig(tmp_path, by_gateway={"slack": slack}, places=turns)
     try:
         await rig.store.set_gateway_address("assistant", "dm1", "mattermost", GatewayAddress("dm1", "dm1", KIND_DM))
         await rig.store.set_gateway_address("assistant", "dm1", "slack", GatewayAddress("D9", "D9", KIND_DM))
@@ -1074,7 +1075,7 @@ async def test_the_gate_tells_the_turn_its_call_waits_on_the_person(tmp_path: Pa
 
     turns = TurnRegistry()
     told: list[object] = []
-    rig = await _rig(tmp_path, 8564, events=turns)
+    rig = await _rig(tmp_path, events=turns)
     try:
         async with turns.bind(rig.session, None, events=told.append):
             pending = asyncio.create_task(_call(rig, "dangerous"))
@@ -1103,7 +1104,7 @@ async def _answer_on(poster: FakePoster, rig: Rig, value: str) -> None:
 
 async def test_the_gate_tells_the_conversations_view_the_agent_waits_and_goes_on(tmp_path: Path) -> None:
     slack = ViewingPoster()
-    rig = await _rig(tmp_path, 8565, by_gateway={"slack": slack})
+    rig = await _rig(tmp_path, by_gateway={"slack": slack})
     try:
         await rig.store.get_or_create("assistant", "dm1", "dm1", KIND_DM, gateway="slack")
         pending = asyncio.create_task(_call(rig, "dangerous"))
@@ -1130,7 +1131,7 @@ async def test_the_gate_tells_the_conversations_view_the_agent_waits_and_goes_on
 
 async def test_a_wait_that_runs_out_resumes_the_session_too(tmp_path: Path) -> None:
     slack = ViewingPoster()
-    rig = await _rig(tmp_path, 8567, by_gateway={"slack": slack}, timeout_s=0.2)
+    rig = await _rig(tmp_path, by_gateway={"slack": slack}, timeout_s=0.2)
     try:
         await rig.store.get_or_create("assistant", "dm1", "dm1", KIND_DM, gateway="slack")
         assert await _call(rig, "dangerous") == 403  # nobody answered in time
@@ -1145,7 +1146,7 @@ async def test_a_view_that_cannot_be_told_costs_the_question_nothing(tmp_path: P
             raise OSError("network down")
 
     slack = BrokenView()
-    rig = await _rig(tmp_path, 8566, by_gateway={"slack": slack})
+    rig = await _rig(tmp_path, by_gateway={"slack": slack})
     try:
         await rig.store.get_or_create("assistant", "dm1", "dm1", KIND_DM, gateway="slack")
         pending = asyncio.create_task(_call(rig, "dangerous"))
@@ -1162,7 +1163,7 @@ async def test_a_copy_of_the_card_on_another_gateway_leaves_that_sessions_status
     from crucible.store.base import GatewayAddress
 
     slack = ViewingPoster()
-    rig = await _rig(tmp_path, 8568, by_gateway={"slack": slack})
+    rig = await _rig(tmp_path, by_gateway={"slack": slack})
     try:
         await rig.store.set_gateway_address("assistant", "dm1", "mattermost", GatewayAddress("dm1", "dm1", KIND_DM))
         await rig.store.set_gateway_address("assistant", "dm1", "slack", GatewayAddress("C9", "1700.1", "thread"))
@@ -1183,7 +1184,7 @@ async def test_the_turns_gateway_is_the_place_the_registry_names_not_where_the_r
     from crucible.turns import TurnRegistry
 
     slack, turns = ViewingPoster(), TurnRegistry()
-    rig = await _rig(tmp_path, 8569, by_gateway={"slack": slack}, places=turns)
+    rig = await _rig(tmp_path, by_gateway={"slack": slack}, places=turns)
     try:
         await rig.store.set_gateway_address("assistant", "dm1", "mattermost", GatewayAddress("dm1", "dm1", KIND_DM))
         await rig.store.set_gateway_address("assistant", "dm1", "slack", GatewayAddress("C9", "1700.1", "thread"))
@@ -1201,7 +1202,7 @@ async def test_a_tool_that_is_not_grantable_offers_no_window_and_honours_none(tm
     """A card that is the review of what leaves is answered for this call
     alone: no "allow for" to pick, and a window granted for the same scope by
     another route is not reused — every call is read."""
-    rig = await _rig(tmp_path, 8549)
+    rig = await _rig(tmp_path)
     try:
         rig.tool.grantable = False  # pyright: ignore[reportAttributeAccessIssue]
         pending = asyncio.create_task(_call(rig, "dangerous"))
@@ -1231,7 +1232,7 @@ async def test_a_gateway_may_have_a_grant_ceiling_of_its_own(tmp_path: Path) -> 
     from crucible.turns import TurnRegistry
 
     turns = TurnRegistry()
-    rig = await _rig(tmp_path, 8580, places=turns, max_grant_s=900, max_grant_s_by_gateway={"mcp": 0, "slack": 60})
+    rig = await _rig(tmp_path, places=turns, max_grant_s=900, max_grant_s_by_gateway={"mcp": 0, "slack": 60})
     try:
         # From Slack, its own, shorter ceiling: the window offered is capped, and opened.
         async with turns.bind(rig.session, None, place=TurnPlace("slack", "")):
@@ -1282,7 +1283,7 @@ async def test_in_a_turn_nobody_waits_in_no_card_is_raised_and_the_call_is_left_
     from crucible.turns import TurnRegistry
 
     turns = TurnRegistry()
-    rig = await _rig(tmp_path, 8590, turns=turns)
+    rig = await _rig(tmp_path, turns=turns)
     rig.tool.preview = CallPreview(title="move IPA-7 to Done", rows=(PreviewRow("Status", "Done", before="Open"),))
     scope = TurnScope(turn_id="step-1", nobody_waits=True)
     try:
@@ -1309,7 +1310,7 @@ async def test_a_card_nobody_answered_in_an_attended_turn_is_left_waiting_too(tm
     from crucible.turns import TurnRegistry
 
     turns = TurnRegistry()
-    rig = await _rig(tmp_path, 8591, turns=turns, timeout_s=0.05)
+    rig = await _rig(tmp_path, turns=turns, timeout_s=0.05)
     scope = TurnScope(turn_id="t-1")
     try:
         async with turns.bind(rig.session, scope):
@@ -1319,7 +1320,7 @@ async def test_a_card_nobody_answered_in_an_attended_turn_is_left_waiting_too(tm
     finally:
         await _close(rig)
     denied_scope = TurnScope(turn_id="t-2")
-    rig = await _rig(tmp_path / "b", 8592, turns=turns)
+    rig = await _rig(tmp_path / "b", turns=turns)
     try:
         async with turns.bind(rig.session, denied_scope):
             pending = asyncio.create_task(_call_with(rig, "dangerous", {"n": 1}))
@@ -1339,7 +1340,7 @@ async def test_a_granted_call_runs_once_without_a_card_and_is_used_up(tmp_path: 
 
     turns = TurnRegistry()
     telemetry = _Telemetry()
-    rig = await _rig(tmp_path, 8593, turns=turns, telemetry=telemetry)
+    rig = await _rig(tmp_path, turns=turns, telemetry=telemetry)
     gate = _gate_of(rig)
     try:
         grant = await gate.grant_call("assistant", "dm1", "dangerous", {"issue": "IPA-7", "to": "Done"}, granted_by="u-anna")
@@ -1370,7 +1371,7 @@ async def test_a_granted_call_matches_only_its_own_arguments_tool_and_conversati
     from crucible.turns import TurnRegistry
 
     turns = TurnRegistry()
-    rig = await _rig(tmp_path, 8594, turns=turns)
+    rig = await _rig(tmp_path, turns=turns)
     gate = _gate_of(rig)
     try:
         await gate.grant_call("assistant", "dm1", "dangerous", {"issue": "IPA-7"}, granted_by="u-anna")
@@ -1387,17 +1388,20 @@ async def test_a_granted_call_matches_only_its_own_arguments_tool_and_conversati
 
 
 async def test_a_granted_call_lapses_unused(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+
     from crucible.ports.turn import TurnScope
     from crucible.turns import TurnRegistry
 
     turns = TurnRegistry()
-    rig = await _rig(tmp_path, 8595, turns=turns, call_grant_ttl_s=1)
+    now = {"at": datetime.now(timezone.utc)}
+    rig = await _rig(tmp_path, turns=turns, call_grant_ttl_s=1, gate_clock=lambda: now["at"])
     gate = _gate_of(rig)
     try:
         await gate.grant_call("assistant", "dm1", "dangerous", {}, granted_by="u-anna")
         (grant,) = await rig.store.list_grants(now="2000-01-01T00:00:00+00:00")
         assert grant.kind == "tool_call"
-        await asyncio.sleep(1.1)
+        now["at"] += timedelta(seconds=2)  # two seconds on, as the gate reads the time, rather than waited out
         async with turns.bind(rig.session, TurnScope(turn_id="s", nobody_waits=True)):
             assert (await _call_with(rig, "dangerous", {}))[0] == 403
         assert rig.tool.ran == 0
@@ -1410,7 +1414,7 @@ async def test_a_granted_call_runs_in_an_attended_turn_too_and_even_where_no_win
 ) -> None:
     """A person read exactly this call: no card, whoever is in the turn, and
     a tool that honours no window is no exception — the grant is not one."""
-    rig = await _rig(tmp_path, 8596)
+    rig = await _rig(tmp_path)
     gate = _gate_of(rig)
     try:
         rig.tool.grantable = False  # pyright: ignore[reportAttributeAccessIssue]
@@ -1426,7 +1430,7 @@ async def test_a_granted_call_runs_in_an_attended_turn_too_and_even_where_no_win
 
 
 async def test_a_granted_call_needs_who_granted_it_and_arguments_that_are_json(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8597)
+    rig = await _rig(tmp_path)
     gate = _gate_of(rig)
     try:
         with pytest.raises(ValueError, match="granted_by"):

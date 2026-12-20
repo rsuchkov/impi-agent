@@ -26,7 +26,7 @@ STDIO_SERVER = str(Path(__file__).parent / "fakes" / "mcp_stdio_server.py")
 
 
 async def test_http_speaks_the_current_revision_with_metadata_in_the_body_and_the_headers() -> None:
-    server = FakeMcpHttp(8580, tools=[ECHO, WIPE, ASK])
+    server = FakeMcpHttp(tools=[ECHO, WIPE, ASK])
     await server.start()
     client = McpClient(HttpTransport(server.url, {"X-Team": "ops"}))
     try:
@@ -58,7 +58,7 @@ async def test_http_speaks_the_current_revision_with_metadata_in_the_body_and_th
 
 
 async def test_http_falls_back_to_the_handshake_for_a_legacy_server_and_keeps_its_session() -> None:
-    server = FakeMcpHttp(8581, era="legacy")
+    server = FakeMcpHttp(era="legacy")
     await server.start()
     client = McpClient(HttpTransport(server.url))
     try:
@@ -76,7 +76,7 @@ async def test_http_falls_back_to_the_handshake_for_a_legacy_server_and_keeps_it
 
 
 async def test_http_takes_the_version_a_modern_server_offers_or_says_none_is_shared() -> None:
-    older = FakeMcpHttp(8582, supported=("2025-11-25",))  # modern server that only speaks the handshake era
+    older = FakeMcpHttp(supported=("2025-11-25",))  # modern server that only speaks the handshake era
     await older.start()
     client = McpClient(HttpTransport(older.url))
     try:
@@ -86,7 +86,7 @@ async def test_http_takes_the_version_a_modern_server_offers_or_says_none_is_sha
     finally:
         await client.close()
         await older.stop()
-    newer = FakeMcpHttp(8583, supported=("2027-01-01",))
+    newer = FakeMcpHttp(supported=("2027-01-01",))
     await newer.start()
     client = McpClient(HttpTransport(newer.url))
     try:
@@ -101,7 +101,7 @@ async def test_http_takes_the_version_a_modern_server_offers_or_says_none_is_sha
 async def test_a_modern_servers_refusal_is_reported_not_taken_for_a_legacy_server() -> None:
     """A 400 with a modern error in it (a capability this client lacks) is the
     answer; only a 400 with no such error means the handshake era."""
-    server = FakeMcpHttp(8585, reject=-32021)
+    server = FakeMcpHttp(reject=-32021)
     await server.start()
     client = McpClient(HttpTransport(server.url))
     try:
@@ -115,7 +115,7 @@ async def test_a_modern_servers_refusal_is_reported_not_taken_for_a_legacy_serve
 
 
 async def test_http_reads_a_one_message_event_stream_and_refuses_a_refusal() -> None:
-    server = FakeMcpHttp(8584, sse=True, token="s3cret")
+    server = FakeMcpHttp(sse=True, token="s3cret")
     await server.start()
     try:
         client = McpClient(HttpTransport(server.url, {"Authorization": "Bearer s3cret"}))
@@ -181,7 +181,7 @@ async def test_a_stdio_server_that_cannot_start_or_died_is_said_so() -> None:
 
 
 async def test_the_client_keeps_the_listings_ttl_and_hears_a_servers_notification() -> None:
-    http = FakeMcpHttp(8594, ttl_ms=90_000)
+    http = FakeMcpHttp(ttl_ms=90_000)
     await http.start()
     client = McpClient(HttpTransport(http.url))
     try:
@@ -219,7 +219,7 @@ async def test_an_error_says_whether_the_request_left() -> None:
     assert caught.value.code == UNREACHABLE and caught.value.sent is False
     await closed.close()
 
-    slow = FakeMcpHttp(8596, delay_s=0.5)
+    slow = FakeMcpHttp(hold_calls=True)  # takes the call, answers only when stopped
     await slow.start()
     client = McpClient(HttpTransport(slow.url, timeout_s=0.1))
     try:
@@ -235,9 +235,12 @@ async def test_an_error_says_whether_the_request_left() -> None:
         await missing.list_tools()
     assert caught.value.sent is False
     await missing.close()
+    # The silent server is asked its era first, for no longer than its
+    # transport's own timeout: not the probe's 5 s.
     quiet = McpClient(StdioTransport(sys.executable, ["-c", "import time; time.sleep(5)"], timeout_s=0.2))
     with pytest.raises(McpError) as caught:
-        await quiet.list_tools()
+        async with asyncio.timeout(3):
+            await quiet.list_tools()
     assert caught.value.code == UNREACHABLE and caught.value.sent is True  # written, never answered
     await quiet.close()
 
@@ -245,7 +248,7 @@ async def test_an_error_says_whether_the_request_left() -> None:
 async def test_a_refused_call_carries_the_status_the_server_answered() -> None:
     """A 401 is what ends a person's connection; the tool can only act on it
     when the transport says which status it was."""
-    locked = FakeMcpHttp(8597, token="right")
+    locked = FakeMcpHttp(token="right")
     await locked.start()
     client = McpClient(HttpTransport(locked.url, {"Authorization": "Bearer wrong"}))
     try:

@@ -288,7 +288,7 @@ async def test_a_built_service_acts_for_the_chat_user_of_the_agent_asking(
     configs = {"assistant": MM, "helper": MM, "idle": None}
     connections = build_connections(
         _settings(tmp_path, connections_keys=new_sealing_key(), connections_public_url="https://e.example.com",
-                  connections_host="127.0.0.1", connections_port=8620),
+                  connections_host="127.0.0.1", connections_port=0),
         Both(), configs, {"helper": chat}.get,  # type: ignore[arg-type]
     )
     assert connections is not None
@@ -332,7 +332,7 @@ async def test_a_built_service_acts_for_the_chat_user_of_the_agent_asking(
     await connections.callback.start()  # where the settings put it
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.get("http://127.0.0.1:8620/oauth/callback") as resp:
+            async with session.get(f"http://127.0.0.1:{connections.callback.port}/oauth/callback") as resp:
                 assert resp.status == 400
     finally:
         await connections.callback.stop()

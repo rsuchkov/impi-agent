@@ -454,35 +454,12 @@ def test_the_model_proxys_upstreams_are_read_per_connections_provider(monkeypatc
     assert _settings(dotenv_path="/dev/null", model_proxy_enabled=False).tools.model_proxy_enabled is False
 
 
-def test_the_slack_reply_format_is_blocks_unless_the_old_text_way_is_asked(monkeypatch) -> None:
-    import pytest
-
-    assert _settings(dotenv_path="/dev/null").slack_reply_format == "blocks"
-    monkeypatch.setenv("SLACK_REPLY_FORMAT", "Text")
-    assert _settings(dotenv_path="/dev/null").slack_reply_format == "text"
-    monkeypatch.setenv("SLACK_REPLY_FORMAT", "cards")
-    with pytest.raises(ValueError, match="blocks or text"):
-        _settings(dotenv_path="/dev/null")
-
-
-def test_the_runtimes_knobs_are_read_by_their_new_names_and_the_old_are_signposted(monkeypatch, tmp_path) -> None:
+def test_the_runtimes_knobs_are_read_by_their_new_names(monkeypatch) -> None:
     monkeypatch.setenv("RUNTIME_SESSION_IDLE_TTL", "5")
-    monkeypatch.setenv("PI_SESSION_IDLE_TTL", "7")  # the old name: not read, said
-    monkeypatch.setenv("PI_TIMEOUT", "1")
-    env = tmp_path / ".env"
-    env.write_text("PI_ACQUIRE_TIMEOUT_S=9\n", encoding="utf-8")
-    settings = _settings(dotenv_path=str(env))
+    monkeypatch.setenv("PI_TIMEOUT", "1")  # a name from before v0.62.0: not read
+    settings = _settings(dotenv_path="/dev/null")
     assert settings.runtime_session_idle_ttl == 5.0
-    assert settings.runtime_timeout == 180.0 and settings.runtime_acquire_timeout_s == 120.0
-    assert settings.renamed_settings_in_environment() == [
-        ("PI_TIMEOUT", "RUNTIME_TIMEOUT"),
-        ("PI_SESSION_IDLE_TTL", "RUNTIME_SESSION_IDLE_TTL"),
-        ("PI_ACQUIRE_TIMEOUT_S", "RUNTIME_ACQUIRE_TIMEOUT_S"),
-    ]
-    assert _settings(dotenv_path="/dev/null").renamed_settings_in_environment() == [
-        ("PI_TIMEOUT", "RUNTIME_TIMEOUT"),
-        ("PI_SESSION_IDLE_TTL", "RUNTIME_SESSION_IDLE_TTL"),
-    ]
+    assert settings.runtime_timeout == 180.0
 
 
 def test_memory_lives_under_sessions_and_the_former_directory_is_named_only_by_default() -> None:

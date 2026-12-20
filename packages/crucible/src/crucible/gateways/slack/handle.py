@@ -2,8 +2,6 @@
 module only when an agent is given the Slack gateway, so Bolt and the SDK
 (``crucible[slack]``) are imported by nobody else."""
 
-import logging
-
 from slack_bolt.async_app import AsyncApp
 
 from crucible.gateways.handle import (
@@ -15,24 +13,15 @@ from crucible.gateways.handle import (
 from crucible.gateways.slack import PROMPT_HINT
 from crucible.gateways.slack.client import SlackChatClient
 from crucible.gateways.slack.gateway import SlackGateway
-from crucible.gateways.slack.reply import REPLY_TEXT
 from crucible.ports.chat.flow import MessageSink
 from crucible.ports.chat.gateway import DM_REPLIES_THREAD, Gateway
 from crucible.tools.base import CAP_EPHEMERAL
 
-logger = logging.getLogger(__name__)
-
 
 def gateway_handle(agent: str, config: GatewayConfig, collaborators: PlatformCollaborators) -> GatewayHandle:
     app = collaborators.slack_apps.get(agent) or AsyncApp(token=config.slack_bot_token)
-    if config.slack_reply_format == REPLY_TEXT:
-        logger.warning(
-            "agent %s: SLACK_REPLY_FORMAT=text posts replies the way before blocks; the setting is "
-            "deprecated and goes in a later release", agent,
-        )
     chat = SlackChatClient(
         app.client, max_post_chars=config.max_post_chars, agent_sessions=config.slack_agent_sessions,
-        reply_format=config.slack_reply_format,
     )
 
     def create_gateway(sink: MessageSink) -> Gateway:

@@ -8,15 +8,16 @@ from crucible.runtimes.common.limits import TurnLimits
 from crucible.runtimes.pi.errors import PiProcessError, PiTimeout
 from crucible.runtimes.pi.protocol import PiEvent
 from crucible.runtimes.pi.session import PiRpcSession
+from tests.conftest import wait_until
 from tests.fakes.fake_transport import FakeTransport
 
 
-async def _wait_until(predicate, timeout: float = 1.0) -> None:
-    async def _poll() -> None:
-        while not predicate():
-            await asyncio.sleep(0.005)
-
-    await asyncio.wait_for(_poll(), timeout=timeout)
+@pytest.fixture(autouse=True)
+def _limits_read_often(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn's limits are re-read every half second in production; here
+    often enough that a test given a short limit is not kept waiting for the
+    next reading."""
+    monkeypatch.setattr("crucible.runtimes.common.limits.POLL_INTERVAL", 0.02)
 
 
 def _normal_turn_reactor(transport: FakeTransport, *, text: str = "Answer", tools=()):
@@ -137,17 +138,6 @@ async def test_follow_up_uses_follow_up_command() -> None:
     assert transport.sent_types() == ["prompt", "follow_up"]
 
 
-async def test_timeout_aborts_and_raises() -> None:
-    transport = FakeTransport()  # no reactor -> no agent_end ever
-    session = PiRpcSession(transport)
-    session.start()
-
-    with pytest.raises(PiTimeout):
-        await session.prompt("stuck", limits=TurnLimits(timeout=0.05))
-
-    assert "abort" in transport.sent_types()
-
-
 async def test_session_is_poisoned_after_timeout() -> None:
     # A late agent_end from the aborted turn could complete the NEXT turn, so
     # after a timeout every subsequent turn must be refused.
@@ -157,6 +147,7 @@ async def test_session_is_poisoned_after_timeout() -> None:
 
     with pytest.raises(PiTimeout):
         await session.prompt("stuck", limits=TurnLimits(timeout=0.05))
+    assert "abort" in transport.sent_types()
 
     with pytest.raises(PiProcessError, match="poisoned"):
         await session.prompt("next", limits=TurnLimits(timeout=1.0))
@@ -216,20 +207,6 @@ async def test_llm_error_raises_process_error() -> None:
         await session.prompt("hi", limits=TurnLimits(timeout=1.0))
 
 
-async def test_process_exit_raises_process_error() -> None:
-    transport = FakeTransport()
-
-    def react(command: dict) -> None:
-        transport.eof()  # process dies mid-turn
-
-    transport._reactor = react
-    session = PiRpcSession(transport)
-    session.start()
-
-    with pytest.raises(PiProcessError):
-        await session.prompt("boom", limits=TurnLimits(timeout=1.0))
-
-
 async def test_response_failure_raises_process_error() -> None:
     transport = FakeTransport()
 
@@ -260,7 +237,7 @@ async def test_extension_ui_request_allows_allowlisted_tool() -> None:
     transport.emit(
         {"type": "extension_ui_request", "id": "u1", "method": "confirm", "toolName": "list_agents"}
     )
-    await _wait_until(lambda: len(transport.sent) >= 1)
+    await wait_until(lambda: len(transport.sent) >= 1)
 
     reply = transport.last_sent()
     assert reply["type"] == "extension_ui_response"
@@ -276,7 +253,7 @@ async def test_extension_ui_request_denies_unknown_tool() -> None:
     transport.emit(
         {"type": "extension_ui_request", "id": "u2", "method": "confirm", "toolName": "write"}
     )
-    await _wait_until(lambda: len(transport.sent) >= 1)
+    await wait_until(lambda: len(transport.sent) >= 1)
 
     reply = transport.last_sent()
     assert reply["confirmed"] is False
@@ -317,7 +294,7 @@ async def test_ui_request_routes_to_bridge_confirm() -> None:
 
     transport.emit({"type": "extension_ui_request", "id": "u1", "method": "confirm",
                     "title": "Create channel?", "message": "proceed?"})
-    await _wait_until(lambda: len(transport.sent) >= 1)
+    await wait_until(lambda: len(transport.sent) >= 1)
 
     assert transport.last_sent() == {"type": "extension_ui_response", "id": "u1", "confirmed": True}
     assert bridge.calls == [(
@@ -335,7 +312,7 @@ async def test_ui_request_routes_to_bridge_select() -> None:
 
     transport.emit({"type": "extension_ui_request", "id": "u2", "method": "select",
                     "title": "Pick", "options": ["A", "B", "C"]})
-    await _wait_until(lambda: len(transport.sent) >= 1)
+    await wait_until(lambda: len(transport.sent) >= 1)
 
     assert transport.last_sent() == {"type": "extension_ui_response", "id": "u2", "value": "B"}
     assert bridge.calls[0][1].options == ("A", "B", "C")
@@ -350,7 +327,7 @@ async def test_ui_request_bridge_cancelled_sends_only_cancelled() -> None:
     session.start()
 
     transport.emit({"type": "extension_ui_request", "id": "u3", "method": "confirm", "title": "?"})
-    await _wait_until(lambda: len(transport.sent) >= 1)
+    await wait_until(lambda: len(transport.sent) >= 1)
 
     assert transport.last_sent() == {"type": "extension_ui_response", "id": "u3", "cancelled": True}
 
@@ -361,7 +338,7 @@ async def test_ui_request_bridge_failure_defaults_to_cancelled() -> None:
     session.start()
 
     transport.emit({"type": "extension_ui_request", "id": "u4", "method": "confirm", "title": "?"})
-    await _wait_until(lambda: len(transport.sent) >= 1)
+    await wait_until(lambda: len(transport.sent) >= 1)
 
     assert transport.last_sent()["cancelled"] is True
 
@@ -400,27 +377,6 @@ async def test_turn_timeout_pauses_while_bridge_awaits_human(monkeypatch) -> Non
         await turn
 
 
-async def test_pause_clock_holds_the_timeout_until_the_last_waiter_leaves(monkeypatch) -> None:
-    """The pause the tool server takes while its gate waits — reentrant, because
-    the bridge may be waiting on the same person at the same time, and the
-    clock must not restart when the inner of two waits ends."""
-    from crucible.runtimes.common import limits as limits_module
-
-    monkeypatch.setattr(limits_module, "POLL_INTERVAL", 0.02)
-    transport = FakeTransport()  # never answers
-    session = PiRpcSession(transport)
-    session.start()
-
-    turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=0.1)))
-    async with session.pause_clock():
-        async with session.pause_clock():
-            await asyncio.sleep(0.2)
-        await asyncio.sleep(0.2)  # the inner wait ended; the outer still holds
-        assert not turn.done()
-    with pytest.raises(PiTimeout):  # nobody waiting: the timeout resumes and fires
-        await turn
-
-
 async def test_cancel_interrupts_the_turn_and_keeps_the_session_usable() -> None:
     transport = FakeTransport()
 
@@ -439,7 +395,7 @@ async def test_cancel_interrupts_the_turn_and_keeps_the_session_usable() -> None
     session = PiRpcSession(transport)
     session.start()
     turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=5.0)))
-    await _wait_until(lambda: "prompt" in transport.sent_types())
+    await wait_until(lambda: "prompt" in transport.sent_types())
 
     assert await session.cancel(timeout=1.0) is True
     assert "abort" in transport.sent_types()
@@ -455,7 +411,7 @@ async def test_cancel_says_so_when_the_runtime_does_not_end_the_turn() -> None:
     session = PiRpcSession(transport)
     session.start()
     turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=5.0)))
-    await _wait_until(lambda: "prompt" in transport.sent_types())
+    await wait_until(lambda: "prompt" in transport.sent_types())
 
     assert await session.cancel(timeout=0.05) is False
     assert not turn.done()
@@ -472,19 +428,6 @@ async def test_cancel_with_no_turn_in_flight_does_nothing() -> None:
     assert transport.sent == []
 
 
-async def test_close_fails_in_flight_turn() -> None:
-    transport = FakeTransport()  # never answers
-    session = PiRpcSession(transport)
-    session.start()
-
-    task = asyncio.ensure_future(session.prompt("hang", limits=TurnLimits(timeout=5.0)))
-    await asyncio.sleep(0.02)
-    await session.close()
-
-    with pytest.raises(PiProcessError):
-        await task
-
-
 async def test_busy_reflects_in_flight_turn() -> None:
     transport = FakeTransport()
     session = PiRpcSession(transport)
@@ -492,8 +435,7 @@ async def test_busy_reflects_in_flight_turn() -> None:
 
     assert not session.busy
     task = asyncio.ensure_future(session.prompt("hang", limits=TurnLimits(timeout=5.0)))
-    await asyncio.sleep(0.02)
-    assert session.busy
+    await wait_until(lambda: session.busy)
     await session.close()
     with pytest.raises(PiProcessError):
         await task
@@ -573,7 +515,7 @@ async def test_cancel_of_a_turn_on_a_dead_process_does_not_raise() -> None:
     session = PiRpcSession(transport)
     session.start()
     turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=5.0)))
-    await _wait_until(lambda: "prompt" in transport.sent_types())
+    await wait_until(lambda: "prompt" in transport.sent_types())
     transport.closed = True  # stdin is gone: an abort cannot be delivered
 
     assert await session.cancel(timeout=0.05) is False  # said, not raised
@@ -617,7 +559,7 @@ async def test_an_abort_the_session_asked_for_is_a_cancelled_turn_however_it_is_
 
     transport._reactor = react
     turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=2.0)))
-    await asyncio.sleep(0.01)
+    await wait_until(lambda: transport.sent)  # the prompt is out: there is a turn to abort
     await session.abort()
     result = await turn
     assert result.stop_reason == "aborted" and result.text == ""
@@ -783,7 +725,8 @@ async def test_a_process_gone_after_its_run_ended_still_answers() -> None:
     session = PiRpcSession(transport)
     session.start()
     turn = asyncio.ensure_future(session.prompt("hi", limits=TurnLimits(timeout=5.0)))
-    await asyncio.sleep(0.05)
+    # The run ended (its agent_end read), and only the settling is still to come.
+    await wait_until(lambda: session._turn is not None and session._turn.last_agent_end is not None)  # noqa: SLF001
     await session.close()
     assert (await turn).text == "kept"
 
@@ -940,7 +883,7 @@ async def test_a_process_that_says_nothing_is_stalled_unless_a_tool_is_running()
     session = PiRpcSession(transport)
     session.start()
     with pytest.raises(PiTimeout) as ended:
-        await session.prompt("hi", limits=TurnLimits(timeout=0.7, idle_timeout=0.1))
+        await session.prompt("hi", limits=TurnLimits(timeout=0.4, idle_timeout=0.1))
     assert not isinstance(ended.value, PiStalled)  # the ceiling, not the watchdog
 
     # And a process that keeps talking — deltas of text or reasoning — is at
@@ -949,8 +892,8 @@ async def test_a_process_that_says_nothing_is_stalled_unless_a_tool_is_running()
 
     async def keep_talking() -> None:
         transport.emit({"type": "agent_start"})
-        for _ in range(12):
-            await asyncio.sleep(0.05)
+        for _ in range(8):  # twice the stall clock in all, a quarter of it between events
+            await asyncio.sleep(0.04)
             transport.emit({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "…"}})
         transport.emit({"type": "message_update", "assistantMessageEvent": {"type": "text_end", "content": "done"}})
         transport.emit({"type": "agent_end", "messages": []})
@@ -959,7 +902,7 @@ async def test_a_process_that_says_nothing_is_stalled_unless_a_tool_is_running()
     transport._reactor = lambda command: (asyncio.ensure_future(keep_talking()) if command.get("type") == "prompt" else None)
     session = PiRpcSession(transport)
     session.start()
-    assert (await session.prompt("hi", limits=TurnLimits(timeout=5.0, idle_timeout=0.2))).text == "done"
+    assert (await session.prompt("hi", limits=TurnLimits(timeout=5.0, idle_timeout=0.16))).text == "done"
 
 
 async def test_each_answer_of_the_model_crosses_the_port_with_what_it_cost() -> None:
@@ -1092,8 +1035,9 @@ async def test_what_the_model_wrote_before_reading_the_message_is_its_answer_to_
     transport._reactor = react
     session = PiRpcSession(transport)
     session.start()
-    turn = asyncio.ensure_future(session.prompt("Count to 60", limits=TurnLimits(timeout=5.0, wrap_up_after=0.3), on_event=seen.append))
-    await asyncio.sleep(0.5)  # past the wrap-up time: the note went once, the run goes on
+    turn = asyncio.ensure_future(session.prompt("Count to 60", limits=TurnLimits(timeout=5.0, wrap_up_after=0.1), on_event=seen.append))
+    await wait_until(lambda: notes >= 1)  # past the wrap-up time: the note went once, the run goes on
+    await asyncio.sleep(0.05)  # a few more readings of the clocks: still once
     assert notes == 1
     before = asyncio.get_running_loop().time()
     assert await session.steer("Stop and say BYE") is True
@@ -1170,7 +1114,7 @@ async def test_a_message_the_run_ended_without_reading_is_taken_back_out_of_the_
         await asyncio.sleep(0.005)
     assert await session.steer("Now say BYE") is True
     result = await turn
-    await asyncio.sleep(0.01)  # the clear goes out as the turn ends, not awaited by it
+    await wait_until(lambda: "clear_queue" in transport.sent_types())  # it goes out as the turn ends, not awaited by it
     assert result.text == "HELLO" and result.unread == ("Now say BYE",)
     assert transport.sent_types() == ["prompt", "steer", "clear_queue"]
     assert await session.steer("after the turn") is False

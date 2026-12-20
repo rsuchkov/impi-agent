@@ -26,6 +26,7 @@ from crucible.tools.registry import ToolRegistry
 from crucible.tools.runner import ToolRunner
 from crucible.tools.server import ToolServer
 from crucible.turns import TurnRegistry
+from tests.conftest import serve_app
 from tests.test_tools import AGENTS, FakeDirectory
 
 HEADERS = {"X-Tool-Token": "tok", "X-Runtime-Session": "assistant--conv", "Authorization": "Bearer the-proof"}
@@ -38,6 +39,7 @@ class _Upstream:
     status: int = 200
     seen: list = None  # type: ignore[assignment]
     runner: web.AppRunner | None = None
+    port: int = 0  # the system's choice, once started
 
     def __post_init__(self) -> None:
         self.seen = []
@@ -53,12 +55,10 @@ class _Upstream:
         await response.write_eof()
         return response
 
-    async def start(self, port: int) -> None:
+    async def start(self) -> None:
         app = web.Application()
         app.router.add_route("*", "/{tail:.*}", self.handle)
-        self.runner = web.AppRunner(app)
-        await self.runner.setup()
-        await web.TCPSite(self.runner, "127.0.0.1", port).start()
+        self.runner, self.port = await serve_app(app)
 
     async def stop(self) -> None:
         assert self.runner is not None
@@ -91,7 +91,7 @@ class _Access:
         return None
 
 
-async def _server(port: int, proxy: ModelProxy, access: _Access, *, turns: TurnRegistry, proofs: SessionProofBook | None = None) -> ToolServer:
+async def _server(proxy: ModelProxy, access: _Access, *, turns: TurnRegistry, proofs: SessionProofBook | None = None) -> ToolServer:
     async def resolver(agent: str, rsid: str):
         if rsid == "assistant--shared":
             return SessionConversation("C2", "u-7", kind="channel", direct=False, gateway="mattermost")
@@ -108,7 +108,7 @@ async def _server(port: int, proxy: ModelProxy, access: _Access, *, turns: TurnR
             turns=turns,
         ),
         tokens={"tok": "assistant"},
-        port=port,  # type: ignore[arg-type]
+        port=0,
         conversation_resolver=resolver,  # type: ignore[arg-type]
         connections=lambda a, u, g, t: access if u else None,  # type: ignore[arg-type]
         turns=turns,
@@ -121,14 +121,14 @@ async def _server(port: int, proxy: ModelProxy, access: _Access, *, turns: TurnR
 
 async def test_a_model_call_is_signed_with_the_persons_account_and_streamed_back() -> None:
     upstream = _Upstream()
-    await upstream.start(8611)
+    await upstream.start()
     access = _Access()
     turns = TurnRegistry()
-    proxy = ModelProxy({"openai": ModelUpstream("http://127.0.0.1:8611/v1")})
-    server = await _server(8612, proxy, access, turns=turns)
+    proxy = ModelProxy({"openai": ModelUpstream(f"http://127.0.0.1:{upstream.port}/v1")})
+    server = await _server(proxy, access, turns=turns)
     try:
         async with turns.bind("assistant--conv", TurnScope(turn_id="t1", credential="connection:openai")), aiohttp.ClientSession() as s:
-            async with s.post("http://127.0.0.1:8612/models/openai/responses?stream=true", json={"model": "gpt-5"}, headers=HEADERS) as resp:
+            async with s.post(f"http://127.0.0.1:{server.port}/models/openai/responses?stream=true", json={"model": "gpt-5"}, headers=HEADERS) as resp:
                 assert resp.status == 200 and resp.headers["Content-Type"] == "text/event-stream"
                 assert await resp.read() == b"data: one\n\ndata: two\n\n"
         ((method, path, headers, body),) = upstream.seen
@@ -144,15 +144,15 @@ async def test_a_model_call_is_signed_with_the_persons_account_and_streamed_back
 
 async def test_a_token_the_provider_refuses_ends_that_connection_and_asks_for_it() -> None:
     upstream = _Upstream(status=401)
-    await upstream.start(8613)
+    await upstream.start()
     access = _Access()
     turns = TurnRegistry()
-    proxy = ModelProxy({"anthropic": ModelUpstream("http://127.0.0.1:8613", auth="x-api-key")})
-    server = await _server(8614, proxy, access, turns=turns)
+    proxy = ModelProxy({"anthropic": ModelUpstream(f"http://127.0.0.1:{upstream.port}", auth="x-api-key")})
+    server = await _server(proxy, access, turns=turns)
     try:
         scope = TurnScope(turn_id="t1", credential="connection:anthropic")
         async with turns.bind("assistant--conv", scope), aiohttp.ClientSession() as s:
-            async with s.post("http://127.0.0.1:8614/models/anthropic/v1/messages", json={}, headers=HEADERS) as resp:
+            async with s.post(f"http://127.0.0.1:{server.port}/models/anthropic/v1/messages", json={}, headers=HEADERS) as resp:
                 assert resp.status == 401
         ((_, _, headers, _),) = upstream.seen
         assert headers["x-api-key"] == "sk-person" and "Authorization" not in headers
@@ -168,13 +168,13 @@ async def test_the_proxys_refusals(monkeypatch) -> None:
     proofs = SessionProofBook()
     proxy = ModelProxy({"openai": ModelUpstream("http://127.0.0.1:1")})
     access = _Access(connected=False)
-    server = await _server(8615, proxy, access, turns=turns, proofs=proofs)
+    server = await _server(proxy, access, turns=turns, proofs=proofs)
     proof = proofs.issue("assistant--conv")
     proven = {**HEADERS, "X-Session-Proof": proof}
     try:
         async with aiohttp.ClientSession() as s:
             async def call(path: str, headers: dict) -> tuple[int, dict]:
-                url = yarl.URL(f"http://127.0.0.1:8615{path}", encoded=True)  # as written, dots and all
+                url = yarl.URL(f"http://127.0.0.1:{server.port}{path}", encoded=True)  # as written, dots and all
                 async with s.post(url, json={}, headers=headers) as resp:
                     return resp.status, await resp.json()
 

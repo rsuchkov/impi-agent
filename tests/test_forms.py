@@ -82,7 +82,7 @@ class SinkSpy:
 
 
 async def _server(
-    port: int, store, poster, handlers=None
+    store, poster, handlers=None
 ) -> tuple[InteractionsServer, SinkSpy]:
     spy = SinkSpy()
     dispatcher = InteractionDispatcher(
@@ -93,7 +93,7 @@ async def _server(
     )
     server = InteractionsServer(
         dispatcher, MattermostCallbackCodec(), presence_of(poster),
-        host="127.0.0.1", port=port, dialog_submit_url="http://x/dialog",
+        host="127.0.0.1", port=0, dialog_submit_url="http://x/dialog",
     )
     await server.start()
     return server, spy
@@ -109,12 +109,12 @@ async def _post_form(store, poster) -> str:
 async def test_open_click_opens_dialog_with_trigger(tmp_path: Path) -> None:
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
-    server, _spy = await _server(8481, store, poster)
+    server, _spy = await _server(store, poster)
     try:
         token = await _post_form(store, poster)
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8481/interact",
+                f"http://127.0.0.1:{server.port}/interact",
                 json={"trigger_id": "trg-123", "context": {"form": token}},
             ) as resp:
                 assert resp.status == 200
@@ -132,12 +132,12 @@ async def test_open_click_opens_dialog_with_trigger(tmp_path: Path) -> None:
 async def test_dialog_submission_feeds_back_and_consumes(tmp_path: Path) -> None:
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
-    server, spy = await _server(8482, store, poster)
+    server, spy = await _server(store, poster)
     try:
         token = await _post_form(store, poster)
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8482/dialog",
+                f"http://127.0.0.1:{server.port}/dialog",
                 json={"type": "dialog_submission", "state": token, "cancelled": False,
                       "user_id": "u", "submission": {
                           "summary": "crash", "details": "", "prio": "high", "urgent": True}},
@@ -160,12 +160,12 @@ async def test_dialog_submission_feeds_back_and_consumes(tmp_path: Path) -> None
 async def test_dialog_cancel_keeps_the_form_open_for_a_second_try(tmp_path: Path) -> None:
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
-    server, spy = await _server(8483, store, poster)
+    server, spy = await _server(store, poster)
     try:
         token = await _post_form(store, poster)
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8483/dialog",
+                f"http://127.0.0.1:{server.port}/dialog",
                 json={"type": "dialog_submission", "state": token, "cancelled": True,
                       "submission": {}},
             ) as resp:
@@ -222,7 +222,7 @@ async def test_submission_resolves_people_and_channels(tmp_path: Path) -> None:
     )
     server = InteractionsServer(
         dispatcher, MattermostCallbackCodec(), presence_of(poster),
-        host="127.0.0.1", port=8484, dialog_submit_url="http://x/dialog",
+        host="127.0.0.1", port=0, dialog_submit_url="http://x/dialog",
     )
     await server.start()
     try:
@@ -241,7 +241,7 @@ async def test_submission_resolves_people_and_channels(tmp_path: Path) -> None:
 
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8484/dialog",
+                f"http://127.0.0.1:{server.port}/dialog",
                 json={"state": token, "cancelled": False, "user_id": "u", "submission": {
                     "who": "u-1", "team": "u-1,u-2", "where": "c-77",
                     "tags": "a, b", "urgent": True}},
@@ -270,7 +270,7 @@ async def test_unresolvable_id_degrades_to_the_raw_value(tmp_path: Path) -> None
     )
     server = InteractionsServer(
         dispatcher, MattermostCallbackCodec(), presence_of(poster),
-        host="127.0.0.1", port=8485, dialog_submit_url="http://x/dialog",
+        host="127.0.0.1", port=0, dialog_submit_url="http://x/dialog",
     )
     await server.start()
     try:
@@ -282,7 +282,7 @@ async def test_unresolvable_id_degrades_to_the_raw_value(tmp_path: Path) -> None
 
         async with aiohttp.ClientSession() as s:
             async with s.post(
-                "http://127.0.0.1:8485/dialog",
+                f"http://127.0.0.1:{server.port}/dialog",
                 json={"state": token, "cancelled": False, "user_id": "u",
                       "submission": {"where": "c-unknown"}},
             ) as resp:
@@ -343,10 +343,10 @@ async def test_a_form_names_the_handler_that_answers_it(tmp_path: Path) -> None:
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     handler = SpyHandler()
-    server, spy = await _server(8486, store, poster, handlers=_handlers("ops", handler))
+    server, spy = await _server(store, poster, handlers=_handlers("ops", handler))
     try:
         token = await _post_handled_form(store, poster, "ops")
-        await _submit(8486, token, {"summary": "crash", "prio": "high"})
+        await _submit(server.port, token, {"summary": "crash", "prio": "high"})
 
         assert handler.seen == [(token, {"summary": "crash", "prio": "high"}, "u")]
         assert spy.submitted == []  # nothing was fed into the conversation
@@ -363,10 +363,10 @@ async def test_a_form_with_no_handler_takes_the_agent_path(tmp_path: Path) -> No
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     handler = SpyHandler()
-    server, spy = await _server(8487, store, poster, handlers=_handlers("ops", handler))
+    server, spy = await _server(store, poster, handlers=_handlers("ops", handler))
     try:
         token = await _post_form(store, poster)
-        await _submit(8487, token, {"summary": "crash", "prio": "high"})
+        await _submit(server.port, token, {"summary": "crash", "prio": "high"})
 
         assert handler.seen == []  # never consulted
         assert len(spy.submitted) == 1
@@ -384,11 +384,11 @@ async def test_a_handler_that_fails_does_not_hand_the_values_on(tmp_path: Path) 
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
     server, spy = await _server(
-        8488, store, poster, handlers=_handlers("ops", SpyHandler(explodes=True))
+        store, poster, handlers=_handlers("ops", SpyHandler(explodes=True))
     )
     try:
         token = await _post_handled_form(store, poster, "ops")
-        await _submit(8488, token, {"summary": "crash"})
+        await _submit(server.port, token, {"summary": "crash"})
 
         assert spy.submitted == []
         assert poster.retracted == []
@@ -402,10 +402,10 @@ async def test_a_form_naming_an_unregistered_handler_is_dropped(tmp_path: Path) 
     rather than to whoever happens to be listening."""
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     poster = FakePoster()
-    server, spy = await _server(8489, store, poster, handlers=FormHandlers())
+    server, spy = await _server(store, poster, handlers=FormHandlers())
     try:
         token = await _post_handled_form(store, poster, "nobody-registered-this")
-        await _submit(8489, token, {"summary": "crash"})
+        await _submit(server.port, token, {"summary": "crash"})
 
         assert spy.submitted == []
         assert poster.retracted == []
@@ -431,11 +431,11 @@ async def test_a_form_opened_in_a_direct_message_answered_in_a_thread_puts_its_b
         token = poster.posted[0][2][0].context["form"]
         record = await store.get_form(token)
         assert record is not None and record.thread_root_id == "p1"  # so the submission resumes there
-        server, spy = await _server(8484, store, poster)
+        server, spy = await _server(store, poster)
         try:
             async with aiohttp.ClientSession() as s:
                 async with s.post(
-                    "http://127.0.0.1:8484/dialog",
+                    f"http://127.0.0.1:{server.port}/dialog",
                     json={"type": "dialog_submission", "state": token, "cancelled": False, "user_id": "u",
                           "submission": {"summary": "crash", "details": "", "prio": "high", "urgent": True}},
                 ) as resp:

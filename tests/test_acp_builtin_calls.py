@@ -177,9 +177,9 @@ async def test_with_nobody_to_ask_the_call_is_refused(tmp_path: Path) -> None:
 
 
 async def test_the_turns_clock_stands_while_the_person_reads_the_card(tmp_path: Path) -> None:
-    person = _Person(ConfirmOutcome.ALLOWED, delay=1.5)
+    person = _Person(ConfirmOutcome.ALLOWED, delay=0.8)  # past the turn's timeout
     runtime, _ = _runtime(tmp_path, builtin_confirmation=person)
-    profile = _profile(tmp_path, tools=("bash",), builtins_to_confirm=("bash",), timeout=1.0)
+    profile = _profile(tmp_path, tools=("bash",), builtins_to_confirm=("bash",), timeout=0.5)
     try:
         async with asyncio.timeout(TURN_BOUND_S):
             result = await runtime.run_stateful(profile, "assistant--c1", "run builtin Bash")
@@ -251,19 +251,6 @@ async def test_a_codex_move_shows_both_files_though_its_diff_names_one(tmp_path:
     preview = builtin_preview(call)
     assert preview is not None and preview.danger is True
     assert preview.rows == (PreviewRow("File", str(target)), PreviewRow(UNSHOWN_FILE_ROW, str(source)))
-
-
-async def test_a_write_refused_whatever_the_allowlist_is_refused_without_asking(tmp_path: Path) -> None:
-    person = _Person(ConfirmOutcome.ALLOWED)
-    runtime, log = _codex_runtime(tmp_path, builtin_confirmation=person)
-    try:
-        async with asyncio.timeout(TURN_BOUND_S):
-            # A write that names no file it touches: refused before anybody is asked.
-            result = await runtime.run_stateful(_codex_profile(tmp_path, builtins_to_confirm=("edit",)), "assistant--c1", "codex edit-unnamed")
-    finally:
-        await runtime.close()
-    assert person.asked == [] and result.stop_reason == "cancelled"
-    assert [e["outcome"]["optionId"] for e in _noted(log, "permission")] == ["cancel"]
 
 
 async def test_a_codex_subagents_write_is_asked_about_the_same_way(tmp_path: Path) -> None:

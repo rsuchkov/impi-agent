@@ -187,8 +187,9 @@ To add your own agent (its profile, tools, and personality), see
 | `make run-bg` | run in the background, logging to `data/logs/engine.log` |
 | `make stop` | signal the engine to stop and sweep orphaned `pi` children |
 | `make reload` | hot-reload agent profiles (re-read every `agent.yaml`; idle processes pick up `SYSTEM.md` and skills) |
-| `make test` | run the test suite |
-| `make lint` | ruff + import-linter (layer boundaries) + pyright |
+| `make test` | run the test suite, in parallel (a worker per core) |
+| `make test-serial` | the same suite in one process, every test named: for chasing a failure |
+| `make lint` | ruff + import-linter (layer boundaries) + the text checks in `scripts/` + pyright |
 | `make installer-lint` | shellcheck + syntax check for the installer scripts |
 | `make installer-test` | bats unit tests for the installer libraries |
 | `make relay-lint` / `make relay-test` | `go vet` + tests for the browser relay (skipped without Go) |

@@ -117,8 +117,8 @@ def test_a_task_can_be_handed_on_wherever_a_card_can_be_answered() -> None:
     from crucible.gateways.ws import WsHub
     from crucible.tools.base import CAP_DELEGATION, CAP_FORMS, CAP_WIDGETS
 
-    ws = WsHub("127.0.0.1", 8498, {"one": ("tok", None)}, directory=Directory())  # type: ignore[arg-type]
-    http = HttpHub("127.0.0.1", 8499, TokenCallers({"portal": ("tok", None)}), directory=Directory())  # type: ignore[arg-type]
+    ws = WsHub("127.0.0.1", 0, {"one": ("tok", None)}, directory=Directory())  # type: ignore[arg-type]
+    http = HttpHub("127.0.0.1", 0, TokenCallers({"portal": ("tok", None)}), directory=Directory())  # type: ignore[arg-type]
     factory = GatewayFactory(directory=Directory(), loop_guard=LoopGuard(), dispatcher=None, ws_hub=ws, http_hub=http)  # type: ignore[arg-type]
     # The engine carries the task, so a caller's panel may hand one on — the card is a journal event there.
     http_handle = factory.create("assistant", GatewayConfig(kind="http"))
@@ -131,18 +131,3 @@ def test_a_task_can_be_handed_on_wherever_a_card_can_be_answered() -> None:
     assert ws_handle.follower is ws_handle.chat and http_handle.follower is None
 
 
-async def test_the_reply_format_reaches_the_slack_client_and_the_text_way_is_said_to_be_deprecated(caplog) -> None:
-    from crucible.gateways.slack.reply import REPLY_TEXT
-
-    factory = _factory()
-    with caplog.at_level("WARNING"):
-        handle = factory.create("assistant", GatewayConfig(
-            kind="slack", slack_bot_token="xoxb-fake", slack_app_token="xapp-fake", slack_reply_format=REPLY_TEXT,
-        ))
-    assert handle is not None and handle.chat._reply_format == REPLY_TEXT  # type: ignore[attr-defined]
-    assert any("SLACK_REPLY_FORMAT=text" in r.message and "deprecated" in r.message for r in caplog.records)
-    gateway = handle.create_gateway(FakeSink())
-    await gateway.stop()
-    default = factory.create("scribe", GatewayConfig(kind="slack", slack_bot_token="xoxb-s", slack_app_token="xapp-fake"))
-    assert default is not None and default.chat._reply_format == "blocks"  # type: ignore[attr-defined]
-    await default.create_gateway(FakeSink()).stop()

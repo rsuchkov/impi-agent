@@ -1,9 +1,20 @@
-.PHONY: install test test-mongo test-postgres test-mysql run run-bg stop reload lint relay-lint relay-test installer-lint installer-test e2e-install pi-lock acp-lock
+.PHONY: install test test-serial extension-test test-mongo test-postgres test-mysql run run-bg stop reload lint relay-lint relay-test installer-lint installer-test e2e-install pi-lock acp-lock
 
 install:
 	uv sync
 
+# In parallel, one worker per core (pytest-xdist): a test that binds a server
+# asks the system for a port (port 0, then .port), so workers never collide —
+# `make lint` refuses a fixed one. worksteal: a worker that runs dry takes tests
+# queued on a busy one, since the slow tests sit together in a few files. -q
+# because -v lines from many workers interleave into noise; a failure still
+# prints in full.
 test: extension-test
+	uv run pytest -n auto --dist worksteal -q
+
+# The same suite in one process, in file order, with every test named: for
+# chasing a failure, or a test that passes alone and fails beside another.
+test-serial: extension-test
 	uv run pytest -v
 
 # The runtime extensions' own tests (TypeScript, run by Node's type stripping).
@@ -13,7 +24,8 @@ extension-test:
 # The store conformance suite against a real Mongo. `make test` covers SQLite
 # only, on purpose: the tests here are offline, and the claim protocol rests on
 # atomicity a fake would agree with for the wrong reason. Needs the `mongo`
-# extra installed (`uv sync --extra mongo`).
+# extra installed (`uv sync --extra mongo`). These suites run in one process,
+# unlike `make test`: every test shares the one server.
 MONGO_TEST_PORT ?= 27077
 CONTAINER_RUNTIME ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo docker)
 test-mongo:
@@ -110,6 +122,7 @@ lint:
 	uv run python scripts/check_names.py
 	uv run python scripts/check_runtimes.py
 	uv run python scripts/check_facades.py
+	uv run python scripts/check_test_ports.py
 	uv run pyright
 
 # The browser relay is Go, so it sits outside ruff/pyright/pytest. The image

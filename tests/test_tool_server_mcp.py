@@ -50,7 +50,7 @@ class _Telemetry:
 
 
 @asynccontextmanager
-async def _serving(port: int, book: SessionProofBook, telemetry: _Telemetry) -> AsyncIterator[str]:
+async def _serving(book: SessionProofBook, telemetry: _Telemetry) -> AsyncIterator[str]:
     server = ToolServer(
         ToolRunner(
             ToolRegistry((_Whoami(), _Refuses())),  # type: ignore[arg-type]
@@ -62,12 +62,12 @@ async def _serving(port: int, book: SessionProofBook, telemetry: _Telemetry) -> 
             telemetry=telemetry,
         ),
         tokens={"tok": "assistant"},
-        port=port,
+        port=0,
         session_proofs=book,
     )
     await server.start()
     try:
-        yield f"http://127.0.0.1:{port}"
+        yield f"http://127.0.0.1:{server.port}"
     finally:
         await server.stop()
 
@@ -85,10 +85,11 @@ def _versioned(**params: Any) -> dict[str, Any]:
 
 async def test_a_model_speaking_mcp_discovers_lists_and_calls_through_the_door() -> None:
     book, telemetry = SessionProofBook(), _Telemetry()
-    door_a = ToolDoor(url="http://127.0.0.1:8641", token="tok")
-    headers_a = {**door_a.headers("assistant--a", book.issue("assistant--a")), "MCP-Protocol-Version": VERSION}
-    headers_b = {**door_a.headers("assistant--b", book.issue("assistant--b")), "MCP-Protocol-Version": VERSION}
-    async with _serving(8641, book, telemetry), aiohttp.ClientSession() as http:
+    async with _serving(book, telemetry) as url, aiohttp.ClientSession() as http:
+        door_a = ToolDoor(url=url, token="tok")
+        headers_a = {**door_a.headers("assistant--a", book.issue("assistant--a")), "MCP-Protocol-Version": VERSION}
+        headers_b = {**door_a.headers("assistant--b", book.issue("assistant--b")), "MCP-Protocol-Version": VERSION}
+
         async def ask(body: dict[str, Any], headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
             async with http.post(door_a.mcp_url, json=body, headers=headers) as resp:
                 return resp.status, await resp.json()
@@ -128,7 +129,7 @@ async def test_the_door_refuses_a_caller_it_cannot_place_before_anything_runs() 
     proof_a = book.issue("assistant--a")
     book.issue("assistant--b")
     call = _rpc("tools/call", **_versioned(name="whoami"))
-    async with _serving(8642, book, telemetry) as url, aiohttp.ClientSession() as http:
+    async with _serving(book, telemetry) as url, aiohttp.ClientSession() as http:
         async def ask(body: dict[str, Any], headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
             async with http.post(f"{url}/mcp", json=body, headers={"MCP-Protocol-Version": VERSION, **headers}) as resp:
                 return resp.status, await resp.json()
@@ -157,9 +158,10 @@ async def test_the_door_refuses_a_caller_it_cannot_place_before_anything_runs() 
 
 async def test_a_request_of_another_revision_or_shape_is_told_what_this_server_speaks() -> None:
     book, telemetry = SessionProofBook(), _Telemetry()
-    door = ToolDoor(url="http://127.0.0.1:8643", token="tok")
-    placed = door.headers("assistant--a", book.issue("assistant--a"))
-    async with _serving(8643, book, telemetry), aiohttp.ClientSession() as http:
+    async with _serving(book, telemetry) as url, aiohttp.ClientSession() as http:
+        door = ToolDoor(url=url, token="tok")
+        placed = door.headers("assistant--a", book.issue("assistant--a"))
+
         async def ask(body: Any, headers: dict[str, str] | None = None) -> tuple[int, Any]:
             async with http.post(door.mcp_url, json=body, headers={**placed, **(headers or {})}) as resp:
                 return resp.status, (await resp.json() if resp.status != 202 else None)

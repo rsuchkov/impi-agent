@@ -111,10 +111,10 @@ SERVICES = {"portal": ("tok-portal", None), "narrow": ("tok-narrow", ("scribe",)
 AUTH = {"Authorization": "Bearer tok-portal", "X-User-Id": "u-7", "X-Username": "alice"}
 
 
-def _hub(port: int, **kw) -> tuple[HttpHub, FakeSink]:
+def _hub(**kw) -> tuple[HttpHub, FakeSink]:
     sink = FakeSink(kw.pop("script", _reply))
     hub = HttpHub(
-        "127.0.0.1", port, TokenCallers(SERVICES), directory=FakeDirectory(), max_wait_s=0.2, **kw
+        "127.0.0.1", 0, TokenCallers(SERVICES), directory=FakeDirectory(), max_wait_s=0.2, **kw
     )
     hub.register_agent("helper", sink, HttpChatClient(hub.turns, "helper"))
     return hub, sink
@@ -156,13 +156,13 @@ MESSAGES = "/v1/agents/helper/conversations/c1/messages"
 
 
 async def test_a_message_becomes_a_turn_whose_journal_the_client_reads() -> None:
-    hub, sink = _hub(8480)
+    hub, sink = _hub()
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, started = await _post(s, 8480, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            status, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
             assert status == 202 and started["cursor"] == 0 and started["conversationId"] == "c1"
-            events, final = await _drain(s, 8480, started["turnId"])
+            events, final = await _drain(s, hub.port, started["turnId"])
             assert [e["type"] for e in events] == ["turn.started", "message", "turn.finished"]
             assert events[1]["text"] == "you said: hi" and events[1]["format"] == "markdown"
             assert events[2]["outcome"] == "replied" and final == STATUS_DONE
@@ -177,9 +177,9 @@ async def test_a_message_becomes_a_turn_whose_journal_the_client_reads() -> None
             assert abs(datetime.now(timezone.utc) - msg.timestamp) < timedelta(seconds=5)
 
             # Over: the conversation has no active turn, and the journal still answers.
-            _, conv = await _get(s, 8480, "/v1/agents/helper/conversations/c1")
+            _, conv = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
             assert conv == {"conversationId": "c1", "activeTurn": None, "pendingCards": [], "pendingNotices": []}
-            _, again = await _events(s, 8480, started["turnId"], after=3)
+            _, again = await _events(s, hub.port, started["turnId"], after=3)
             assert again["events"] == [] and again["cursor"] == 3 and again["status"] == STATUS_DONE
     finally:
         await hub.stop()
@@ -192,31 +192,31 @@ async def test_busy_is_explicit_and_a_retry_is_the_same_turn() -> None:
         await release.wait()
         return TurnOutcome.ACTED
 
-    hub, _ = _hub(8481, script=slow)
+    hub, _ = _hub(script=slow)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, first = await _post(s, 8481, MESSAGES, {"clientMessageId": "m1", "text": "one"})
+            status, first = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "one"})
             assert status == 202
             # The same client message again: not a second turn.
-            status, retry = await _post(s, 8481, MESSAGES, {"clientMessageId": "m1", "text": "one"})
+            status, retry = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "one"})
             assert status == 200 and retry["turnId"] == first["turnId"]
             # Another message while the turn runs: refused, with the turn to follow.
-            status, busy = await _post(s, 8481, MESSAGES, {"clientMessageId": "m2", "text": "two"})
+            status, busy = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m2", "text": "two"})
             assert status == 409 and busy["error"]["code"] == "turn_in_progress"
             assert busy["turnId"] == first["turnId"]
             # Resuming after a reload: the conversation names the running turn.
-            _, conv = await _get(s, 8481, "/v1/agents/helper/conversations/c1")
+            _, conv = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
             assert conv["activeTurn"]["turnId"] == first["turnId"]
             assert conv["activeTurn"]["status"] == "running" and conv["activeTurn"]["cursor"] == 1
             # Another conversation of the same caller is not blocked.
             status, _ = await _post(
-                s, 8481, "/v1/agents/helper/conversations/c2/messages",
+                s, hub.port, "/v1/agents/helper/conversations/c2/messages",
                 {"clientMessageId": "m1", "text": "elsewhere"},
             )
             assert status == 202
             release.set()
-            events, _ = await _drain(s, 8481, first["turnId"])
+            events, _ = await _drain(s, hub.port, first["turnId"])
             assert events[-1]["outcome"] == "acted"
     finally:
         await hub.stop()
@@ -227,13 +227,13 @@ async def test_a_waiting_poll_is_capped_whatever_the_client_asks() -> None:
         await asyncio.Event().wait()
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8482, script=forever)
+    hub, _ = _hub(script=forever)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8482, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
             began = asyncio.get_running_loop().time()
-            _, page = await _events(s, 8482, started["turnId"], after=1, wait=30)
+            _, page = await _events(s, hub.port, started["turnId"], after=1, wait=30)
             assert page["events"] == [] and page["cursor"] == 1
             assert asyncio.get_running_loop().time() - began < 1.0  # max_wait_s is 0.2
     finally:
@@ -252,12 +252,12 @@ async def test_the_runtimes_tool_events_reach_the_journal() -> None:
         await trace.end()
         return TurnOutcome.ACTED
 
-    hub, _ = _hub(8483, script=tools)
+    hub, _ = _hub(script=tools)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8483, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            events, _ = await _drain(s, 8483, started["turnId"])
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            events, _ = await _drain(s, hub.port, started["turnId"])
             assert [e["type"] for e in events] == [
                 "turn.started", "progress", "tool.started", "tool.finished", "turn.finished",
             ]
@@ -283,12 +283,12 @@ async def test_a_card_is_an_event_and_a_click_reaches_the_dispatcher() -> None:
         return TurnOutcome.ACTED
 
     dispatcher = FakeDispatcher()
-    hub, _ = _hub(8484, script=asks, dispatcher=dispatcher)
+    hub, _ = _hub(script=asks, dispatcher=dispatcher)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8484, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            _, page = await _events(s, 8484, started["turnId"], after=1, wait=0.2)
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, page = await _events(s, hub.port, started["turnId"], after=1, wait=0.2)
             card = page["events"][0]
             assert card["type"] == "actions" and card["text"] == "Allow?"
             assert card["actions"][0] == {
@@ -297,51 +297,54 @@ async def test_a_card_is_an_event_and_a_click_reaches_the_dispatcher() -> None:
             assert page["status"] == STATUS_AWAITING_INPUT
 
             status, answer = await _post(
-                s, 8484, f"/v1/turns/{started['turnId']}/actions",
+                s, hub.port, f"/v1/turns/{started['turnId']}/actions",
                 {"postId": card["postId"], "actionId": "yes", "value": "Allow"},
             )
             assert status == 200 and answer == {"outcome": "resolved"}
             assert dispatcher.pending == [("tk-1", "Allow")]
             # The same control again: it was retired by the click.
             status, _ = await _post(
-                s, 8484, f"/v1/turns/{started['turnId']}/actions",
+                s, hub.port, f"/v1/turns/{started['turnId']}/actions",
                 {"postId": card["postId"], "actionId": "yes", "value": "Allow"},
             )
             assert status == 404
             answered.set()
-            events, _ = await _drain(s, 8484, started["turnId"])
+            events, _ = await _drain(s, hub.port, started["turnId"])
             assert [e["type"] for e in events][2:] == ["actions.retired", "turn.finished"]
     finally:
         await hub.stop()
 
 
 async def test_a_click_on_a_credential_request_is_an_approval() -> None:
+    over = asyncio.Event()
+
     async def asks(msg, chat):
         await chat.post_actions(
             msg.ref, "May helper use the token?",
             [Action(id="once", label="Allow once", value="once", context={APPROVAL_KEY: "ap-9"})],
             callback_url="",
         )
-        await asyncio.sleep(0.3)
+        await over.wait()  # the turn runs while the card is clicked
         return TurnOutcome.ACTED
 
     dispatcher = FakeDispatcher()
     dispatcher.approval_outcome = ApprovalOutcome.NOT_ALLOWED
-    hub, _ = _hub(8485, script=asks, dispatcher=dispatcher)
+    hub, _ = _hub(script=asks, dispatcher=dispatcher)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8485, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            _, page = await _events(s, 8485, started["turnId"], after=1, wait=0.2)
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, page = await _events(s, hub.port, started["turnId"], after=1, wait=0.2)
             post_id = page["events"][0]["postId"]
             status, answer = await _post(
-                s, 8485, f"/v1/turns/{started['turnId']}/actions",
+                s, hub.port, f"/v1/turns/{started['turnId']}/actions",
                 {"postId": post_id, "actionId": "once", "value": "once"},
             )
             assert (status, answer) == (200, {"outcome": "not_allowed"})
             assert dispatcher.approvals == [("ap-9", "once", "u-7", "http")]
             assert dispatcher.pending == []  # never mistaken for a plain widget
     finally:
+        over.set()
         await hub.stop()
 
 
@@ -350,52 +353,58 @@ async def test_who_may_call_and_read_what() -> None:
         await asyncio.Event().wait()
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8486, script=forever)
+    hub, _ = _hub(script=forever)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, body = await _post(s, 8486, MESSAGES, {"clientMessageId": "m1", "text": "hi"},
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"},
                                        headers={"Authorization": "Bearer nope"})
             assert status == 401 and body["error"]["code"] == "unauthorized"
-            status, body = await _post(s, 8486, MESSAGES, {"clientMessageId": "m1", "text": "hi"},
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"},
                                        headers={"Authorization": "Bearer tok-narrow"})
             assert status == 403  # this caller may only address `scribe`
-            status, body = await _post(s, 8486, MESSAGES, {"text": "hi"})
+            status, body = await _post(s, hub.port, MESSAGES, {"text": "hi"})
             assert status == 422 and "clientMessageId" in body["error"]["message"]
 
-            _, started = await _post(s, 8486, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
             other = {**AUTH, "X-User-Id": "u-8"}
-            status, _ = await _get(s, 8486, f"/v1/turns/{started['turnId']}/events", headers=other)
+            status, _ = await _get(s, hub.port, f"/v1/turns/{started['turnId']}/events", headers=other)
             assert status == 404  # another person's turn does not exist for me
-            _, conv = await _get(s, 8486, "/v1/agents/helper/conversations/c1", headers=other)
+            _, conv = await _get(s, hub.port, "/v1/agents/helper/conversations/c1", headers=other)
             assert conv["activeTurn"] is None
-            _, agents = await _get(s, 8486, "/v1/agents")
+            _, agents = await _get(s, hub.port, "/v1/agents")
             assert agents == {"agents": [{"name": "helper", "role": "helps", "description": "a helper"}]}
     finally:
         await hub.stop()
 
 
 async def test_cancel_interrupts_the_running_turns_session() -> None:
+    over = asyncio.Event()
+
+    began = asyncio.Event()
+
     async def running(msg, chat):
         record = SessionRecord("helper", msg.channel_id, msg.conversation_id, "dm",
                                "helper--portal-c1", "t", "t")
         hub.turns.begin(record, chat)
-        await asyncio.sleep(0.3)
+        began.set()
+        await over.wait()  # running until the test is done with it
         return TurnOutcome.REPLIED
 
     control = FakeControl()
-    hub, _ = _hub(8487, script=running, control=control)
+    hub, _ = _hub(script=running, control=control)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, _ = await _post(s, 8487, "/v1/agents/helper/conversations/c1/cancel", {})
+            status, _ = await _post(s, hub.port, "/v1/agents/helper/conversations/c1/cancel", {})
             assert status == 404  # nothing running
-            _, started = await _post(s, 8487, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            await asyncio.sleep(0.05)
-            status, answer = await _post(s, 8487, "/v1/agents/helper/conversations/c1/cancel", {})
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            await asyncio.wait_for(began.wait(), 2)
+            status, answer = await _post(s, hub.port, "/v1/agents/helper/conversations/c1/cancel", {})
             assert (status, answer) == (200, {"turnId": started["turnId"], "cancelled": True})
             assert control.cancelled == ["helper--portal-c1"]
     finally:
+        over.set()
         await hub.stop()
 
 
@@ -410,17 +419,17 @@ async def test_readiness_is_not_load() -> None:
         return TurnOutcome.REPLIED
 
     control = FakeControl()
-    hub, _ = _hub(8488, control=control, script=slow)
+    hub, _ = _hub(control=control, script=slow)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, body = await _get(s, 8488, "/healthz", headers={})
+            status, body = await _get(s, hub.port, "/healthz", headers={})
             assert (status, body) == (200, {"ok": True})
             control.busy = 2  # every slot taken
-            status, body = await _get(s, 8488, "/readyz", headers={})
+            status, body = await _get(s, hub.port, "/readyz", headers={})
             assert (status, body) == (200, {"ready": True})
-            await _post(s, 8488, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
-            status, body = await _get(s, 8488, "/stats", headers={})
+            await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            status, body = await _get(s, hub.port, "/stats", headers={})
             assert status == 200
             assert body["runtime"] == {"alive": 2, "busy": 2, "capacity": 2, "waiting": 0}
             assert body["turns"] == {"active": 1}
@@ -430,11 +439,11 @@ async def test_readiness_is_not_load() -> None:
 
 
 async def test_stats_without_a_runtime_control_still_count_turns() -> None:
-    hub, _ = _hub(8499)
+    hub, _ = _hub()
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, body = await _get(s, 8499, "/stats", headers={})
+            status, body = await _get(s, hub.port, "/stats", headers={})
             assert (status, body) == (200, {"runtime": None, "turns": {"active": 0}})
     finally:
         await hub.stop()
@@ -447,16 +456,16 @@ async def test_a_failed_turn_says_so_and_a_file_travels_inline(tmp_path: Path) -
         await chat.post_notice(msg.ref, "the model timed out", code="timeout")
         return TurnOutcome.TIMEOUT
 
-    hub, _ = _hub(8489, script=fails, attachments=AttachmentStore(tmp_path, max_bytes=1_000_000))
+    hub, _ = _hub(script=fails, attachments=AttachmentStore(tmp_path, max_bytes=1_000_000))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8489, MESSAGES, {
+            _, started = await _post(s, hub.port, MESSAGES, {
                 "clientMessageId": "m1", "text": "",
                 "files": [{"name": "note.txt", "mime": "text/plain",
                            "data": base64.b64encode(b"hello").decode()}],
             })
-            events, final = await _drain(s, 8489, started["turnId"])
+            events, final = await _drain(s, hub.port, started["turnId"])
             assert events[1] == {**events[1], "type": "notice", "code": "timeout"}
             assert events[-1]["outcome"] == "timeout" and final == STATUS_FAILED
     finally:
@@ -469,8 +478,7 @@ async def test_finished_journals_are_forgotten_after_the_retention() -> None:
     assert created and turns.active("r:c") is turn
     turns.finish(turn, TurnOutcome.REPLIED)
     assert turns.active("r:c") is None and turns.get(turn.id) is turn
-    await asyncio.sleep(0.01)
-    assert turns.sweep(asyncio.get_running_loop().time()) == 1
+    assert turns.sweep(asyncio.get_running_loop().time() + 1) == 1  # a second on
     assert turns.get(turn.id) is None
     # The message id is remembered but its turn is gone: a retry is a new turn.
     again, created = turns.start(agent="a", conversation="r:c", owner="r/u", client_message_id="m")
@@ -486,12 +494,12 @@ def test_a_hub_rejects_nothing_it_does_not_understand_in_the_contract() -> None:
 
 @pytest.mark.parametrize(("wait", "expected"), [("abc", 422), ("-1", 200)])
 async def test_bad_query_values_are_validation_errors(wait: str, expected: int) -> None:
-    hub, _ = _hub(8490)
+    hub, _ = _hub()
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8490, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
-            status, body = await _get(s, 8490, f"/v1/turns/{started['turnId']}/events?wait={wait}")
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            status, body = await _get(s, hub.port, f"/v1/turns/{started['turnId']}/events?wait={wait}")
             assert status == expected  # a negative wait is clamped; a word is refused
             if status == 422:
                 assert body["error"]["code"] == "validation"
@@ -500,27 +508,27 @@ async def test_bad_query_values_are_validation_errors(wait: str, expected: int) 
 
 
 async def test_a_body_too_large_is_a_413_in_the_envelope() -> None:
-    hub, _ = _hub(8491)  # no attachment store: the text-only cap applies
+    hub, _ = _hub()  # no attachment store: the text-only cap applies
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, body = await _post(s, 8491, MESSAGES, {"clientMessageId": "m1", "text": "x" * (1024 * 1024 + 10)})
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "x" * (1024 * 1024 + 10)})
             assert status == 413 and body["error"]["code"] == "too_large"
-            async with s.get(_url(8491, "/no/such/route"), headers=AUTH) as r:
+            async with s.get(_url(hub.port, "/no/such/route"), headers=AUTH) as r:
                 assert r.status == 404 and r.headers["X-Engine-Api-Version"] == "1.0"
-            status, body = await _post(s, 8491, MESSAGES, {"clientMessageId": "m1", "text": "hi"}, headers={})
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"}, headers={})
             assert status == 401  # before any parsing
     finally:
         await hub.stop()
 
 
 async def test_the_body_cap_follows_the_attachment_limit(tmp_path: Path) -> None:
-    hub, _ = _hub(8492, attachments=AttachmentStore(tmp_path, max_bytes=3_000_000))
+    hub, _ = _hub(attachments=AttachmentStore(tmp_path, max_bytes=3_000_000))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
             payload = base64.b64encode(b"x" * 2_000_000).decode()
-            status, _ = await _post(s, 8492, MESSAGES, {
+            status, _ = await _post(s, hub.port, MESSAGES, {
                 "clientMessageId": "m1", "text": "a big file",
                 "files": [{"name": "big.bin", "mime": "application/octet-stream", "data": payload}],
             })
@@ -531,11 +539,11 @@ async def test_the_body_cap_follows_the_attachment_limit(tmp_path: Path) -> None
 
 @pytest.mark.parametrize("files", ["not-a-list", [{"data": "aGk="}], [{"name": "x"}], ["x"], 7])
 async def test_malformed_files_are_validation_errors(files) -> None:
-    hub, _ = _hub(8493)
+    hub, _ = _hub()
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, body = await _post(s, 8493, MESSAGES, {"clientMessageId": "m1", "text": "hi", "files": files})
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi", "files": files})
             assert status == 422 and body["error"]["code"] == "validation"
     finally:
         await hub.stop()
@@ -558,17 +566,17 @@ async def test_an_answer_is_the_controls_value_not_the_callers() -> None:
         return TurnOutcome.ACTED
 
     dispatcher = FakeDispatcher()
-    hub, _ = _hub(8494, script=asks, dispatcher=dispatcher)
+    hub, _ = _hub(script=asks, dispatcher=dispatcher)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8494, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            _, page = await _events(s, 8494, started["turnId"], after=1, wait=0.2)
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, page = await _events(s, hub.port, started["turnId"], after=1, wait=0.2)
             post_id = page["events"][0]["postId"]
             actions = f"/v1/turns/{started['turnId']}/actions"
-            status, body = await _post(s, 8494, actions, {"postId": post_id, "actionId": "how-long", "value": "1 year"})
+            status, body = await _post(s, hub.port, actions, {"postId": post_id, "actionId": "how-long", "value": "1 year"})
             assert status == 422  # not one of the menu's options
-            status, _ = await _post(s, 8494, actions, {"postId": post_id, "actionId": "yes", "value": "Deny"})
+            status, _ = await _post(s, hub.port, actions, {"postId": post_id, "actionId": "yes", "value": "Deny"})
             assert status == 200 and dispatcher.pending == [("tk-1", "Allow")]  # the button's own value
             answered.set()
     finally:
@@ -584,19 +592,19 @@ async def test_a_card_left_over_from_a_finished_turn_answers_nobody() -> None:
         return TurnOutcome.ACTED  # the card stays up; the turn is over
 
     dispatcher = FakeDispatcher()
-    hub, _ = _hub(8495, script=asks_and_leaves, dispatcher=dispatcher)
+    hub, _ = _hub(script=asks_and_leaves, dispatcher=dispatcher)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8495, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            events, final = await _drain(s, 8495, started["turnId"])
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            events, final = await _drain(s, hub.port, started["turnId"])
             post_id = next(e["postId"] for e in events if e["type"] == "actions")
             assert events[-1]["type"] == "turn.finished"
-            status, _ = await _post(s, 8495, f"/v1/turns/{started['turnId']}/actions",
+            status, _ = await _post(s, hub.port, f"/v1/turns/{started['turnId']}/actions",
                                     {"postId": post_id, "actionId": "a"})
             assert status == 404 and dispatcher.pending == []
             # ...and the journal did not grow past its last event.
-            _, page = await _events(s, 8495, started["turnId"], after=len(events))
+            _, page = await _events(s, hub.port, started["turnId"], after=len(events))
             assert page["events"] == []
     finally:
         await hub.stop()
@@ -615,17 +623,17 @@ async def test_a_question_nobody_waits_on_any_more_is_retired_not_answered() -> 
 
     dispatcher = FakeDispatcher()
     dispatcher.resolves = False  # the token is no longer pending (timed out, withdrawn)
-    hub, _ = _hub(8496, script=asks, dispatcher=dispatcher)
+    hub, _ = _hub(script=asks, dispatcher=dispatcher)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8496, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            _, page = await _events(s, 8496, started["turnId"], after=1, wait=0.2)
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, page = await _events(s, hub.port, started["turnId"], after=1, wait=0.2)
             post_id = page["events"][0]["postId"]
-            status, _ = await _post(s, 8496, f"/v1/turns/{started['turnId']}/actions",
+            status, _ = await _post(s, hub.port, f"/v1/turns/{started['turnId']}/actions",
                                     {"postId": post_id, "actionId": "yes"})
             assert status == 404
-            _, page = await _events(s, 8496, started["turnId"], after=2, wait=0.2)
+            _, page = await _events(s, hub.port, started["turnId"], after=2, wait=0.2)
             assert page["events"][0]["type"] == "actions.retired" and page["status"] == "running"
             hold.set()
     finally:
@@ -643,14 +651,14 @@ async def test_a_drawn_screen_does_not_make_the_turn_wait() -> None:
         await asyncio.sleep(0.1)
         return TurnOutcome.ACTED
 
-    hub, _ = _hub(8497, script=draws)
+    hub, _ = _hub(script=draws)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8497, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            _, page = await _events(s, 8497, started["turnId"], after=2, wait=0.2)  # cards, then actions
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, page = await _events(s, hub.port, started["turnId"], after=2, wait=0.2)  # cards, then actions
             assert page["status"] == STATUS_AWAITING_INPUT
-            _, page = await _events(s, 8497, started["turnId"], after=3, wait=0.3)  # the retract
+            _, page = await _events(s, hub.port, started["turnId"], after=3, wait=0.3)  # the retract
             assert page["events"][0]["type"] == "actions.retired"
             assert page["status"] == "running"  # the screen still up does not block
     finally:
@@ -668,20 +676,20 @@ async def test_an_authenticator_may_refuse_with_its_own_status_and_code() -> Non
             return None
 
     sink = FakeSink()
-    hub = HttpHub("127.0.0.1", 8498, _Refuses(), directory=FakeDirectory(), max_wait_s=0.2)
+    hub = HttpHub("127.0.0.1", 0, _Refuses(), directory=FakeDirectory(), max_wait_s=0.2)
     hub.register_agent("helper", sink, HttpChatClient(hub.turns, "helper"))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, body = await _post(s, 8498, MESSAGES, {"clientMessageId": "m1", "text": "hi"},
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"},
                                        headers={"Authorization": "Bearer x", "X-User-Id": "over-quota"})
             assert status == 429
             assert body == {"error": {"code": "rate_limited", "message": "too many messages; wait a few minutes"},
                             "retryAfter": 60}
-            async with s.post(_url(8498, MESSAGES), json={"clientMessageId": "m1", "text": "hi"},
+            async with s.post(_url(hub.port, MESSAGES), json={"clientMessageId": "m1", "text": "hi"},
                               headers={"Authorization": "Bearer x", "X-User-Id": "over-quota"}) as r:
                 assert r.headers["X-Engine-Api-Version"] == "1.0"
-            status, body = await _post(s, 8498, MESSAGES, {"clientMessageId": "m1", "text": "hi"},
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"},
                                        headers={"Authorization": "Bearer x", "X-User-Id": "someone"})
             assert status == 401  # None still means the plain refusal
     finally:
@@ -731,14 +739,14 @@ async def test_the_turns_id_rides_on_the_messages_scope() -> None:
         await chat.post_reply(msg.ref, "stored as well")
         return TurnOutcome.REPLIED
 
-    hub = HttpHub("127.0.0.1", 8500, _WithScope(), directory=FakeDirectory(), max_wait_s=0.2)
+    hub = HttpHub("127.0.0.1", 0, _WithScope(), directory=FakeDirectory(), max_wait_s=0.2)
     hub.register_agent("helper", FakeSink(record), HttpChatClient(hub.turns, "helper"))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8500, MESSAGES, {"clientMessageId": "m1", "text": "hi"},
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"},
                                      headers={"Authorization": "Bearer any"})
-            events, _ = await _drain(s, 8500, started["turnId"])
+            events, _ = await _drain(s, hub.port, started["turnId"])
             scope = seen[0].turn
             assert scope is not None and scope.turn_id == started["turnId"]
             assert scope.secrets.get("cookie") == "c" and scope.attributes == {"locale": "ru"}  # kept
@@ -746,9 +754,9 @@ async def test_the_turns_id_rides_on_the_messages_scope() -> None:
             # A flag a tool leaves is this turn's: the next turn of the same
             # caller — the same scope object from the authenticator — starts clean.
             scope.flag("session_expired")
-            _, again = await _post(s, 8500, MESSAGES, {"clientMessageId": "m2", "text": "more"},
+            _, again = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m2", "text": "more"},
                                    headers={"Authorization": "Bearer any"})
-            await _drain(s, 8500, again["turnId"])
+            await _drain(s, hub.port, again["turnId"])
             assert seen[1].turn is not None and seen[1].turn.flags == set()
     finally:
         await hub.stop()
@@ -762,12 +770,12 @@ async def test_a_caller_without_a_scope_still_gets_the_turn_id() -> None:
         await chat.post_reply(msg.ref, "ok")
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8501, script=record)
+    hub, _ = _hub(script=record)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8501, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
-            events, _ = await _drain(s, 8501, started["turnId"])
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            events, _ = await _drain(s, hub.port, started["turnId"])
             assert seen[0].turn is not None and seen[0].turn.turn_id == started["turnId"]
             assert len(next(e for e in events if e["type"] == "message")["messageId"]) == 32
     finally:
@@ -798,7 +806,7 @@ async def test_an_applications_routes_live_on_the_hubs_port_under_its_envelope()
 
     sink = FakeSink()
     hub = HttpHub(
-        "127.0.0.1", 8502, TokenCallers(SERVICES), directory=FakeDirectory(), max_wait_s=0.2,
+        "127.0.0.1", 0, TokenCallers(SERVICES), directory=FakeDirectory(), max_wait_s=0.2,
         routes=[web.get("/v1/me/{conversation}/dialog", dialog)], middlewares=[served_by],
     )
     hub_holder.append(hub)
@@ -806,19 +814,19 @@ async def test_an_applications_routes_live_on_the_hubs_port_under_its_envelope()
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            async with s.get(_url(8502, "/v1/me/c1/dialog"), headers=AUTH) as r:
+            async with s.get(_url(hub.port, "/v1/me/c1/dialog"), headers=AUTH) as r:
                 body = await r.json()
                 assert r.status == 200 and body == {"key": "portal:c1", "user": "u-7", "cap": 1024 * 1024}
                 assert r.headers["X-Served-By"] == "pod-7"
                 assert r.headers["X-Engine-Api-Version"] == "1.0"
-            async with s.get(_url(8502, "/v1/me/c1/dialog?missing=1"), headers=AUTH) as r:
+            async with s.get(_url(hub.port, "/v1/me/c1/dialog?missing=1"), headers=AUTH) as r:
                 assert r.status == 404
                 assert await r.json() == {"error": {"code": "no_dialog", "message": "nothing stored yet"},
                                           "conversationKey": "portal:c1"}
-            async with s.get(_url(8502, "/v1/me/c1/dialog"), headers={}) as r:
+            async with s.get(_url(hub.port, "/v1/me/c1/dialog"), headers={}) as r:
                 assert r.status == 401 and (await r.json())["error"]["code"] == "unauthorized"
             # The hub's own routes carry the application's middleware too.
-            async with s.get(_url(8502, "/healthz")) as r:
+            async with s.get(_url(hub.port, "/healthz")) as r:
                 assert r.headers["X-Served-By"] == "pod-7"
     finally:
         await hub.stop()
@@ -832,27 +840,27 @@ async def test_a_draining_hub_takes_no_new_turns_but_finishes_the_running_ones()
         await chat.post_reply(msg.ref, "done")
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8503, script=slow)
+    hub, _ = _hub(script=slow)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8503, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
             assert await hub.idle(0.05) is False  # a turn is running
 
             hub.drain()
-            status, body = await _post(s, 8503, "/v1/agents/helper/conversations/c2/messages",
+            status, body = await _post(s, hub.port, "/v1/agents/helper/conversations/c2/messages",
                                        {"clientMessageId": "m2", "text": "new"})
             assert status == 503 and body["error"]["code"] == "draining"
-            status, body = await _get(s, 8503, "/readyz", headers={})
+            status, body = await _get(s, hub.port, "/readyz", headers={})
             assert status == 503 and body["reason"] == "draining"
             # Those already here are still served: polls, and the turn itself.
-            status, page = await _events(s, 8503, started["turnId"], after=0, wait=0)
+            status, page = await _events(s, hub.port, started["turnId"], after=0, wait=0)
             assert status == 200 and page["status"] == "running"
 
             waiter = asyncio.ensure_future(hub.idle(2.0))
             release.set()
             assert await waiter is True
-            events, _ = await _drain(s, 8503, started["turnId"])
+            events, _ = await _drain(s, hub.port, started["turnId"])
             assert events[-1]["outcome"] == "replied"
     finally:
         await hub.stop()
@@ -880,12 +888,12 @@ async def test_a_confirmation_arrives_as_data_not_as_a_rendered_card() -> None:
         return TurnOutcome.ACTED
 
     dispatcher = FakeDispatcher()
-    hub, _ = _hub(8504, script=asks, dispatcher=dispatcher)
+    hub, _ = _hub(script=asks, dispatcher=dispatcher)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8504, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            _, page = await _events(s, 8504, started["turnId"], after=1, wait=0.2)
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, page = await _events(s, hub.port, started["turnId"], after=1, wait=0.2)
             card = page["events"][0]
             assert card["type"] == "confirmation" and "text" not in card
             assert card["agent"] == "helper" and card["icon"] == "⚠️" and card["danger"] is True
@@ -897,7 +905,7 @@ async def test_a_confirmation_arrives_as_data_not_as_a_rendered_card() -> None:
             assert (card["verdict"], card["grantS"]) == ("", 0)  # still asking
             assert card["actions"][0]["id"] == "yes" and page["status"] == STATUS_AWAITING_INPUT
             # Answered like any card: by postId and actionId.
-            status, _ = await _post(s, 8504, f"/v1/turns/{started['turnId']}/actions",
+            status, _ = await _post(s, hub.port, f"/v1/turns/{started['turnId']}/actions",
                                     {"postId": card["postId"], "actionId": "yes"})
             assert status == 200 and dispatcher.pending == [("tk", "Allow")]
             hold.set()
@@ -931,16 +939,16 @@ async def test_an_updated_confirmation_is_the_same_post_rewritten_as_data() -> N
         await go_on.wait()  # the turn is still running: what does the client see meanwhile?
         return TurnOutcome.ACTED
 
-    hub, _ = _hub(8505, script=asks)
+    hub, _ = _hub(script=asks)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8505, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            _, page = await _events(s, 8505, started["turnId"], after=1, wait=0.2)
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, page = await _events(s, hub.port, started["turnId"], after=1, wait=0.2)
             card = page["events"][0]
             assert card["type"] == "confirmation" and page["status"] == STATUS_AWAITING_INPUT
             answered.set()
-            _, page = await _events(s, 8505, started["turnId"], after=2, wait=0.5)
+            _, page = await _events(s, hub.port, started["turnId"], after=2, wait=0.5)
             assert page["status"] == STATUS_RUNNING  # nobody is waited on any more
             updated = next(e for e in page["events"] if e["type"] == "confirmation.updated")
             assert updated["postId"] == card["postId"]
@@ -951,7 +959,7 @@ async def test_an_updated_confirmation_is_the_same_post_rewritten_as_data() -> N
             assert updated["block"] == {"label": "Command", "text": "gh release create v1", "language": "shell"}  # for a highlighter
             assert "actions.retired" not in [e["type"] for e in page["events"]]
             # Answering the retired post is refused: nothing is pending on it.
-            status, _ = await _post(s, 8505, f"/v1/turns/{started['turnId']}/actions",
+            status, _ = await _post(s, hub.port, f"/v1/turns/{started['turnId']}/actions",
                                     {"postId": card["postId"], "actionId": "yes"})
             assert status == 404
             go_on.set()
@@ -978,12 +986,12 @@ async def test_a_card_with_nothing_to_click_does_not_hold_the_turn() -> None:
         await go_on.wait()
         return TurnOutcome.ACTED
 
-    hub, _ = _hub(8506, script=tells)
+    hub, _ = _hub(script=tells)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8506, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            _, page = await _events(s, 8506, started["turnId"], after=1, wait=0.3)
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, page = await _events(s, hub.port, started["turnId"], after=1, wait=0.3)
             kinds = [e["type"] for e in page["events"]]
             assert kinds == ["confirmation", "confirmation.updated"]
             assert page["events"][0]["actions"] == [] and page["status"] == STATUS_RUNNING
@@ -1003,15 +1011,15 @@ async def test_a_retry_during_a_drain_finds_the_turn_it_started() -> None:
         await release.wait()
         return TurnOutcome.ACTED
 
-    hub, _ = _hub(8507, script=slow)
+    hub, _ = _hub(script=slow)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8507, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
             hub.drain()
-            status, body = await _post(s, 8507, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
             assert (status, body["turnId"]) == (200, started["turnId"])
-            status, body = await _post(s, 8507, MESSAGES, {"clientMessageId": "m2", "text": "new"})
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m2", "text": "new"})
             assert status == 503 and body["error"]["code"] == "draining"
             release.set()
     finally:
@@ -1019,16 +1027,16 @@ async def test_a_retry_during_a_drain_finds_the_turn_it_started() -> None:
 
 
 async def test_a_hub_started_again_takes_messages_again() -> None:
-    hub, _ = _hub(8508)
+    hub, _ = _hub()
     await hub.start()
     hub.drain()
     await hub.stop()
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, _ = await _get(s, 8508, "/readyz", headers={})
+            status, _ = await _get(s, hub.port, "/readyz", headers={})
             assert status == 200
-            status, _ = await _post(s, 8508, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            status, _ = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
             assert status == 202
     finally:
         await hub.stop()
@@ -1052,19 +1060,19 @@ async def test_the_applications_own_probes_decide_readiness_too(
         await asyncio.sleep(10)
         return None
 
-    hub, _ = _hub(8509, readiness_probes=[store])
-    flaky, _ = _hub(8510, readiness_probes=[broken])
+    hub, _ = _hub(readiness_probes=[store])
+    flaky, _ = _hub(readiness_probes=[broken])
     await hub.start()
     await flaky.start()
     try:
         async with aiohttp.ClientSession() as s:
-            assert await _get(s, 8509, "/readyz", headers={}) == (200, {"ready": True})
+            assert await _get(s, hub.port, "/readyz", headers={}) == (200, {"ready": True})
             state["store"] = "dialog store unreachable"
-            assert await _get(s, 8509, "/readyz", headers={}) == (
+            assert await _get(s, hub.port, "/readyz", headers={}) == (
                 503, {"ready": False, "reason": "dialog store unreachable"},
             )
             with caplog.at_level("WARNING", logger="crucible.gateways.http.hub"):
-                status, body = await _get(s, 8510, "/readyz", headers={})
+                status, body = await _get(s, flaky.port, "/readyz", headers={})
             assert (status, body) == (503, {"ready": False, "reason": "broken: failed"})
             assert "hunter2" not in str(body) and "broken" in caplog.text
     finally:
@@ -1072,11 +1080,11 @@ async def test_the_applications_own_probes_decide_readiness_too(
         await flaky.stop()
 
     monkeypatch.setattr("crucible.gateways.http.hub.READINESS_PROBE_TIMEOUT_S", 0.05)
-    slow, _ = _hub(8509, readiness_probes=[stuck])
+    slow, _ = _hub(readiness_probes=[stuck])
     await slow.start()
     try:
         async with aiohttp.ClientSession() as s:
-            assert await _get(s, 8509, "/readyz", headers={}) == (503, {"ready": False, "reason": "stuck: timed out"})
+            assert await _get(s, slow.port, "/readyz", headers={}) == (503, {"ready": False, "reason": "stuck: timed out"})
     finally:
         await slow.stop()
 
@@ -1097,17 +1105,17 @@ async def test_what_a_screen_tells_the_clicker_alone_comes_back_in_the_answer() 
         return TurnOutcome.ACTED
 
     dispatcher = FakeDispatcher()
-    hub, _ = _hub(8607, script=draws, dispatcher=dispatcher)
+    hub, _ = _hub(script=draws, dispatcher=dispatcher)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8607, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            _, page = await _events(s, 8607, started["turnId"], after=1, wait=0.2)
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, page = await _events(s, hub.port, started["turnId"], after=1, wait=0.2)
             post_id = page["events"][0]["postId"]
             actions = f"/v1/turns/{started['turnId']}/actions"
-            status, body = await _post(s, 8607, actions, {"postId": post_id, "actionId": "c"})
+            status, body = await _post(s, hub.port, actions, {"postId": post_id, "actionId": "c"})
             assert status == 200 and body == {"outcome": "redrawn", "privateNote": "for u-7 only"}
-            _, body = await _post(s, 8607, actions, {"postId": post_id, "actionId": "n"})
+            _, body = await _post(s, hub.port, actions, {"postId": post_id, "actionId": "n"})
             assert body == {"outcome": "redrawn"}
             hold.set()
     finally:
@@ -1132,7 +1140,7 @@ async def test_the_engine_can_start_a_turn_on_the_hub_and_the_client_follows_it(
         await chat.post_reply(msg.ref, "the pipeline is green")
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8521, script=slow)
+    hub, _ = _hub(script=slow)
     await hub.start()
     try:
         request = TurnRequest(
@@ -1144,23 +1152,23 @@ async def test_the_engine_can_start_a_turn_on_the_hub_and_the_client_follows_it(
         running = asyncio.ensure_future(hub.run_turn(request))
         async with aiohttp.ClientSession() as s:
             for _ in range(50):
-                _, conv = await _get(s, 8521, "/v1/agents/helper/conversations/c1")
+                _, conv = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
                 if conv["activeTurn"] is not None:
                     break
                 await asyncio.sleep(0.02)
             assert conv["activeTurn"] is not None  # the owner sees it running
             turn_id = conv["activeTurn"]["turnId"]
             # Somebody else in the realm does not.
-            _, other = await _get(s, 8521, "/v1/agents/helper/conversations/c1",
+            _, other = await _get(s, hub.port, "/v1/agents/helper/conversations/c1",
                                   headers={**AUTH, "X-User-Id": "u-8"})
             assert other["activeTurn"] is None
             # A caller's message meanwhile is refused with the running turn's id.
-            status, busy = await _post(s, 8521, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            status, busy = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
             assert status == 409 and busy["turnId"] == turn_id
             gate.set()
             result = await running
             assert result.outcome is TurnOutcome.REPLIED and result.text  # the journal's record, handed back
-            events, status = await _drain(s, 8521, turn_id)
+            events, status = await _drain(s, hub.port, turn_id)
         assert events[0]["type"] == "turn.started" and events[0]["startedBy"] == "engine"
         assert [e["type"] for e in events] == ["turn.started", "message", "turn.finished"]
         message = seen[0]
@@ -1182,12 +1190,12 @@ async def test_the_engine_can_start_a_turn_on_the_hub_and_the_client_follows_it(
 async def test_a_callers_turn_is_marked_as_theirs_and_a_draining_hub_starts_none() -> None:
     from crucible.ports.engine_turn import DispatchError, TurnRequest
 
-    hub, _ = _hub(8522)
+    hub, _ = _hub()
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8522, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
-            events, _ = await _drain(s, 8522, started["turnId"])
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            events, _ = await _drain(s, hub.port, started["turnId"])
             assert events[0]["startedBy"] == "caller"
         hub.drain()
         with pytest.raises(DispatchError, match="shutting down"):
@@ -1212,28 +1220,28 @@ async def test_a_caller_lists_the_conversations_the_engine_moved_since() -> None
             EngineTurn("other:c3", "u-7", "2026-10-15T10:07:00+00:00"),  # another realm
         ]
 
-    hub, _ = _hub(8523, engine_turns=engine_turns)
+    hub, _ = _hub(engine_turns=engine_turns)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
             status, body = await _get(
-                s, 8523, "/v1/agents/helper/conversations?startedSince=2026-10-15T10:00:00%2B00:00"
+                s, hub.port, "/v1/agents/helper/conversations?startedSince=2026-10-15T10:00:00%2B00:00"
             )
             assert status == 200
             assert body == {"conversations": [{"conversationId": "c1", "startedAt": "2026-10-15T10:05:00+00:00"}]}
             assert asked == [("helper", "2026-10-15T10:00:00+00:00")]
-            status, body = await _get(s, 8523, "/v1/agents/helper/conversations?startedSince=yesterday")
+            status, body = await _get(s, hub.port, "/v1/agents/helper/conversations?startedSince=yesterday")
             assert status == 422
-            status, body = await _get(s, 8523, "/v1/agents/scribe/conversations?startedSince=2026-10-15T10:00:00%2B00:00")
+            status, body = await _get(s, hub.port, "/v1/agents/scribe/conversations?startedSince=2026-10-15T10:00:00%2B00:00")
             assert status == 403  # not an agent on this hub
     finally:
         await hub.stop()
 
-    plain, _ = _hub(8524)
+    plain, _ = _hub()
     await plain.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, _ = await _get(s, 8524, "/v1/agents/helper/conversations?startedSince=2026-10-15T10:00:00%2B00:00")
+            status, _ = await _get(s, plain.port, "/v1/agents/helper/conversations?startedSince=2026-10-15T10:00:00%2B00:00")
             assert status == 404  # nothing wired to answer from
     finally:
         await plain.stop()
@@ -1249,7 +1257,7 @@ async def test_an_engine_turn_without_a_scope_of_its_own_is_marked_as_the_engine
         seen.append(msg)
         return TurnOutcome.ACTED
 
-    hub, _ = _hub(8525, script=record)
+    hub, _ = _hub(script=record)
     await hub.start()
     try:
         await hub.run_turn(TurnRequest(
@@ -1268,12 +1276,12 @@ async def test_a_truncated_turn_finishes_done_and_says_so() -> None:
         await chat.post_notice(msg.ref, "That answer was cut short by the model's length limit.", code="truncated")
         return TurnOutcome.TRUNCATED
 
-    hub, _ = _hub(8489, script=cut)
+    hub, _ = _hub(script=cut)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8489, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            events, final = await _drain(s, 8489, started["turnId"])
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            events, final = await _drain(s, hub.port, started["turnId"])
             assert [e["type"] for e in events] == ["turn.started", "message", "notice", "turn.finished"]
             assert events[2]["code"] == "truncated"
             assert events[3]["outcome"] == "truncated" and final == STATUS_DONE
@@ -1297,7 +1305,7 @@ async def test_a_card_from_a_turn_on_another_gateway_is_held_by_the_conversation
     from crucible.ports.chat.types import ApprovalCard, ConversationRef
 
     dispatcher = FakeDispatcher()
-    hub, _ = _hub(8512, dispatcher=dispatcher)
+    hub, _ = _hub(dispatcher=dispatcher)
     chat = HttpChatClient(hub.turns, "helper")
     ref = ConversationRef(channel_id="portal:u-7", conversation_id="portal:c1", message_id="", thread_root_id="")
     card = ApprovalCard(agent="helper", headline="wants to run dangerous", title="wipe (files)", tool="dangerous",
@@ -1310,48 +1318,48 @@ async def test_a_card_from_a_turn_on_another_gateway_is_held_by_the_conversation
         assert post_id  # held, not dropped
         async with aiohttp.ClientSession() as s:
             dispatcher.answerers = {"u-7"}  # the card is the asker's
-            _, seen = await _get(s, 8512, "/v1/agents/helper/conversations/c1")
+            _, seen = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
             assert seen["activeTurn"] is None
             [pending] = seen["pendingCards"]
             # Somebody else of the realm sees the conversation but not the card: its arguments are the asker's.
-            _, other_user = await _get(s, 8512, "/v1/agents/helper/conversations/c1", headers={**AUTH, "X-User-Id": "u-8"})
+            _, other_user = await _get(s, hub.port, "/v1/agents/helper/conversations/c1", headers={**AUTH, "X-User-Id": "u-8"})
             assert other_user["pendingCards"] == []
             assert pending["postId"] == post_id and pending["tool"] == "dangerous" and pending["verdict"] == ""
             assert [a["id"] for a in pending["actions"]] == ["yes", "no"]
             # Another realm's conversation of the same name holds nothing.
-            _, other = await _get(s, 8512, "/v1/agents/helper/conversations/c1",
+            _, other = await _get(s, hub.port, "/v1/agents/helper/conversations/c1",
                                   headers={"Authorization": "Bearer tok-narrow", "X-User-Id": "u-7"})
             assert other.get("pendingCards", []) == [] or other.get("error")
             # A click nobody knows is 404, as is the post named from another realm's conversation;
             # the card's own control reaches the approvals as this caller, on http.
-            status, _ = await _post(s, 8512, "/v1/agents/helper/conversations/c1/actions",
+            status, _ = await _post(s, hub.port, "/v1/agents/helper/conversations/c1/actions",
                                     {"postId": post_id, "actionId": "maybe"})
             assert status == 404
-            status, _ = await _post(s, 8512, "/v1/agents/helper/conversations/c1/actions",
+            status, _ = await _post(s, hub.port, "/v1/agents/helper/conversations/c1/actions",
                                     {"postId": post_id, "actionId": "yes"},
                                     headers={"Authorization": "Bearer tok-other", "X-User-Id": "u-7"})
             assert status == 404 and dispatcher.approvals == []
-            status, answer = await _post(s, 8512, "/v1/agents/helper/conversations/c1/actions",
+            status, answer = await _post(s, hub.port, "/v1/agents/helper/conversations/c1/actions",
                                          {"postId": post_id, "actionId": "yes", "value": "ignored"})
             assert status == 200 and answer == {"outcome": "resolved"}
             assert dispatcher.approvals == [("ap-1", "Allow", "u-7", "http")]
             # The verdict comes back as a card with nothing to click: the conversation holds it no more.
             await chat.update_confirmation(post_id, replace(card, headline="Allowed once", verdict="allowed_once"), [])
-            _, after = await _get(s, 8512, "/v1/agents/helper/conversations/c1")
+            _, after = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
             assert after["pendingCards"] == []
-            status, _ = await _post(s, 8512, "/v1/agents/helper/conversations/c1/actions",
+            status, _ = await _post(s, hub.port, "/v1/agents/helper/conversations/c1/actions",
                                     {"postId": post_id, "actionId": "yes"})
             assert status == 404
             # A card rewritten while still asking is replaced, not doubled; one answered elsewhere is let go.
             second = await chat.post_confirmation(ref, card, [allow], callback_url="")
             await chat.update_confirmation(second, replace(card, headline="still asking"), [allow])
-            _, again = await _get(s, 8512, "/v1/agents/helper/conversations/c1")
+            _, again = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
             assert [c["headline"] for c in again["pendingCards"]] == ["still asking"]
             dispatcher.approval_outcome = ApprovalOutcome.NOT_MINE
-            status, answer = await _post(s, 8512, "/v1/agents/helper/conversations/c1/actions",
+            status, answer = await _post(s, hub.port, "/v1/agents/helper/conversations/c1/actions",
                                          {"postId": second, "actionId": "yes"})
             assert (status, answer) == (200, {"outcome": "not_mine"})
-            _, gone = await _get(s, 8512, "/v1/agents/helper/conversations/c1")
+            _, gone = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
             assert gone["pendingCards"] == []
     finally:
         await hub.stop()
@@ -1392,8 +1400,8 @@ async def test_a_card_held_by_one_replica_is_shown_and_answered_on_another(tmp_p
 
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     dispatcher = FakeDispatcher()
-    hub_a, _ = _hub(8513, dispatcher=dispatcher, turns=HttpTurns(cards=store))
-    hub_b, _ = _hub(8514, dispatcher=dispatcher, turns=HttpTurns(cards=store))
+    hub_a, _ = _hub(dispatcher=dispatcher, turns=HttpTurns(cards=store))
+    hub_b, _ = _hub(dispatcher=dispatcher, turns=HttpTurns(cards=store))
     chat_a = HttpChatClient(hub_a.turns, "helper")
     ref = ConversationRef(channel_id="portal:u-7", conversation_id="portal:c1", message_id="", thread_root_id="")
     card = ApprovalCard(agent="helper", headline="wants to run dangerous", title="wipe (files)", tool="dangerous")
@@ -1403,14 +1411,14 @@ async def test_a_card_held_by_one_replica_is_shown_and_answered_on_another(tmp_p
     try:
         post_id = await chat_a.post_confirmation(ref, card, [allow], callback_url="")
         async with aiohttp.ClientSession() as s:
-            _, on_b = await _get(s, 8514, "/v1/agents/helper/conversations/c1")
+            _, on_b = await _get(s, hub_b.port, "/v1/agents/helper/conversations/c1")
             assert [c["postId"] for c in on_b["pendingCards"]] == [post_id]
-            status, answer = await _post(s, 8514, "/v1/agents/helper/conversations/c1/actions",
+            status, answer = await _post(s, hub_b.port, "/v1/agents/helper/conversations/c1/actions",
                                          {"postId": post_id, "actionId": "yes"})
             assert (status, answer) == (200, {"outcome": "resolved"})
             assert dispatcher.approvals == [("a1.ap-1", "Allow", "u-7", "http")]
             await chat_a.update_confirmation(post_id, replace(card, verdict="allowed_once"), [])  # the verdict, on a
-            _, after = await _get(s, 8514, "/v1/agents/helper/conversations/c1")
+            _, after = await _get(s, hub_b.port, "/v1/agents/helper/conversations/c1")
             assert after["pendingCards"] == []
     finally:
         await hub_a.stop()
@@ -1424,7 +1432,7 @@ async def test_a_held_card_whose_time_is_up_is_let_go_when_the_conversation_is_a
     from crucible.ports.chat.types import ApprovalCard, ConversationRef
 
     dispatcher = FakeDispatcher()
-    hub, _ = _hub(8515, dispatcher=dispatcher)
+    hub, _ = _hub(dispatcher=dispatcher)
     chat = HttpChatClient(hub.turns, "helper")
     ref = ConversationRef(channel_id="portal:u-7", conversation_id="portal:c1", message_id="", thread_root_id="")
     allow = Action(id="yes", label="Allow", value="Allow", context={APPROVAL_KEY: "ap-1"})
@@ -1436,7 +1444,7 @@ async def test_a_held_card_whose_time_is_up_is_let_go_when_the_conversation_is_a
             ref, ApprovalCard(agent="helper", headline="new", expires_at="2999-01-01T00:00:00+00:00"), [allow], callback_url="")
         unsaid = await chat.post_confirmation(ref, ApprovalCard(agent="helper", headline="no expiry"), [allow], callback_url="")
         async with aiohttp.ClientSession() as s:
-            _, seen = await _get(s, 8515, "/v1/agents/helper/conversations/c1")
+            _, seen = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
             assert [c["postId"] for c in seen["pendingCards"]] == [live, unsaid]
         assert await hub.turns.held(stale) is None and await hub.turns.held(live) is not None
     finally:
@@ -1458,15 +1466,15 @@ async def test_an_http_file_is_saved_under_the_conversation_as_the_application_k
         return TurnOutcome.ACTED
 
     store = AttachmentStore(tmp_path, max_bytes=1_000_000)
-    hub, _ = _hub(8516, script=looks, attachments=store, keying=_TaskKey())
+    hub, _ = _hub(script=looks, attachments=store, keying=_TaskKey())
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8516, MESSAGES, {
+            _, started = await _post(s, hub.port, MESSAGES, {
                 "clientMessageId": "m1", "text": "",
                 "files": [{"name": "note.txt", "mime": "text/plain", "data": base64.b64encode(b"hello").decode()}],
             })
-            await _drain(s, 8516, started["turnId"])
+            await _drain(s, hub.port, started["turnId"])
         assert Path(seen[0].attachments[0].path).parent == store.conversation_dir("helper", "task-7")
     finally:
         await hub.stop()
@@ -1486,25 +1494,29 @@ async def test_cancel_goes_through_the_flow_when_the_sink_can_stop_a_turn() -> N
             self.stopped.append(conversation_id)
             return TurnStop.STOPPED
 
+    over, began = asyncio.Event(), asyncio.Event()
+
     async def running(msg, chat):
         record = SessionRecord("helper", msg.channel_id, msg.conversation_id, "dm", "helper--portal-c1", "t", "t")
         hub.turns.begin(record, chat)
-        await asyncio.sleep(0.3)
+        began.set()
+        await over.wait()  # running until the test is done with it
         return TurnOutcome.REPLIED
 
     control = FakeControl()
     sink = StoppableSink(running)
-    hub = HttpHub("127.0.0.1", 8493, TokenCallers(SERVICES), directory=FakeDirectory(), max_wait_s=0.2, control=control)  # type: ignore[arg-type]
+    hub = HttpHub("127.0.0.1", 0, TokenCallers(SERVICES), directory=FakeDirectory(), max_wait_s=0.2, control=control)  # type: ignore[arg-type]
     hub.register_agent("helper", sink, HttpChatClient(hub.turns, "helper"))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8493, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            await asyncio.sleep(0.05)
-            status, answer = await _post(s, 8493, "/v1/agents/helper/conversations/c1/cancel", {})
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            await asyncio.wait_for(began.wait(), 2)
+            status, answer = await _post(s, hub.port, "/v1/agents/helper/conversations/c1/cancel", {})
             assert (status, answer) == (200, {"turnId": started["turnId"], "cancelled": True})
             assert sink.stopped == ["portal:c1"] and control.cancelled == []  # the flow, not the runtime directly
     finally:
+        over.set()
         await hub.stop()
 
 
@@ -1525,12 +1537,12 @@ async def test_a_finished_turn_accounts_for_itself_and_its_calls_outlive_the_jou
     # A short retention, not none: with none the journal may be swept between
     # two polls of the drain — the one that waited while the turn finished and
     # the one that would have read turn.finished — and the drain finds no turn.
-    hub, _ = _hub(8499, script=tools, turns=HttpTurns(traces=store, journal_retention_s=0.5))
+    hub, _ = _hub(script=tools, turns=HttpTurns(traces=store, journal_retention_s=0.5))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8499, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            events, _ = await _drain(s, 8499, started["turnId"])
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            events, _ = await _drain(s, hub.port, started["turnId"])
             finished = events[-1]
             assert finished["type"] == "turn.finished" and finished["outcome"] == "replied"
             assert (finished["calls"], finished["failedCalls"]) == (2, 1)
@@ -1538,7 +1550,7 @@ async def test_a_finished_turn_accounts_for_itself_and_its_calls_outlive_the_jou
             token = finished["traceToken"]
             assert len(token) == 32
             # The journal goes with its retention; the calls do not.
-            status, body = await _get(s, 8499, f"/v1/traces/{token}")
+            status, body = await _get(s, hub.port, f"/v1/traces/{token}")
             assert status == 200
             assert body["agent"] == "helper" and body["conversationId"] == "c1"
             assert [(c["tool"], c["caption"], c["state"]) for c in body["calls"]] == [
@@ -1550,10 +1562,10 @@ async def test_a_finished_turn_accounts_for_itself_and_its_calls_outlive_the_jou
             # nor is another user of the same realm: the record is its owner's,
             # as the journal was, not the calling program's.
             other = {**AUTH, "Authorization": "Bearer tok-other"}
-            status, _ = await _get(s, 8499, f"/v1/traces/{token}", headers=other)
+            status, _ = await _get(s, hub.port, f"/v1/traces/{token}", headers=other)
             assert status == 404
             neighbour = {**AUTH, "X-User-Id": "u2"}
-            status, _ = await _get(s, 8499, f"/v1/traces/{token}", headers=neighbour)
+            status, _ = await _get(s, hub.port, f"/v1/traces/{token}", headers=neighbour)
             assert status == 404
             # A record that names no owner — written by an engine before owners
             # were kept — is answered to nobody, realm or not.
@@ -1561,7 +1573,7 @@ async def test_a_finished_turn_accounts_for_itself_and_its_calls_outlive_the_jou
                 token="0123456789abcdef0123456789abcdef", agent="helper", conversation_id="portal:c1",
                 created_at="2026-10-31T09:00:00+00:00", finished_at="2026-10-31T09:00:01+00:00", calls="[]",
             ))
-            status, _ = await _get(s, 8499, "/v1/traces/0123456789abcdef0123456789abcdef")
+            status, _ = await _get(s, hub.port, "/v1/traces/0123456789abcdef0123456789abcdef")
             assert status == 404
     finally:
         await hub.stop()
@@ -1587,26 +1599,26 @@ async def test_a_turn_without_tools_records_no_trace_and_neither_does_a_hub_with
         await trace.end()
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8498, script=talks, turns=HttpTurns(traces=_Store()))
+    hub, _ = _hub(script=talks, turns=HttpTurns(traces=_Store()))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8498, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
-            events, _ = await _drain(s, 8498, started["turnId"])
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            events, _ = await _drain(s, hub.port, started["turnId"])
             finished = events[-1]
             assert (finished["calls"], finished["failedCalls"], finished["traceToken"]) == (0, 0, "")
             assert written == []  # nothing to keep
     finally:
         await hub.stop()
         await store.close()
-    hub, _ = _hub(8497)  # the default HttpTurns: no store at all
+    hub, _ = _hub()  # the default HttpTurns: no store at all
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8497, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
-            events, _ = await _drain(s, 8497, started["turnId"])
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            events, _ = await _drain(s, hub.port, started["turnId"])
             assert events[-1]["traceToken"] == ""
-            status, _ = await _get(s, 8497, "/v1/traces/0123456789abcdef0123456789abcdef")
+            status, _ = await _get(s, hub.port, "/v1/traces/0123456789abcdef0123456789abcdef")
             assert status == 404
     finally:
         await hub.stop()
@@ -1623,12 +1635,12 @@ async def test_a_call_waiting_on_the_person_is_an_event_of_the_journal() -> None
         await trace.end()
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8496, script=tools)
+    hub, _ = _hub(script=tools)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8496, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            events, _ = await _drain(s, 8496, started["turnId"])
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            events, _ = await _drain(s, hub.port, started["turnId"])
             assert [e["type"] for e in events] == [
                 "turn.started", "tool.started", "tool.awaiting", "tool.finished", "turn.finished",
             ]
@@ -1648,12 +1660,12 @@ async def test_a_cards_event_carries_the_steps_and_a_deleted_post_is_reported_re
         await chat.delete_post(post)
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8489, script=progresses)
+    hub, _ = _hub(script=progresses)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8489, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            events, _ = await _drain(s, 8489, started["turnId"])
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            events, _ = await _drain(s, hub.port, started["turnId"])
             cards = next(e for e in events if e["type"] == "cards")
             assert cards["cards"][0]["steps"] == [
                 {"id": "c1", "title": "Searching for x", "state": "done", "note": ""},
@@ -1675,12 +1687,12 @@ async def test_a_private_notice_reaches_the_callers_journal_with_its_link() -> N
         await chat.whisper_notice(msg.ref, msg.user_id, "Plain.", code="not_admitted")
         return TurnOutcome.NOT_ADMITTED
 
-    hub, _ = _hub(8487, script=refused)
+    hub, _ = _hub(script=refused)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, started = await _post(s, 8487, MESSAGES, {"clientMessageId": "m1", "text": "go"})
-            events, _ = await _drain(s, 8487, started["turnId"])
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            events, _ = await _drain(s, hub.port, started["turnId"])
             notices = [e for e in events if e["type"] == "notice"]
             assert notices[0] == {**notices[0], "code": "not_admitted", "text": "Sign in to go on.", "link": "https://idp.example/s", "label": "Sign in"}
             assert "link" not in notices[1] and "label" not in notices[1]
@@ -1722,10 +1734,10 @@ class SteeringSink(FakeSink):
                 joined.read.set_result(read)
 
 
-def _joining_hub(port: int, script) -> tuple[HttpHub, SteeringSink]:
+def _joining_hub(script) -> tuple[HttpHub, SteeringSink]:
     sink = SteeringSink(script)
     hub = HttpHub(
-        "127.0.0.1", port, TokenCallers(SERVICES), directory=FakeDirectory(), max_wait_s=0.2, join_running_turns=True,
+        "127.0.0.1", 0, TokenCallers(SERVICES), directory=FakeDirectory(), max_wait_s=0.2, join_running_turns=True,
     )
     hub.register_agent("helper", sink, HttpChatClient(hub.turns, "helper"))
     return hub, sink
@@ -1739,34 +1751,38 @@ async def test_with_joining_on_a_message_during_the_turn_joins_it_and_the_journa
         await chat.post_reply(msg.ref, "the answer to both")
         return TurnOutcome.REPLIED
 
-    hub, sink = _joining_hub(8530, slow)
+    hub, sink = _joining_hub(slow)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            status, first = await _post(s, 8530, MESSAGES, {"clientMessageId": "m1", "text": "one"})
+            status, first = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "one"})
             assert status == 202
             # Another message while the turn runs: put to the turn, not refused.
-            status, joined = await _post(s, 8530, MESSAGES, {"clientMessageId": "m2", "text": "and two"})
+            status, joined = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m2", "text": "and two"})
             assert status == 200 and joined == {"turnId": first["turnId"], "conversationId": "c1", "joined": True}
             (steered,) = sink.steered
             assert steered.text == "and two" and steered.user_id == CALLER_USER and steered.gateway == "http"
             assert steered.ref.conversation_id == steered.channel_id and steered.timestamp is not None
             # A retry of the joined message: the same answer, nothing put twice.
-            status, again = await _post(s, 8530, MESSAGES, {"clientMessageId": "m2", "text": "and two"})
+            status, again = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m2", "text": "and two"})
             assert (status, again) == (200, joined) and len(sink.steered) == 1
             # A message with files cannot join; another caller's message is refused as before.
-            status, body = await _post(s, 8530, MESSAGES, {"clientMessageId": "m3", "text": "with a file", "files": [{"name": "a.txt", "mime": "text/plain", "data": "YQ=="}]})
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m3", "text": "with a file", "files": [{"name": "a.txt", "mime": "text/plain", "data": "YQ=="}]})
             assert status == 422 and "cannot join" in body["error"]["message"]
-            status, body = await _post(s, 8530, MESSAGES, {"clientMessageId": "m4", "text": "mine"}, headers=OTHER_AUTH)
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m4", "text": "mine"}, headers=OTHER_AUTH)
             assert status == 409 and body["error"]["code"] == "turn_in_progress"
             # The model reads it: the journal says so.
             sink.settle(True)
-            await asyncio.sleep(0.01)
-            _, page = await _events(s, 8530, first["turnId"])
-            kinds = [(e["type"], e.get("clientMessageId")) for e in page["events"]]
-            assert ("message.joined", "m2") in kinds and ("message.read", "m2") in kinds
+            async with asyncio.timeout(2):
+                while True:
+                    _, page = await _events(s, hub.port, first["turnId"])
+                    kinds = [(e["type"], e.get("clientMessageId")) for e in page["events"]]
+                    if ("message.read", "m2") in kinds:
+                        break
+                    await asyncio.sleep(0.01)
+            assert ("message.joined", "m2") in kinds
             release.set()
-            events, status_word = await _drain(s, 8530, first["turnId"])
+            events, status_word = await _drain(s, hub.port, first["turnId"])
             finished = events[-1]
             assert finished["type"] == "turn.finished" and "next" not in finished
     finally:
@@ -1776,16 +1792,16 @@ async def test_with_joining_on_a_message_during_the_turn_joins_it_and_the_journa
 async def test_with_joining_off_a_sink_that_could_take_the_message_is_not_asked() -> None:
     release = asyncio.Event()
     sink = SteeringSink(lambda msg, chat: _until(release, msg, chat))
-    hub = HttpHub("127.0.0.1", 8533, TokenCallers(SERVICES), directory=FakeDirectory(), max_wait_s=0.2)
+    hub = HttpHub("127.0.0.1", 0, TokenCallers(SERVICES), directory=FakeDirectory(), max_wait_s=0.2)
     hub.register_agent("helper", sink, HttpChatClient(hub.turns, "helper"))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, first = await _post(s, 8533, MESSAGES, {"clientMessageId": "m1", "text": "one"})
-            status, body = await _post(s, 8533, MESSAGES, {"clientMessageId": "m2", "text": "two"})
+            _, first = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "one"})
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m2", "text": "two"})
             assert status == 409 and body["error"]["code"] == "turn_in_progress" and sink.steered == []
             release.set()
-            await _drain(s, 8533, first["turnId"])
+            await _drain(s, hub.port, first["turnId"])
     finally:
         await hub.stop()
 
@@ -1803,24 +1819,24 @@ async def test_a_joined_message_the_turn_never_read_runs_as_the_next_turn_which_
             await chat.post_reply(msg.ref, "second")
         return TurnOutcome.REPLIED
 
-    hub, sink = _joining_hub(8531, slow)
+    hub, sink = _joining_hub(slow)
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, first = await _post(s, 8531, MESSAGES, {"clientMessageId": "m1", "text": "one"})
-            status, joined = await _post(s, 8531, MESSAGES, {"clientMessageId": "m2", "text": "late"})
+            _, first = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "one"})
+            status, joined = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m2", "text": "late"})
             assert status == 200 and joined["joined"] is True
             sink.settle(False)  # the turn ends without reading it
             release.set()
-            events, _ = await _drain(s, 8531, first["turnId"])
+            events, _ = await _drain(s, hub.port, first["turnId"])
             finished = events[-1]
             assert finished["next"]["clientMessageIds"] == ["m2"]
             next_id = finished["next"]["turnId"]
             assert ("message.read", "m2") not in [(e["type"], e.get("clientMessageId")) for e in events]
             # The next turn is the late message's own: a retry of it finds that turn, and its answer is there.
-            status, retry = await _post(s, 8531, MESSAGES, {"clientMessageId": "m2", "text": "late"})
+            status, retry = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m2", "text": "late"})
             assert status == 200 and retry["turnId"] == next_id
-            events, status_word = await _drain(s, 8531, next_id)
+            events, status_word = await _drain(s, hub.port, next_id)
             assert status_word == "done" and [e["text"] for e in events if e["type"] == "message"] == ["second"]
             assert texts == ["one", "late"] and sink.submitted[-1].turn is not None and sink.submitted[-1].turn.turn_id == next_id
     finally:
@@ -1831,25 +1847,25 @@ async def test_while_the_turn_waits_on_a_card_a_message_is_refused_and_a_turn_th
     from crucible.ports.agent.events import CallAwaiting, ToolFinished, ToolStarted
 
     release = asyncio.Event()
-    hub, sink = _joining_hub(8532, lambda msg, chat: _until(release, msg, chat))
+    hub, sink = _joining_hub(lambda msg, chat: _until(release, msg, chat))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
-            _, first = await _post(s, 8532, MESSAGES, {"clientMessageId": "m1", "text": "one"})
+            _, first = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "one"})
             turn = hub.turns.get(first["turnId"])
             assert turn is not None
             turn.calls.on_event(ToolStarted(call_id="c1", tool="jira_create"))
             turn.calls.on_event(CallAwaiting(tool="jira_create"))
             assert turn.calls.awaiting is not None
-            status, body = await _post(s, 8532, MESSAGES, {"clientMessageId": "m2", "text": "wait no"})
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m2", "text": "wait no"})
             assert status == 409 and body["error"]["code"] == "awaiting_person" and body["turnId"] == first["turnId"]
             # The flow cannot take it (no turn there, as it sees it): refused as before.
             turn.calls.on_event(ToolFinished(call_id="c1", tool="jira_create"))  # the card was answered
             sink.takes = False
-            status, body = await _post(s, 8532, MESSAGES, {"clientMessageId": "m3", "text": "again"})
+            status, body = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m3", "text": "again"})
             assert status == 409 and body["error"]["code"] == "turn_in_progress"
             release.set()
-            await _drain(s, 8532, first["turnId"])
+            await _drain(s, hub.port, first["turnId"])
     finally:
         await hub.stop()
 
@@ -1884,23 +1900,23 @@ async def test_a_joined_message_carries_the_callers_scope_into_the_turn_and_into
             return Caller(realm="portal", user_id="u-1", turn=shared)
 
     sink = SteeringSink(slow)
-    hub = HttpHub("127.0.0.1", 8534, _Scoped(), directory=FakeDirectory(), max_wait_s=0.2, join_running_turns=True)
+    hub = HttpHub("127.0.0.1", 0, _Scoped(), directory=FakeDirectory(), max_wait_s=0.2, join_running_turns=True)
     hub.register_agent("helper", sink, HttpChatClient(hub.turns, "helper"))
     await hub.start()
     try:
         async with aiohttp.ClientSession() as s:
             headers = {"Authorization": "Bearer any"}
-            _, first = await _post(s, 8534, MESSAGES, {"clientMessageId": "m1", "text": "hi"}, headers=headers)
-            status, joined = await _post(s, 8534, MESSAGES, {"clientMessageId": "m2", "text": "and this"}, headers=headers)
+            _, first = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"}, headers=headers)
+            status, joined = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m2", "text": "and this"}, headers=headers)
             assert status == 200 and joined["joined"] is True
             (steered,) = sink.steered
             assert steered.turn is not None and steered.turn.turn_id == first["turnId"]
             assert steered.turn.secrets.get("cookie") == "c" and steered.turn.attributes == {"locale": "ru"}
             sink.settle(False)
             release.set()
-            events, _ = await _drain(s, 8534, first["turnId"])
+            events, _ = await _drain(s, hub.port, first["turnId"])
             next_id = events[-1]["next"]["turnId"]
-            await _drain(s, 8534, next_id)
+            await _drain(s, hub.port, next_id)
             late = seen[1]
             assert late.turn is not None and late.turn.turn_id == next_id and late.turn.secrets.get("cookie") == "c"
     finally:
@@ -1913,7 +1929,7 @@ async def test_a_notice_said_between_turns_is_owed_to_the_conversation() -> None
     opens the next turn's journal, so the client sees it as part of that answer."""
     from crucible.ports.chat.types import ConversationRef
 
-    hub, _ = _hub(8487)
+    hub, _ = _hub()
     await hub.start()
     try:
         chat = HttpChatClient(hub.turns, "helper")
@@ -1921,31 +1937,31 @@ async def test_a_notice_said_between_turns_is_owed_to_the_conversation() -> None
         await chat.post_notice(ref, "coder's task abc was called off", code="asker_turn_ended")
         await chat.post_reply(ref, "too late")  # a reply with nobody reading is dropped, as before
         async with aiohttp.ClientSession() as s:
-            _, conv = await _get(s, 8487, "/v1/agents/helper/conversations/c1")
+            _, conv = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
             assert conv["pendingNotices"] == [{"code": "asker_turn_ended", "text": "coder's task abc was called off"}]
-            _, started = await _post(s, 8487, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
-            events, _ = await _drain(s, 8487, started["turnId"])
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "hi"})
+            events, _ = await _drain(s, hub.port, started["turnId"])
             assert [e["type"] for e in events] == ["turn.started", "notice", "message", "turn.finished"]
             assert events[1]["code"] == "asker_turn_ended" and events[1]["owed"] is True
-            _, after = await _get(s, 8487, "/v1/agents/helper/conversations/c1")
+            _, after = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
             assert after["pendingNotices"] == []  # paid
             # Now that a turn ran, a notice is owed to the caller it ran for alone.
             await chat.post_notice(ref, "coder's task def was called off", code="asker_turn_ended")
             other = {"Authorization": "Bearer tok-portal", "X-User-Id": "u-9", "X-Username": "bob"}
-            _, theirs = await _get(s, 8487, "/v1/agents/helper/conversations/c1", headers=other)
+            _, theirs = await _get(s, hub.port, "/v1/agents/helper/conversations/c1", headers=other)
             assert theirs["pendingNotices"] == []
-            _, mine = await _get(s, 8487, "/v1/agents/helper/conversations/c1")
+            _, mine = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
             assert [n["code"] for n in mine["pendingNotices"]] == ["asker_turn_ended"]
             # Another caller's turn in the conversation does not read it either.
-            status, _ = await _post(s, 8487, MESSAGES, {"clientMessageId": "m2", "text": "hi"}, headers=other)
+            status, _ = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m2", "text": "hi"}, headers=other)
             assert status == 202
             for _ in range(50):
-                _, theirs_now = await _get(s, 8487, "/v1/agents/helper/conversations/c1", headers=other)
+                _, theirs_now = await _get(s, hub.port, "/v1/agents/helper/conversations/c1", headers=other)
                 if theirs_now["activeTurn"] is None:
                     break
                 await asyncio.sleep(0.02)
             assert theirs_now["pendingNotices"] == []
-            _, still = await _get(s, 8487, "/v1/agents/helper/conversations/c1")
+            _, still = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
             assert [n["code"] for n in still["pendingNotices"]] == ["asker_turn_ended"]
     finally:
         await hub.stop()
@@ -1965,7 +1981,7 @@ async def test_a_turn_the_engine_starts_on_the_hub_returns_what_waited_on_a_pers
         await chat.post_reply(msg.ref, "do we ship?")
         return TurnOutcome.REPLIED
 
-    hub, _ = _hub(8698, script=asks)
+    hub, _ = _hub(script=asks)
     await hub.start()
     try:
         result = await hub.run_turn(TurnRequest(

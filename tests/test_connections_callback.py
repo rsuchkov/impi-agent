@@ -13,11 +13,13 @@ from crucible.connections.callback import (
     CallbackServer,
 )
 from crucible.connections.sealing import FernetSealer, new_sealing_key
+from tests.conftest import free_port
 from tests.fakes.connections import MemoryConnectionStore, MemoryLinkStore
 from tests.test_connections import FakeProvider, Refuse
 
-PORT = 8606
-URL = f"http://127.0.0.1:{PORT}/oauth/callback"
+
+def _oauth_callback_url(server: CallbackServer) -> str:
+    return f"http://127.0.0.1:{server.port}/oauth/callback"
 
 
 async def _serve(provider: FakeProvider, *, start_again: str | None = None, **over) -> tuple[Connections, CallbackServer]:
@@ -26,15 +28,15 @@ async def _serve(provider: FakeProvider, *, start_again: str | None = None, **ov
         sealer=FernetSealer([new_sealing_key()]), **over,
     )
     server = CallbackServer(
-        service, host="127.0.0.1", port=PORT, start_again=start_again if start_again else DEFAULT_START_AGAIN,
+        service, host="127.0.0.1", port=0, start_again=start_again if start_again else DEFAULT_START_AGAIN,
     )
     await server.start()
     return service, server
 
 
-async def _get(params: dict) -> tuple[int, str, dict]:
+async def _get(server: CallbackServer, params: dict) -> tuple[int, str, dict]:
     async with aiohttp.ClientSession() as s:
-        async with s.get(URL, params=params, allow_redirects=False) as resp:
+        async with s.get(_oauth_callback_url(server), params=params, allow_redirects=False) as resp:
             return resp.status, await resp.text(), dict(resp.headers)
 
 
@@ -44,7 +46,7 @@ async def test_a_connect_comes_back_and_is_finished(caplog: pytest.LogCaptureFix
     try:
         state, code = provider.consent(await service.begin("mattermost:u1", "gitlab"))
         with caplog.at_level(logging.DEBUG):
-            status, page, headers = await _get({"state": state, "code": code})
+            status, page, headers = await _get(server, {"state": state, "code": code})
         assert status == 200 and "account alice is connected" in page
         assert await service.connected("mattermost:u1") == {"gitlab": provider.accounts["access-1"]}
         # Nothing of the request is written down, and the page lets nothing on.
@@ -59,9 +61,9 @@ async def test_a_declined_consent_spends_the_link() -> None:
     service, server = await _serve(provider)
     try:
         state, code = provider.consent(await service.begin("mattermost:u1", "gitlab"))
-        status, page, _ = await _get({"state": state, "error": "access_denied"})
+        status, page, _ = await _get(server, {"state": state, "error": "access_denied"})
         assert status == 200 and "declined" in page
-        status, page, _ = await _get({"state": state, "code": code})
+        status, page, _ = await _get(server, {"state": state, "code": code})
         assert status == 400 and "expired or was already used" in page
     finally:
         await server.stop()
@@ -73,7 +75,7 @@ async def test_an_account_the_rule_refuses_is_named_and_escaped() -> None:
     try:
         hostile = ProviderAccount(id="1", username="<script>x</script>", email="e@example.com")
         state, code = provider.consent(await service.begin("mattermost:u1", "gitlab"), account=hostile)
-        status, page, _ = await _get({"state": state, "code": code})
+        status, page, _ = await _get(server, {"state": state, "code": code})
         assert status == 403 and "its email is not yours" in page
         assert "<script>" not in page and "&lt;script&gt;" in page
     finally:
@@ -86,7 +88,7 @@ async def test_a_provider_that_cannot_answer_asks_for_another_try() -> None:
     service, server = await _serve(provider)
     try:
         state, code = provider.consent(await service.begin("mattermost:u1", "gitlab"))
-        status, page, _ = await _get({"state": state, "code": code})
+        status, page, _ = await _get(server, {"state": state, "code": code})
         assert status == 503 and "did not answer" in page
     finally:
         await server.stop()
@@ -95,9 +97,9 @@ async def test_a_provider_that_cannot_answer_asks_for_another_try() -> None:
 async def test_a_request_that_is_no_connect_is_turned_away() -> None:
     _, server = await _serve(FakeProvider())
     try:
-        assert (await _get({}))[0] == 400
-        assert (await _get({"state": "s"}))[0] == 400
-        assert (await _get({"state": "never-issued", "code": "c"}))[0] == 400
+        assert (await _get(server, {}))[0] == 400
+        assert (await _get(server, {"state": "s"}))[0] == 400
+        assert (await _get(server, {"state": "never-issued", "code": "c"}))[0] == 400
     finally:
         await server.stop()
 
@@ -105,7 +107,7 @@ async def test_a_request_that_is_no_connect_is_turned_away() -> None:
 async def test_a_page_that_did_not_connect_says_where_to_start_again() -> None:
     _, server = await _serve(FakeProvider(), start_again="Press Connect in the chat.")
     try:
-        status, page, _ = await _get({"state": "never-issued", "code": "c"})
+        status, page, _ = await _get(server, {"state": "never-issued", "code": "c"})
         assert status == 400 and "Press Connect in the chat." in page
     finally:
         await server.stop()
@@ -147,11 +149,11 @@ async def test_the_application_draws_the_page_and_the_flow_keeps_its_headers() -
         connections=MemoryConnectionStore(), links=MemoryLinkStore(), providers={"gitlab": provider},
         sealer=FernetSealer([new_sealing_key()]),
     )
-    server = CallbackServer(service, host="127.0.0.1", port=PORT, start_again="Press Connect.", page=_Picture())
+    server = CallbackServer(service, host="127.0.0.1", port=0, start_again="Press Connect.", page=_Picture())
     await server.start()
     try:
         state, code = provider.consent(await service.begin("mattermost:u1", "gitlab"))
-        status, body, headers = await _get({"state": state, "code": code})
+        status, body, headers = await _get(server, {"state": state, "code": code})
         assert status == 200 and "gitlab as" in body and "<img" in body
         # The page's own policy and referrer stand; what it did not set, the flow adds.
         assert headers["Content-Security-Policy"] == "default-src 'none'; img-src data:"
@@ -159,19 +161,19 @@ async def test_the_application_draws_the_page_and_the_flow_keeps_its_headers() -
         assert headers["X-Content-Type-Options"] == "nosniff"
         assert outcomes[-1].connected is not None and outcomes[-1].refusal == "" and outcomes[-1].start_again == "Press Connect."
         # Every way a connect does not go through is a word the page reads.
-        status, body, _ = await _get({})
+        status, body, _ = await _get(server, {})
         assert status == 400 and body.startswith(OUTCOME_NOT_A_CONNECT)
         state2, _code2 = provider.consent(await service.begin("mattermost:u1", "gitlab"))
-        status, body, _ = await _get({"state": state2, "error": "access_denied"})
+        status, body, _ = await _get(server, {"state": state2, "error": "access_denied"})
         assert status == 200 and body.startswith(LINK_DENIED)
         state3, _code3 = provider.consent(await service.begin("mattermost:u1", "gitlab"))
-        status, body, _ = await _get({"state": state3})
+        status, body, _ = await _get(server, {"state": state3})
         assert status == 400 and body.startswith(OUTCOME_NO_CODE)
-        status, body, _ = await _get({"state": "stale", "code": "x"})
+        status, body, _ = await _get(server, {"state": "stale", "code": "x"})
         assert status == 400 and body.startswith(LINK_EXPIRED)
         provider.identify_error = ProviderUnavailable("down")
         state4, code4 = provider.consent(await service.begin("mattermost:u1", "gitlab"))
-        status, body, _ = await _get({"state": state4, "code": code4})
+        status, body, _ = await _get(server, {"state": state4, "code": code4})
         assert status == 503 and body.startswith(OUTCOME_PROVIDER_UNAVAILABLE)
         assert [o.status for o in outcomes] == [200, 400, 200, 400, 400, 503]
     finally:
@@ -182,11 +184,13 @@ async def test_the_application_draws_the_page_and_the_flow_keeps_its_headers() -
 
 
 async def _serve_credential(provider, *, page=None) -> tuple[Connections, CallbackServer]:
+    # The form's address is the service's, made before the server it points at.
+    port = free_port()
     service = Connections(
         connections=MemoryConnectionStore(), links=MemoryLinkStore(), providers={"graylog": provider},
-        sealer=FernetSealer([new_sealing_key()]), credential_form_url=f"http://127.0.0.1:{PORT}/connect",
+        sealer=FernetSealer([new_sealing_key()]), credential_form_url=f"http://127.0.0.1:{port}/connect",
     )
-    server = CallbackServer(service, host="127.0.0.1", port=PORT, start_again="Press Connect.", page=page)
+    server = CallbackServer(service, host="127.0.0.1", port=port, start_again="Press Connect.", page=page)
     await server.start()
     return service, server
 
@@ -305,15 +309,32 @@ async def test_the_applications_page_may_carry_the_person_on_with_a_redirect_and
         connections=MemoryConnectionStore(), links=MemoryLinkStore(), providers={"gitlab": provider},
         sealer=FernetSealer([new_sealing_key()]),
     )
-    server = CallbackServer(service, host="127.0.0.1", port=PORT, page=_Stepped())
+    server = CallbackServer(service, host="127.0.0.1", port=0, page=_Stepped())
     await server.start()
     try:
         state, code = provider.consent(await service.begin("mattermost:u1", "gitlab"))
         async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as s:
-            async with s.get(URL, params={"state": state, "code": code}, allow_redirects=False, cookies={"step": "before"}) as resp:
+            async with s.get(_oauth_callback_url(server), params={"state": state, "code": code}, allow_redirects=False, cookies={"step": "before"}) as resp:
                 assert resp.status == 303 and resp.headers["Location"].startswith("https://idp.example/authorize")
                 assert "step=s1" in resp.headers.get("Set-Cookie", "")
                 assert resp.headers["Cache-Control"] == "no-store" and resp.headers["Referrer-Policy"] == "no-referrer"
         assert seen == [("/oauth/callback", "before")]  # the page saw the request, cookies included
+    finally:
+        await server.stop()
+
+
+async def test_the_callback_says_the_port_it_was_given(caplog: pytest.LogCaptureFixture) -> None:
+    service = Connections(
+        connections=MemoryConnectionStore(), links=MemoryLinkStore(), providers={"gitlab": FakeProvider()},
+        sealer=FernetSealer([new_sealing_key()]),
+    )
+    server = CallbackServer(service, host="127.0.0.1", port=0)
+    assert server.port == 0
+    with caplog.at_level(logging.INFO, logger="crucible.connections.callback"):
+        await server.start()
+    try:
+        assert server.port > 0
+        assert f"127.0.0.1:{server.port}/oauth/callback" in caplog.text  # the log names the port it got, not 0
+        assert (await _get(server, {}))[0] == 400
     finally:
         await server.stop()

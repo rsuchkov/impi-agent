@@ -11,7 +11,6 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
 from crucible.approvals.card import card_markdown
-from crucible.gateways.handle import REPLY_BLOCKS
 from crucible.gateways.slack.events import is_direct_channel, ts_time
 from crucible.gateways.slack.formatter import markdown_to_mrkdwn
 from crucible.gateways.slack.message_text import message_text
@@ -21,11 +20,7 @@ from crucible.gateways.slack.rendering import (
     build_confirmation_blocks,
     build_modal_view,
 )
-from crucible.gateways.slack.reply import (
-    REPLY_FORMATS,
-    REPLY_TEXT,
-    reply_posts,
-)
+from crucible.gateways.slack.reply import reply_posts
 from crucible.ports.chat.admin import ChannelMember
 from crucible.ports.chat.client import WHISPER_LINK_LABEL
 from crucible.ports.chat.types import (
@@ -107,16 +102,11 @@ class SlackChatClient:
         *,
         max_post_chars: int = 3500,
         agent_sessions: bool = False,
-        reply_format: str = REPLY_BLOCKS,
     ) -> None:
         self._client = client
+        # The longest post of the text way, which a reply takes only when its
+        # blocks cannot be built or Slack refuses them (``post_reply``).
         self._max_post_chars = max_post_chars
-        # How a reply is posted (``REPLY_*``): as blocks — tables and charts
-        # drawn by Slack — or as text alone, the way before blocks; the text
-        # way is kept for a while for a deployment that wants the old look back.
-        if reply_format not in REPLY_FORMATS:
-            raise ValueError(f"reply_format must be one of {', '.join(REPLY_FORMATS)}, not {reply_format!r}")
-        self._reply_format = reply_format
         # Whether this bot is an agent in Slack's Agents panel (the app has
         # ``agent_view``): then a turn's conversation is marked ``processing``
         # and gets Slack's Stop button. A plain bot has no session to mark.
@@ -126,13 +116,10 @@ class SlackChatClient:
     async def post_reply(self, ref: ConversationRef, text: str, *, hop_depth: int = 0) -> None:
         # hop_depth is not propagated: Slack messages carry no round-tripping
         # metadata another agent could read (unlike MM post props).
-        if self._reply_format == REPLY_TEXT:
-            # Agent prose is Markdown; convert BEFORE chunking so a code fence or
-            # link never straddles a chunk boundary mid-token.
-            await self._post_chunks(ref, markdown_to_mrkdwn(text))
-            return
         # Delivering the reply beats formatting it: a reply the blocks cannot
-        # be built for, or a post Slack refuses, goes the text way instead.
+        # be built for, or a post Slack refuses, goes the text way instead —
+        # converted to mrkdwn BEFORE chunking, so a code fence or link never
+        # straddles a chunk boundary mid-token.
         try:
             posts = reply_posts(text)
         except Exception:  # noqa: BLE001 - the text way is the fallback for any fault here

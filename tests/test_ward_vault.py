@@ -17,6 +17,8 @@ import io
 import pytest
 from aiohttp import web
 
+from crucible.server_port import bound_port
+from tests.conftest import free_port
 from ward import cli as ward_cli
 from ward.ports import SecretBackendError, UnlockMaterial
 from ward.vault import VaultBackend
@@ -49,10 +51,13 @@ class StubVault:
         self.secret_ids: dict[str, str] = {}  # accessor -> secret id
         self.destroyed: list[str] = []
         self._runner: web.AppRunner | None = None
+        self.port = 0  # where it listens, once started
 
     # -- lifecycle ------------------------------------------------------------
 
-    async def start(self, port: int) -> None:
+    async def start(self, port: int = 0) -> None:
+        """Listen on ``port`` — one the system picks, unless the test had to
+        name the address before the store was up."""
         app = web.Application()
         app.router.add_get("/v1/sys/seal-status", self._seal_status)
         app.router.add_put("/v1/sys/init", self._init)
@@ -78,6 +83,7 @@ class StubVault:
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         await web.TCPSite(self._runner, "127.0.0.1", port).start()
+        self.port = bound_port(self._runner, port)
 
     async def stop(self) -> None:
         if self._runner is not None:
@@ -189,19 +195,19 @@ class StubVault:
         return web.json_response({"data": {"keys": sorted(self.data)}})
 
 
-async def _live(port: int, **over) -> tuple[StubVault, VaultBackend]:
+async def _live(**over) -> tuple[StubVault, VaultBackend]:
     """A stub Vault plus an adapter already logged in against it."""
     stub = StubVault(**over)
-    await stub.start(port)
-    backend = VaultBackend(f"http://127.0.0.1:{port}", mount=MOUNT, role_id=ROLE_ID)
+    await stub.start()
+    backend = VaultBackend(f"http://127.0.0.1:{stub.port}", mount=MOUNT, role_id=ROLE_ID)
     await backend.unlock(UnlockMaterial(auth_secret=SECRET_ID))
     return stub, backend
 
 
 async def test_status_reports_an_uninitialized_vault_as_sealed() -> None:
     stub = StubVault(initialized=False, sealed=True)
-    await stub.start(8481)
-    backend = VaultBackend("http://127.0.0.1:8481", role_id=ROLE_ID)
+    await stub.start()
+    backend = VaultBackend(f"http://127.0.0.1:{stub.port}", role_id=ROLE_ID)
     try:
         state = await backend.status()
         assert state.reachable and state.sealed and not state.authenticated
@@ -215,7 +221,7 @@ async def test_status_reports_an_uninitialized_vault_as_sealed() -> None:
 async def test_an_unreachable_vault_is_a_status_not_a_crash() -> None:
     # Nothing is listening on this port; the engine must still be able to say
     # what is wrong rather than fail to start.
-    backend = VaultBackend("http://127.0.0.1:8482", role_id=ROLE_ID)
+    backend = VaultBackend(f"http://127.0.0.1:{free_port()}", role_id=ROLE_ID)
     try:
         state = await backend.status()
         assert not state.reachable and not state.usable
@@ -226,8 +232,8 @@ async def test_an_unreachable_vault_is_a_status_not_a_crash() -> None:
 
 async def test_unlock_unseals_and_logs_in() -> None:
     stub = StubVault(sealed=True)
-    await stub.start(8483)
-    backend = VaultBackend("http://127.0.0.1:8483", role_id=ROLE_ID)
+    await stub.start()
+    backend = VaultBackend(f"http://127.0.0.1:{stub.port}", role_id=ROLE_ID)
     try:
         state = await backend.unlock(
             UnlockMaterial(unseal_key=UNSEAL_KEY, auth_secret=SECRET_ID)
@@ -242,8 +248,8 @@ async def test_unlock_unseals_and_logs_in() -> None:
 
 async def test_a_wrong_unseal_key_leaves_it_sealed_and_says_so() -> None:
     stub = StubVault(sealed=True)
-    await stub.start(8484)
-    backend = VaultBackend("http://127.0.0.1:8484", role_id=ROLE_ID)
+    await stub.start()
+    backend = VaultBackend(f"http://127.0.0.1:{stub.port}", role_id=ROLE_ID)
     try:
         with pytest.raises(SecretBackendError) as caught:
             await backend.unlock(UnlockMaterial(unseal_key="wrong"))
@@ -260,8 +266,8 @@ async def test_a_malformed_unseal_key_also_reports_as_sealed() -> None:
     the caller's remedy is the same."""
     stub = StubVault(sealed=True)
     stub.reject_unseal = True
-    await stub.start(8531)
-    backend = VaultBackend("http://127.0.0.1:8531", role_id=ROLE_ID)
+    await stub.start()
+    backend = VaultBackend(f"http://127.0.0.1:{stub.port}", role_id=ROLE_ID)
     try:
         with pytest.raises(SecretBackendError) as caught:
             await backend.unlock(UnlockMaterial(unseal_key="not-base64!"))
@@ -274,8 +280,8 @@ async def test_a_malformed_unseal_key_also_reports_as_sealed() -> None:
 
 async def test_a_wrong_credential_is_refused_and_holds_no_token() -> None:
     stub = StubVault()
-    await stub.start(8485)
-    backend = VaultBackend("http://127.0.0.1:8485", role_id=ROLE_ID)
+    await stub.start()
+    backend = VaultBackend(f"http://127.0.0.1:{stub.port}", role_id=ROLE_ID)
     try:
         with pytest.raises(SecretBackendError):
             await backend.unlock(UnlockMaterial(auth_secret="not-the-secret-id"))
@@ -286,7 +292,7 @@ async def test_a_wrong_credential_is_refused_and_holds_no_token() -> None:
 
 
 async def test_values_round_trip_through_the_mount() -> None:
-    stub, backend = await _live(8486)
+    stub, backend = await _live()
     try:
         await backend.write("github-token", {"value": "ghp_xxx"})
         await backend.write("smtp", {"username": "bot", "password": "hunter2"})
@@ -301,7 +307,7 @@ async def test_values_round_trip_through_the_mount() -> None:
 
 
 async def test_an_empty_mount_lists_nothing_rather_than_failing() -> None:
-    stub, backend = await _live(8487)
+    stub, backend = await _live()
     try:
         assert await backend.names() == []
     finally:
@@ -310,7 +316,7 @@ async def test_an_empty_mount_lists_nothing_rather_than_failing() -> None:
 
 
 async def test_a_missing_secret_and_a_missing_field_both_raise() -> None:
-    stub, backend = await _live(8488)
+    stub, backend = await _live()
     try:
         with pytest.raises(SecretBackendError):
             await backend.read(SecretRef("nope"))
@@ -326,7 +332,7 @@ async def test_an_expired_token_is_renewed_once_and_the_read_succeeds() -> None:
     """The engine outlives its AppRole token. A read that comes back forbidden
     logs in again and retries, so a long-running deployment doesn't need an
     unlock every time the TTL rolls over."""
-    stub, backend = await _live(8489)
+    stub, backend = await _live()
     try:
         await backend.write("github-token", {"value": "ghp_xxx"})
         assert stub.logins == 1
@@ -341,7 +347,7 @@ async def test_an_expired_token_is_renewed_once_and_the_read_succeeds() -> None:
 async def test_a_second_refusal_is_a_real_permission_problem() -> None:
     """Logging in again fixes an expired token but not a revoked policy, so the
     retry must be one attempt and not a loop."""
-    stub, backend = await _live(8490)
+    stub, backend = await _live()
     try:
         await backend.write("github-token", {"value": "ghp_xxx"})
         stub.deny_all = True
@@ -355,8 +361,8 @@ async def test_a_second_refusal_is_a_real_permission_problem() -> None:
 
 async def test_reading_without_a_credential_refuses_before_the_network() -> None:
     stub = StubVault()
-    await stub.start(8491)
-    backend = VaultBackend("http://127.0.0.1:8491", role_id=ROLE_ID)
+    await stub.start()
+    backend = VaultBackend(f"http://127.0.0.1:{stub.port}", role_id=ROLE_ID)
     try:
         with pytest.raises(SecretBackendError):
             await backend.read(SecretRef("github-token"))
@@ -368,8 +374,8 @@ async def test_reading_without_a_credential_refuses_before_the_network() -> None
 
 async def test_bootstrap_initialises_and_leaves_a_usable_backend() -> None:
     stub = StubVault(initialized=False, sealed=True)
-    await stub.start(8492)
-    backend = VaultBackend("http://127.0.0.1:8492", mount=MOUNT)
+    await stub.start()
+    backend = VaultBackend(f"http://127.0.0.1:{stub.port}", mount=MOUNT)
     try:
         material = await backend.bootstrap()
         assert material.unseal_key == UNSEAL_KEY
@@ -390,8 +396,8 @@ async def test_bootstrap_initialises_and_leaves_a_usable_backend() -> None:
 
 async def test_bootstrap_refuses_to_touch_an_initialised_vault() -> None:
     stub = StubVault(initialized=True)
-    await stub.start(8493)
-    backend = VaultBackend("http://127.0.0.1:8493", mount=MOUNT)
+    await stub.start()
+    backend = VaultBackend(f"http://127.0.0.1:{stub.port}", mount=MOUNT)
     try:
         with pytest.raises(SecretBackendError) as caught:
             await backend.bootstrap()
@@ -402,7 +408,7 @@ async def test_bootstrap_refuses_to_touch_an_initialised_vault() -> None:
 
 
 async def test_closing_forgets_the_credential() -> None:
-    stub, backend = await _live(8494)
+    stub, backend = await _live()
     try:
         assert (await backend.status()).authenticated
         await backend.close()
@@ -416,8 +422,8 @@ async def test_the_broker_can_replace_its_own_credential() -> None:
     """What lets the ceremony end without keeping a root token: replacing a
     credential is something its holder may do for itself."""
     stub = StubVault(initialized=False, sealed=True)
-    await stub.start(8494)
-    backend = VaultBackend("http://127.0.0.1:8494", mount=MOUNT)
+    await stub.start()
+    backend = VaultBackend(f"http://127.0.0.1:{stub.port}", mount=MOUNT)
     try:
         first = await backend.bootstrap()
         fresh = await backend.rotate()
@@ -448,8 +454,9 @@ async def test_the_ceremony_waits_for_a_store_that_is_still_starting(
     nothing saying that the same command would work on a second try."""
     monkeypatch.setattr(ward_cli, "_STORE_POLL_S", 0.05)  # several misses, not one
     stub = StubVault(initialized=False, sealed=True)
-    backend = VaultBackend("http://127.0.0.1:8495", mount=MOUNT)
-    late = asyncio.create_task(_start_late(stub, 8495, after=0.3))
+    port = free_port()  # the address the ceremony reaches for before anything listens there
+    backend = VaultBackend(f"http://127.0.0.1:{port}", mount=MOUNT)
+    late = asyncio.create_task(_start_late(stub, port, after=0.3))
     said = io.StringIO()
     try:
         material = await ward_cli._initialise(backend, out=said)
@@ -470,7 +477,7 @@ async def test_a_store_that_never_comes_up_is_reported_as_the_store(
     waiting: an operator who reads "unreachable" should go and look at the
     store, whether the wait was a moment or a minute."""
     monkeypatch.setattr(ward_cli, "_STORE_WAIT_S", 0.2)
-    backend = VaultBackend("http://127.0.0.1:8496", mount=MOUNT)
+    backend = VaultBackend(f"http://127.0.0.1:{free_port()}", mount=MOUNT)
     try:
         with pytest.raises(SecretBackendError) as caught:
             await ward_cli._initialise(backend, out=io.StringIO())

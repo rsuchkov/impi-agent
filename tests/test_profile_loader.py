@@ -209,13 +209,6 @@ def _yaml_with_env(value: str) -> str:
     return GOOD_YAML.replace("tools: [list_agents]", f"tools: [read, bash]\n  env: {value}")
 
 
-def test_runtime_env_names_what_the_agent_inherits(tmp_path: Path) -> None:
-    _write_agent(tmp_path, "assistant", _yaml_with_env("[BROWSER_CDP_URL, MYSERVICE_*]"))
-    assert FsProfileStore(tmp_path, library=None).get("assistant").inherit == (
-        "BROWSER_CDP_URL", "MYSERVICE_*",
-    )
-
-
 def test_runtime_env_absent_means_nothing_beyond_the_base_set(tmp_path: Path) -> None:
     _write_agent(tmp_path, "assistant", GOOD_YAML)
     assert FsProfileStore(tmp_path, library=None).get("assistant").inherit == ()

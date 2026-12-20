@@ -9,6 +9,7 @@ Real TLS on a real socket — a fake here would assert nothing, since the proper
 under test belongs to the TLS layer.
 """
 
+import logging
 import ssl
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -82,7 +83,7 @@ class Rig:
         return f"https://localhost:{self.port}{path}"
 
 
-async def _rig(tmp_path: Path, port: int, broker: FakeBroker | None = None) -> Rig:
+async def _rig(tmp_path: Path, broker: FakeBroker | None = None) -> Rig:
     ca, ca_material = CertificateAuthority.create()
     ca_material.write(tmp_path / "ca.crt", tmp_path / "ca.key")
     server_material = ca.issue_server(("localhost", "127.0.0.1"))
@@ -93,7 +94,7 @@ async def _rig(tmp_path: Path, port: int, broker: FakeBroker | None = None) -> R
         broker,  # type: ignore[arg-type]  # structural test double
         ca,
         host="127.0.0.1",
-        port=port,
+        port=0,
         ssl_context=mutual_tls(
             certificate=tmp_path / "ward.crt",
             key=tmp_path / "ward.key",
@@ -101,7 +102,7 @@ async def _rig(tmp_path: Path, port: int, broker: FakeBroker | None = None) -> R
         ),
     )
     await server.start()
-    return Rig(server, broker, ca, tmp_path, port)
+    return Rig(server, broker, ca, tmp_path, server.port)
 
 
 def _body(**over) -> dict:
@@ -119,7 +120,7 @@ def _body(**over) -> dict:
 
 async def test_without_a_certificate_no_handler_is_reached(tmp_path: Path) -> None:
     """Refused by TLS, not by code — the request never becomes a request."""
-    rig = await _rig(tmp_path, 8561)
+    rig = await _rig(tmp_path)
     try:
         async with aiohttp.ClientSession() as session:
             with pytest.raises(aiohttp.ClientError):
@@ -136,7 +137,7 @@ async def test_a_certificate_from_another_ca_is_refused(tmp_path: Path) -> None:
     stranger, _ = CertificateAuthority.create("somebody-else")
     material = stranger.issue_client("assistant")
     material.write(tmp_path / "fake.crt", tmp_path / "fake.key")
-    rig = await _rig(tmp_path, 8562)
+    rig = await _rig(tmp_path)
     try:
         context = ssl.create_default_context(
             ssl.Purpose.SERVER_AUTH, cafile=str(tmp_path / "ca.crt")
@@ -151,11 +152,22 @@ async def test_a_certificate_from_another_ca_is_refused(tmp_path: Path) -> None:
         await rig.server.stop()
 
 
+async def test_the_broker_says_the_port_it_was_given(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="ward.server"):
+        rig = await _rig(tmp_path)
+    try:
+        assert rig.server.port > 0 and rig.port == rig.server.port
+        assert f"https://127.0.0.1:{rig.server.port} " in caplog.text  # the port it got, not the 0 it was built with
+    finally:
+        await rig.server.stop()
+    assert WardServer(FakeBroker(), CertificateAuthority.create()[0], port=0).port == 0  # type: ignore[arg-type]
+
+
 # -- identity ------------------------------------------------------------------
 
 
 async def test_the_agent_the_broker_sees_is_the_one_the_ca_signed(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8563)
+    rig = await _rig(tmp_path)
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
@@ -171,7 +183,7 @@ async def test_the_agent_the_broker_sees_is_the_one_the_ca_signed(tmp_path: Path
 
 
 async def test_one_agent_cannot_ask_as_another(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8564)
+    rig = await _rig(tmp_path)
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
@@ -186,7 +198,7 @@ async def test_one_agent_cannot_ask_as_another(tmp_path: Path) -> None:
 async def test_the_operator_certificate_is_not_an_agent(tmp_path: Path) -> None:
     """Administering and asking are different jobs. A policy is keyed by an
     agent's name, and `operator` is not one."""
-    rig = await _rig(tmp_path, 8565)
+    rig = await _rig(tmp_path)
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
@@ -208,7 +220,7 @@ async def test_an_agent_cannot_reach_the_operator_routes(
     tmp_path: Path, method: str, path: str
 ) -> None:
     """404 rather than 403: an agent has no business learning that these exist."""
-    rig = await _rig(tmp_path, 8566)
+    rig = await _rig(tmp_path)
     try:
         async with aiohttp.ClientSession() as session:
             async with session.request(
@@ -224,7 +236,7 @@ async def test_an_agent_cannot_reach_the_operator_routes(
 
 
 async def test_the_operator_can_read_status_and_unlock(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8567)
+    rig = await _rig(tmp_path)
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(
@@ -245,7 +257,7 @@ async def test_the_operator_can_read_status_and_unlock(tmp_path: Path) -> None:
 async def test_the_operator_can_mint_an_identity_for_a_new_agent(tmp_path: Path) -> None:
     """The CA key lives here and nowhere else, so this is how a new agent gets
     one — which keeps a compromised engine from inventing agents."""
-    rig = await _rig(tmp_path, 8568)
+    rig = await _rig(tmp_path)
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
@@ -263,7 +275,7 @@ async def test_the_operator_can_mint_an_identity_for_a_new_agent(tmp_path: Path)
 
 
 async def test_the_operator_name_cannot_be_minted_again(tmp_path: Path) -> None:
-    rig = await _rig(tmp_path, 8569)
+    rig = await _rig(tmp_path)
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
@@ -279,7 +291,7 @@ async def test_the_operator_name_cannot_be_minted_again(tmp_path: Path) -> None:
 
 async def test_a_refusal_carries_no_reason(tmp_path: Path) -> None:
     broker = FakeBroker(LeaseResult(granted=False, decision=DECISION_NO_POLICY))
-    rig = await _rig(tmp_path, 8570, broker)
+    rig = await _rig(tmp_path, broker)
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
@@ -295,7 +307,7 @@ async def test_a_refusal_carries_no_reason(tmp_path: Path) -> None:
 async def test_ward_does_not_ask_about_the_agents_conversation(tmp_path: Path) -> None:
     """It has no idea where the agent is talking, and does not need one: the
     card goes to an approver, not into the agent's channel."""
-    rig = await _rig(tmp_path, 8571)
+    rig = await _rig(tmp_path)
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
@@ -318,7 +330,7 @@ async def test_ward_does_not_ask_about_the_agents_conversation(tmp_path: Path) -
     ],
 )
 async def test_a_malformed_request_is_a_client_error(tmp_path: Path, body: dict) -> None:
-    rig = await _rig(tmp_path, 8572)
+    rig = await _rig(tmp_path)
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
@@ -333,7 +345,7 @@ async def test_a_malformed_request_is_a_client_error(tmp_path: Path, body: dict)
 async def test_rotating_the_credential_is_an_operator_verb(tmp_path: Path) -> None:
     """The answer carries a live credential, so it goes to the certificate no
     agent has — over the same mutual TLS that carries a secret's value."""
-    rig = await _rig(tmp_path, 8571)
+    rig = await _rig(tmp_path)
     rig.server._operations = _FakeOperations()  # type: ignore[assignment]
     try:
         async with aiohttp.ClientSession() as session:

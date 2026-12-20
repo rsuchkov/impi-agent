@@ -70,6 +70,7 @@ class RelayServer:
         # conversation forgotten has its process stopped first, so nothing
         # writes the memory back.
         self._live: dict[str, set[asyncio.subprocess.Process]] = {}
+        self._runner: web.AppRunner | None = None
 
     def app(self) -> web.Application:
         app = web.Application()
@@ -89,17 +90,31 @@ class RelayServer:
         log_confinement(self._config.launcher)
         runner = web.AppRunner(self.app())
         await runner.setup()
+        self._runner = runner
         site = web.TCPSite(runner, self._config.host, self._config.port)
         await site.start()
         logger.info(
             "Runtime relay for %s listening on %s:%d (protocol %d)",
-            self._config.agent, self._config.host, self._config.port,
+            self._config.agent, self._config.host, self.port,
             wire.PROTOCOL_VERSION,
         )
         try:
             await asyncio.Event().wait()
         finally:
+            self._runner = None
             await runner.cleanup()
+
+    @property
+    def port(self) -> int:
+        """The port the relay listens on — the one the system chose, once
+        ``run`` is serving, when it was configured with 0. The engine's
+        ``crucible.server_port`` says the same; the relay imports nothing of
+        the engine's, so it reads the address itself."""
+        if self._runner is not None:
+            for address in self._runner.addresses:
+                if isinstance(address, tuple) and len(address) >= 2:
+                    return int(address[1])
+        return self._config.port
 
     # -- endpoints ----------------------------------------------------------
 

@@ -5,11 +5,9 @@ rather than run other than its profile says."""
 
 import asyncio
 import dataclasses
-import socket
 from pathlib import Path
 
 import pytest
-from aiohttp import web
 
 from crucible.ports.entitlement import ModelNotAllowed
 from crucible.runtimes.acp import AcpProfile, AcpRuntime
@@ -28,6 +26,7 @@ from impi.runtimes import (
 )
 from runtime_relay.config import HostConfig
 from runtime_relay.server import RelayServer
+from tests.conftest import free_port, serve_app
 
 ASSISTANT_YAML = """\
 name: assistant
@@ -367,13 +366,9 @@ async def test_outside_the_engine_an_agent_in_its_own_container_is_asked_what_it
     (relay_sessions / "assistant--c1" / "2026-01-01_assistant--c1.jsonl").write_text("{}")
     config = HostConfig(
         agent="assistant", token="host-token", profile_dir=tmp_path, library_dir=None,
-        session_dir=relay_sessions, work_dir=tmp_path / "work", runtime_bin="pi", extensions=(),
+        session_dir=relay_sessions, work_dir=tmp_path / "work", runtime_bin="pi", extensions=(), port=0,
     )
-    runner = web.AppRunner(RelayServer(config).app())
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    port = runner.addresses[0][1]
+    runner, port = await serve_app(RelayServer(config).app())
     monkeypatch.setenv("AGENTS_HOST_TOKEN__ASSISTANT", "host-token")
     monkeypatch.setenv("AGENTS_HOST_URL__ASSISTANT", f"http://127.0.0.1:{port}")
     settings = _settings(tmp_path, agent_hosts_enabled=True)
@@ -395,9 +390,7 @@ async def test_outside_the_engine_a_removed_agents_conversations_are_forgotten(
     """An agent whose profile is gone has no container to ask, as in the engine
     — the token left in the settings notwithstanding — so its conversations
     still go; one with a profile still has its container asked."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        nobody = f"http://127.0.0.1:{probe.getsockname()[1]}"
+    nobody = f"http://127.0.0.1:{free_port()}"
     for agent in ("GONE", "ASSISTANT"):
         monkeypatch.setenv(f"AGENTS_HOST_TOKEN__{agent}", "host-token")
         monkeypatch.setenv(f"AGENTS_HOST_URL__{agent}", nobody)

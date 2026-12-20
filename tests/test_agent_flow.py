@@ -42,6 +42,7 @@ from crucible.runtimes.pi.errors import PiProcessError, PiStalled, PiTimeout
 from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.session import PiResult
 from crucible.store.sql import SqlStore, sqlite_url
+from tests.conftest import wait_until
 from tests.fakes.fake_chat import FakeChat
 
 
@@ -385,19 +386,6 @@ async def test_channel_session_first_turn_backfills_recent_posts(tmp_path: Path)
     await store.close()
 
 
-async def test_duplicate_post_is_processed_once(tmp_path: Path) -> None:
-    runtime = FakeRuntime()
-    flow, store = _flow(tmp_path, runtime)
-    chat = FakeChat()
-
-    await flow.handle(_dm(), chat)
-    await flow.handle(_dm(), chat)  # WS reconnect replays the same post id
-
-    assert len(runtime.calls) == 1
-    assert len(chat.replies) == 1
-    await store.close()
-
-
 async def test_new_thread_from_own_root_has_no_backfill(tmp_path: Path) -> None:
     # Top-level channel post: the conversation IS the post — nothing to backfill.
     runtime = FakeRuntime()
@@ -430,31 +418,6 @@ async def test_agent_error_posts_internal_fallback(tmp_path: Path) -> None:
     await flow.handle(_dm(), chat)
 
     assert chat.notices == [(_dm().ref, INTERNAL_ERROR_MESSAGE)]
-    await store.close()
-
-
-async def test_empty_answer_posts_nudge(tmp_path: Path) -> None:
-    flow, store = _flow(tmp_path, FakeRuntime(result=PiResult(text="")))
-    chat = FakeChat()
-
-    await flow.handle(_dm(), chat)
-
-    assert chat.notices == [(_dm().ref, EMPTY_ANSWER_MESSAGE)]
-    assert chat.replies == []
-    await store.close()
-
-
-async def test_fire_and_forget_tool_turn_stays_silent(tmp_path: Path) -> None:
-    # No text but a tool ran (e.g. ask_user_buttons posted the buttons itself):
-    # the turn acted deliberately, so no nudge and no empty reply on top of it.
-    result = PiResult(text="", tool_calls=["ask_user_buttons"])
-    flow, store = _flow(tmp_path, FakeRuntime(result=result))
-    chat = FakeChat()
-
-    await flow.handle(_dm(), chat)
-
-    assert chat.notices == []
-    assert chat.replies == []
     await store.close()
 
 
@@ -882,21 +845,16 @@ async def test_an_ordinary_failure_is_not_dressed_up_as_a_picture_problem(
 # -- what a turn reports back --------------------------------------------------
 
 
-async def test_a_turn_that_answers_reports_replied(tmp_path: Path) -> None:
-    flow, store = _flow(tmp_path, FakeRuntime())
-
-    assert await flow.handle(_dm(), FakeChat()) is TurnOutcome.REPLIED
-    await store.close()
-
-
 async def test_a_turn_that_only_used_tools_reports_acted(tmp_path: Path) -> None:
-    # A posted widget IS the reply; the flow stays silent and so must the caller.
+    # A posted widget IS the reply (ask_user_buttons posted the buttons itself):
+    # the flow stays silent — no nudge, no empty reply — and so must the caller.
     runtime = FakeRuntime(result=PiResult(text="", tool_calls=["search_knowledge_base", "ask_user_buttons"]))
     flow, store = _flow(tmp_path, runtime)
     chat = FakeChat()
 
     assert await flow.handle(_dm(), chat) is TurnOutcome.ACTED
     assert chat.notices == []
+    assert chat.replies == []
     await store.close()
 
 
@@ -961,6 +919,7 @@ async def test_an_empty_turn_reports_empty_after_nudging_the_user(tmp_path: Path
 
     assert await flow.handle(_dm(), chat) is TurnOutcome.EMPTY
     assert chat.notices == [(_dm().ref, EMPTY_ANSWER_MESSAGE)]
+    assert chat.replies == []
     await store.close()
 
 
@@ -974,12 +933,17 @@ async def test_a_timeout_and_a_failure_are_reported_apart(tmp_path: Path) -> Non
     await store_b.close()
 
 
-async def test_a_replayed_message_reports_duplicate(tmp_path: Path) -> None:
-    flow, store = _flow(tmp_path, FakeRuntime())
+async def test_a_replayed_message_is_processed_once_and_reports_duplicate(tmp_path: Path) -> None:
+    runtime = FakeRuntime()
+    flow, store = _flow(tmp_path, runtime)
     chat = FakeChat()
 
     assert await flow.handle(_dm(), chat) is TurnOutcome.REPLIED
-    assert await flow.handle(_dm(), chat) is TurnOutcome.DUPLICATE  # same message id
+    # A WS reconnect replays the same post id.
+    assert await flow.handle(_dm(), chat) is TurnOutcome.DUPLICATE
+
+    assert len(runtime.calls) == 1
+    assert len(chat.replies) == 1
     await store.close()
 
 
@@ -2807,16 +2771,15 @@ async def test_what_the_engine_tells_the_turn_reaches_its_trace(tmp_path: Path) 
 
 
 async def test_by_default_the_progress_message_is_gone_before_the_reply_is_posted(tmp_path: Path) -> None:
-    import asyncio
+    chat = _OrderedChat()
 
     class _Lingers(_StreamingRuntime):
         async def run_stateful(self, profile, session_id, message, **kw):
             result = await super().run_stateful(profile, session_id, message, **kw)
-            await asyncio.sleep(0.05)  # long enough for the counter to be drawn
+            await wait_until(lambda: "widget" in chat.order)  # the turn lasts until the counter is drawn
             return result
 
     flow, store = _traced_flow(tmp_path, _Lingers(events=_TOOL_EVENTS), after="nothing")
-    chat = _OrderedChat()
     assert await flow.handle(_dm(), chat) is TurnOutcome.REPLIED
     assert chat.deleted == ["widget-post-id"] and chat.order[-1] == "reply" and "widget" in chat.order
     assert not any(a for _, cards in chat.updated for c in cards for a in c.actions)  # never a button

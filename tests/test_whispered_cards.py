@@ -74,7 +74,7 @@ async def test_where_other_people_read_the_asker_alone_is_asked(tmp_path: Path) 
     verdict still rewrites it (the platform decides what that does)."""
     poster = PrivatePoster()
     assert isinstance(poster, WhisperedCards)
-    rig = await _rig(tmp_path, 8571, by_gateway={"mattermost": poster})
+    rig = await _rig(tmp_path, by_gateway={"mattermost": poster})
     try:
         await rig.store.set_gateway_address(
             "assistant", "dm1", "mattermost", GatewayAddress("C9", "1700.1", KIND_THREAD)
@@ -91,7 +91,7 @@ async def test_where_other_people_read_the_asker_alone_is_asked(tmp_path: Path) 
 
 async def test_a_direct_message_is_asked_in_the_open_as_before(tmp_path: Path) -> None:
     poster = PrivatePoster()
-    rig = await _rig(tmp_path, 8572, by_gateway={"mattermost": poster})
+    rig = await _rig(tmp_path, by_gateway={"mattermost": poster})
     try:
         await rig.store.set_gateway_address(
             "assistant", "dm1", "mattermost", GatewayAddress("dm1", "dm1", KIND_DM, direct=True)
@@ -109,7 +109,7 @@ async def test_named_approvers_are_asked_in_the_open(tmp_path: Path) -> None:
     """TOOL_APPROVERS: the card is theirs, not the asker's — it stays where
     they can see it."""
     poster = PrivatePoster()
-    rig = await _rig(tmp_path, 8573, by_gateway={"mattermost": poster}, approvers={"boss"})
+    rig = await _rig(tmp_path, by_gateway={"mattermost": poster}, approvers={"boss"})
     try:
         await rig.store.set_gateway_address(
             "assistant", "dm1", "mattermost", GatewayAddress("C9", "1700.1", KIND_THREAD)
@@ -129,7 +129,7 @@ async def test_a_copy_on_another_gateway_or_a_platform_without_the_verb_is_poste
     card on another gateway cannot be addressed to them there, and a client
     without WhisperedCards is asked the way it always was."""
     slack = PrivatePoster()
-    rig = await _rig(tmp_path, 8574, by_gateway={"slack": slack})  # mattermost: the rig's plain FakePoster
+    rig = await _rig(tmp_path, by_gateway={"slack": slack})  # mattermost: the rig's plain FakePoster
     try:
         await rig.store.set_gateway_address(
             "assistant", "dm1", "mattermost", GatewayAddress("C1", "1.1", KIND_THREAD)
@@ -157,7 +157,7 @@ async def test_a_platform_that_refuses_the_private_post_is_asked_in_the_open(tmp
             raise RuntimeError("You do not have the appropriate permissions.")
 
     poster = Refusing()
-    rig = await _rig(tmp_path, 8576, by_gateway={"mattermost": poster})
+    rig = await _rig(tmp_path, by_gateway={"mattermost": poster})
     try:
         await rig.store.set_gateway_address(
             "assistant", "dm1", "mattermost", GatewayAddress("C9", "1700.1", KIND_THREAD)
@@ -349,11 +349,11 @@ def test_the_mattermost_codec_reads_the_whispered_mark() -> None:
     assert codec.parse_action({"user_id": "u9", "context": {APPROVAL_KEY: "tok-1"}}).whispered is False
 
 
-async def _receiver(port: int, store, approvals: PendingApprovals) -> InteractionsServer:
+async def _receiver(store, approvals: PendingApprovals) -> InteractionsServer:
     dispatcher = InteractionDispatcher(
         store, presence_of(object()), PendingUiRequests(), store, approvals=approvals,  # type: ignore[arg-type]
     )
-    server = InteractionsServer(dispatcher, MattermostCallbackCodec(), MappingPresence({}), host="127.0.0.1", port=port)
+    server = InteractionsServer(dispatcher, MattermostCallbackCodec(), MappingPresence({}), host="127.0.0.1", port=0)
     await server.start()
     return server
 
@@ -370,21 +370,21 @@ async def test_the_receiver_tells_the_verdict_of_a_whispered_card_in_the_click_s
     the clicker alone sees; a card in the open is left to its owner as before."""
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     approvals = PendingApprovals()
-    server = await _receiver(8575, store, approvals)
+    server = await _receiver(store, approvals)
     try:
         future = approvals.register("tok-1", kind="tool", principal="assistant", scopes=("delete",), approvers=frozenset({"u9"}))
-        assert await _click(8575, {APPROVAL_KEY: "tok-1", "value": ANSWER_ONCE, WHISPERED_KEY: "1"}) == {"ephemeral_text": "Allowed once"}
+        assert await _click(server.port, {APPROVAL_KEY: "tok-1", "value": ANSWER_ONCE, WHISPERED_KEY: "1"}) == {"ephemeral_text": "Allowed once"}
         assert (await asyncio.wait_for(future, timeout=1)).allowed is True
         future = approvals.register("tok-2", kind="tool", principal="assistant", scopes=("delete",), approvers=frozenset({"u9"}))
-        assert await _click(8575, {APPROVAL_KEY: "tok-2", "selected_option": "grant:300", WHISPERED_KEY: "1"}) == {"ephemeral_text": "Allowed for 5 min"}
+        assert await _click(server.port, {APPROVAL_KEY: "tok-2", "selected_option": "grant:300", WHISPERED_KEY: "1"}) == {"ephemeral_text": "Allowed for 5 min"}
         future = approvals.register("tok-3", kind="tool", principal="assistant", scopes=("delete",), approvers=frozenset({"u9"}))
-        assert await _click(8575, {APPROVAL_KEY: "tok-3", "value": ANSWER_DENY, WHISPERED_KEY: "1"}) == {"ephemeral_text": "Denied"}
+        assert await _click(server.port, {APPROVAL_KEY: "tok-3", "value": ANSWER_DENY, WHISPERED_KEY: "1"}) == {"ephemeral_text": "Denied"}
         future = approvals.register("tok-4", kind="tool", principal="assistant", scopes=("delete",), approvers=frozenset({"u9"}))
-        assert await _click(8575, {APPROVAL_KEY: "tok-4", "value": ANSWER_ONCE}) == {}
+        assert await _click(server.port, {APPROVAL_KEY: "tok-4", "value": ANSWER_ONCE}) == {}
         # A click on a whispered card whose question is over: told so, in place
         # of the rewrite a card in the open gets.
-        assert await _click(8575, {APPROVAL_KEY: "tok-1", "value": ANSWER_ONCE, WHISPERED_KEY: "1"}) == {"ephemeral_text": CARD_OVER_TEXT}
-        assert await _click(8575, {APPROVAL_KEY: "tok-1", "value": ANSWER_ONCE}) == {"update": {"message": BUTTONS_RETIRED_TEXT, "props": {"attachments": []}}}
+        assert await _click(server.port, {APPROVAL_KEY: "tok-1", "value": ANSWER_ONCE, WHISPERED_KEY: "1"}) == {"ephemeral_text": CARD_OVER_TEXT}
+        assert await _click(server.port, {APPROVAL_KEY: "tok-1", "value": ANSWER_ONCE}) == {"update": {"message": BUTTONS_RETIRED_TEXT, "props": {"attachments": []}}}
     finally:
         await server.stop()
         await store.close()
@@ -416,7 +416,7 @@ async def test_a_trusted_agents_card_where_other_people_read_is_whispered_throug
         elsewhere=((panel, _thread("issue-7", "")),),  # type: ignore[arg-type]
     ))
     turns = TurnRegistry()
-    rig = await _rig(tmp_path, 8577, by_gateway={"trusted-delegation": TrustedDelegationChatClient(links, keeps=False)}, turns=turns)
+    rig = await _rig(tmp_path, by_gateway={"trusted-delegation": TrustedDelegationChatClient(links, keeps=False)}, turns=turns)
     try:
         await rig.store.get_or_create("assistant", "dm1", "dm1", KIND_DM, user_id=CLICKER, gateway="trusted-delegation")
         scope = TurnScope(turn_id="t", attributes={ON_BEHALF_OF_GATEWAY_ATTRIBUTE: "slack", ON_BEHALF_OF_DIRECT_ATTRIBUTE: "0"})
@@ -446,7 +446,7 @@ async def test_a_trusted_agents_card_in_the_askers_direct_message_is_asked_in_th
     slack = PrivatePoster()
     links.register("dm1", TrustedLink(asker="assistant", asker_session_id="assistant--asker", to="jira", poster=slack, ref=_thread("D1")))  # type: ignore[arg-type]
     turns = TurnRegistry()
-    rig = await _rig(tmp_path, 8578, by_gateway={"trusted-delegation": TrustedDelegationChatClient(links, keeps=False)}, turns=turns)
+    rig = await _rig(tmp_path, by_gateway={"trusted-delegation": TrustedDelegationChatClient(links, keeps=False)}, turns=turns)
     try:
         await rig.store.get_or_create("assistant", "dm1", "dm1", KIND_DM, user_id=CLICKER, gateway="trusted-delegation")
         scope = TurnScope(turn_id="t", attributes={ON_BEHALF_OF_GATEWAY_ATTRIBUTE: "slack", ON_BEHALF_OF_DIRECT_ATTRIBUTE: "1"})
@@ -474,7 +474,7 @@ async def test_the_door_asks_in_the_open_where_the_askers_client_cannot_whisper(
     plain = FakePoster()  # no WhisperedCards
     links.register("dm1", TrustedLink(asker="assistant", asker_session_id="assistant--asker", to="jira", poster=plain, ref=_thread()))  # type: ignore[arg-type]
     turns = TurnRegistry()
-    rig = await _rig(tmp_path, 8579, by_gateway={"trusted-delegation": TrustedDelegationChatClient(links, keeps=False)}, turns=turns)
+    rig = await _rig(tmp_path, by_gateway={"trusted-delegation": TrustedDelegationChatClient(links, keeps=False)}, turns=turns)
     try:
         await rig.store.get_or_create("assistant", "dm1", "dm1", KIND_DM, user_id=CLICKER, gateway="trusted-delegation")
         scope = TurnScope(turn_id="t", attributes={ON_BEHALF_OF_GATEWAY_ATTRIBUTE: "slack", ON_BEHALF_OF_DIRECT_ATTRIBUTE: "0"})

@@ -224,7 +224,7 @@ async def test_the_network_is_the_deployments_ports_and_the_agents_own_or_not_re
     assert open_scope is not None and open_scope.tcp_ports == ()
 
 
-async def test_a_shared_directory_is_writable_at_every_level_and_named_to_the_process(tmp_path: Path) -> None:
+async def test_a_shared_directory_is_writable_at_every_level_and_named_to_the_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Two agents naming one directory share it — made under the root, the
     owner's alone, writable to each conversation's process beside its own
     paths, and named to it in a variable of its own."""
@@ -247,14 +247,9 @@ async def test_a_shared_directory_is_writable_at_every_level_and_named_to_the_pr
     # skipped — the live probe found the agent writing beside its profile.
     monkeypatch_cwd = tmp_path / "cwd"
     monkeypatch_cwd.mkdir()
-    import os
-
-    before = os.getcwd()
-    os.chdir(monkeypatch_cwd)
-    try:
+    with monkeypatch.context() as patched:
+        patched.chdir(monkeypatch_cwd)
         relative = await _scopes(tmp_path, specs, shared_root=Path("data/shared"), shared_dir_env_prefix="AGENT_SHARED_DIR__").scope_for("coder", "coder--c1")
-    finally:
-        os.chdir(before)
     assert relative is not None
     assert relative.env["AGENT_SHARED_DIR__CRM_CODE"] == str(monkeypatch_cwd / "data" / "shared" / "crm-code")
     assert monkeypatch_cwd / "data" / "shared" / "crm-code" in relative.writable

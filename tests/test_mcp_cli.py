@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from impi import cli
+from tests.conftest import free_port
 from tests.fakes.mcp_http import FakeMcpHttp
 
 
@@ -20,14 +21,14 @@ def agents_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path / "profiles"
 
 
-async def _server(port: int, **kw) -> FakeMcpHttp:
-    server = FakeMcpHttp(port, **kw)
+async def _server(**kw) -> FakeMcpHttp:
+    server = FakeMcpHttp(**kw)
     await server.start()
     return server
 
 
 async def test_add_declares_the_server_and_pins_its_tools(agents_dir: Path, capsys) -> None:
-    server = await _server(8586, token="t0k")
+    server = await _server(token="t0k")
     try:
         rc = await _run(cli.main, [
             "mcp", "add", "github", "--url", server.url,
@@ -65,7 +66,7 @@ async def test_add_declares_the_server_and_pins_its_tools(agents_dir: Path, caps
 
 
 async def test_refresh_pins_again_and_remove_forgets(agents_dir: Path, capsys) -> None:
-    server = await _server(8587)
+    server = await _server()
     try:
         assert await _run(cli.main, ["mcp", "add", "stands", "--url", server.url, "--trusted"]) == 0
         server.tools = server.tools[:1]
@@ -93,7 +94,7 @@ async def test_add_marks_a_tool_that_takes_a_persons_file(agents_dir: Path, caps
 
     recognise = {"name": "recognise", "description": "Recognise an invoice.",
                  "inputSchema": {"type": "object", "properties": {"document": {"type": "string", "contentEncoding": "base64"}}}}
-    server = await _server(8587, tools=[ECHO_WIRE, recognise])
+    server = await _server(tools=[ECHO_WIRE, recognise])
     try:
         assert await _run(cli.main, ["mcp", "add", "invoices", "--url", server.url, "--safe", "*", "--trusted"]) == 0
         out = capsys.readouterr().out
@@ -149,8 +150,8 @@ async def _connect(key: str, owner: str, token: str) -> None:
 
 async def test_refresh_as_a_person_pins_a_server_that_lists_only_to_them(person_listed, capsys) -> None:
     key, library, declare = person_listed
-    server = await _server(8576, token="person-tok")
-    declare("gl", 8576, list_as="person")
+    server = await _server(token="person-tok")
+    declare("gl", server.port, list_as="person")
     try:
         # Nobody connected: told so, and how.
         assert await _run(cli.main, ["mcp", "refresh", "gl"]) == 1
@@ -185,10 +186,10 @@ async def test_refresh_as_a_person_pins_a_server_that_lists_only_to_them(person_
 
 async def test_refresh_as_is_refused_where_there_is_no_person_to_list_as(person_listed, capsys) -> None:
     _, library, declare = person_listed
-    declare("plain", 8577)  # a person's token on calls, the server's own listing
+    declare("plain", free_port())  # a person's token on calls, the server's own listing
     assert await _run(cli.main, ["mcp", "refresh", "plain", "--as", "u1"]) == 2
     assert "--as is for a server that lists its tools only to a person" in capsys.readouterr().err
-    declare("jira", 8577, provider="jira", list_as="person")
+    declare("jira", free_port(), provider="jira", list_as="person")
     assert await _run(cli.main, ["mcp", "refresh", "jira", "--as", "u1"]) == 1
     assert "jira, which is not a configured provider" in capsys.readouterr().err
     assert await _run(cli.main, ["mcp", "show", "jira"]) == 0
