@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.71.0 — 2026-12-20
+
 **Breaks:**
 
 - **`crucible` no longer installs the chat platforms' libraries.**
