@@ -128,7 +128,14 @@ process then runs there instead of in its profile directory, and its
 built-ins (`read`, `edit`, `bash`, …) work relative to it (on `antigravity` the
 process stays in a directory of the engine's, the agent is told the folder in
 its prompt, and its file tools take absolute paths); a confined process
-may write there. The operator decides which folders a service may name,
+may write there. What the folder's `AGENTS.md` and `CLAUDE.md` say reaches the
+agent only with `runtime.project_instructions` on
+([creating-agents.md](creating-agents.md#what-a-project-says-runtimeproject_instructions)).
+**On `pi` a folder can run code of its own**: the process starts in it trusting
+its files, so an extension in the folder's `.pi/extensions/`, or one its
+`.pi/settings.json` names, runs with the agent's rights, nobody asked. Give a
+service whose agents run on `pi` roots only over folders you trust
+([security.md](security.md#known-limits)). The operator decides which folders a service may name,
 with `WS_SERVICE_ROOTS__<NAME>`:
 
 - a service with no roots names none — `error` with code `cwd_not_allowed`;

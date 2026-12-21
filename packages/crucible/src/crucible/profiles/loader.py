@@ -353,9 +353,8 @@ class FsProfileStore:
                 thinking = check_thinking_level(str(runtime["thinking"]))
             except ValueError as exc:
                 raise ProfileError(f"{manifest}: runtime.thinking: {exc}") from exc
-        session_control = runtime.get("session_control", False)
-        if not isinstance(session_control, bool):
-            raise ProfileError(f"{manifest}: runtime.session_control must be true or false")
+        session_control = _yes_or_no(manifest, runtime, "session_control")
+        project_instructions = _yes_or_no(manifest, runtime, "project_instructions")
         system_prompt_mode = SYSTEM_PROMPT_OVERRIDE
         if runtime.get("system_prompt") is not None:
             try:
@@ -399,6 +398,7 @@ class FsProfileStore:
             delegation_session=delegation_session,
             budget=budget,
             session_control=session_control,
+            project_instructions=project_instructions,
         )
 
     def _runtime_kind(self, runtime: dict, manifest: Path) -> str:
@@ -591,6 +591,14 @@ def _confinement_paths(runtime: dict, key: str, manifest: Path) -> tuple[Path, .
     if not isinstance(raw, list) or not all(isinstance(p, str) and p.strip() for p in raw):
         raise ProfileError(f"{manifest}: runtime.{key} must be a list of paths")
     return tuple((manifest.parent / p).resolve() if not Path(p).is_absolute() else Path(p) for p in raw)
+
+
+def _yes_or_no(manifest: Path, runtime: dict, key: str) -> bool:
+    """A ``runtime`` setting that is on or off, off when not said."""
+    value = runtime.get(key, False)
+    if not isinstance(value, bool):
+        raise ProfileError(f"{manifest}: runtime.{key} must be true or false")
+    return value
 
 
 def _confirm(manifest: Path, raw: object, tools: tuple[str, ...]) -> tuple[str, ...]:

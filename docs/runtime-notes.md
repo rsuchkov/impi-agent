@@ -180,10 +180,15 @@ spawns `pi` with cwd = the agent's **profile directory** — that is what makes
   via the runtime port: `run_stateful(..., cwd=...)`. There is deliberately no
   per-agent `workdir` knob: moving the cwd away from the profile would stop
   `.pi/*` auto-loading and would auto-trust a foreign checkout's own `.pi/` —
-  see the tracker before reaching for that.
+  see the tracker before reaching for that. A folder a client names does just
+  that (checked on 1.1.0: extensions in its `.pi/extensions/` and ones its
+  `.pi/settings.json` names both ran): [security.md](security.md#known-limits).
 - Nothing else is read into the prompt: `--no-context-files` keeps `pi` from
   picking up an `AGENTS.md` or `CLAUDE.md` in the profile, the agents directory
-  or anywhere above.
+  or anywhere above. With `runtime.project_instructions` on, the engine adds
+  those of the folder a client gave the turn (`runtimes/common/project_instructions`),
+  after `SYSTEM.md` and the engine's own additions, on every runtime alike; their
+  text is part of what a process is started with, so a change restarts it.
 
 ## Asking before a built-in runs
 
@@ -729,7 +734,7 @@ folder a client names (`cwd`, within the roots the operator gave the service)
 is such a folder: the model sees the names and descriptions of the project's
 skills, and Codex puts a skill's text into the turn when a message names it
 as `$<skill>`. The project's `AGENTS.md` and its `.codex/config.toml` are not
-applied. Give a client roots only over folders whose contents you would hand
+applied by Codex (`runtime.project_instructions` has the engine add the first). Give a client roots only over folders whose contents you would hand
 the agent anyway — it reads and edits their files.
 
 **No write into the runtime's home.** On every runtime on an ACP adapter
@@ -857,7 +862,8 @@ its own, and the working directory is told in the prompt; the file tools take
 absolute paths. That directory is cleared before every start, a write into it
 is refused whatever `runtime.tools` says, and a confined process could not make
 one. The project's hooks, `AGENTS.md`, `GEMINI.md`, skills and
-plugins are not read.
+plugins are not read by it (`runtime.project_instructions` has the engine add the
+text of `AGENTS.md`).
 
 **What it asks.** By default Antigravity reads its session's directory, and
 reads and writes anything under `/tmp`, without asking. The engine's settings

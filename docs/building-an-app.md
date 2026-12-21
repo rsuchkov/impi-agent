@@ -955,7 +955,9 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   honour `nobody_waits` and your gate decides for itself; `cwd` is the directory the agent's process works in for this
   turn — an empty directory of the program's own per step is the usual
   shape — which a confined process may write to (`ProcessScopes.scope_for(…,
-  cwd=)`) and whose change restarts the process, as another profile does;
+  cwd=)`) and whose change restarts the process, as another profile does — a
+  resolved path, whose `AGENTS.md` and `CLAUDE.md` the agent is told with
+  `project_instructions` on;
   and `output_schema`, a JSON schema the answer must match: the flow reads
   the final text as JSON (a code fence around it is forgiven), asks the
   model once more with what did not match when it misses, and a turn that
@@ -1024,7 +1026,8 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   profile directory; data outside it is reachable by absolute paths or your own
   typed tools — see [runtime-notes.md](runtime-notes.md) "Built-in tools & the
   working directory". A standalone app can also pass `cwd=` per turn on
-  `run_stateful` for checkout-scoped runs.
+  `run_stateful` for checkout-scoped runs (a resolved path; with the profile's
+  `project_instructions` on, the prompt says what the folder's instructions are).
 
 ## Tools without a gateway
 

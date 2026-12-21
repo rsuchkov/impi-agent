@@ -264,6 +264,8 @@ home (`runtimes/common/homes`), apart from the conversation memory the engine
 keeps; the child process with its stderr is `runtimes/common/process`, and
 the deltas of a turn that asked for them, each under the stretch of text or
 reasoning it belongs to, `runtimes/common/deltas` (`DeltaStretches`).
+What a folder a turn was given says to whoever works on it is read by
+`runtimes/common/project_instructions` for both drivers, as text for the prompt.
 
 Which driver runs an agent is the application's to say: `runtime.kind` in the
 profile reaches `AgentSpec.runtime`, and the composition root routes by it —

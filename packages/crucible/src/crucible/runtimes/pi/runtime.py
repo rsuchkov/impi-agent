@@ -19,6 +19,7 @@ host starts a child process here, which is what always happened; another may
 run it elsewhere.
 """
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -53,6 +54,7 @@ from crucible.runtimes.common.memory import (
     session_files,
 )
 from crucible.runtimes.common.pool import SessionPool
+from crucible.runtimes.common.project_instructions import ProjectInstructions
 from crucible.runtimes.pi.hosts import HostRouter, LocalHost
 from crucible.runtimes.pi.profiles import PiProfile, require_pi_profile
 from crucible.runtimes.pi.session import EventCallback, PiResult, PiRpcSession
@@ -173,6 +175,7 @@ class PiRuntime:
         pool: SessionPool[PiRpcSession] | None = None,
     ) -> None:
         self._session_dir = session_dir
+        self._project_instructions = ProjectInstructions()
         # Surfaces a pi mid-turn interactive request (confirm/select) to a human;
         # injected into every stateful session so blocking UI dialogs round-trip
         # through Mattermost instead of being auto-rejected.
@@ -323,6 +326,10 @@ class PiRuntime:
         # One spelling of the key everywhere: what the process is told, what the
         # tool server sees in a call, and what cancel()/human_wait() are given.
         session_id = safe_session_id(session_id)
+        if cwd and pi_profile.project_instructions:
+            pi_profile = dataclasses.replace(pi_profile, append_system_prompt=await self._project_instructions.added_to(
+                pi_profile.append_system_prompt, agent=pi_profile.name, folder=cwd,
+            ))
 
         async def turn(session: PiRpcSession) -> PiResult:
             # Every turn uses `prompt` — the pi session keeps the running

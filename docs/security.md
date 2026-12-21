@@ -181,7 +181,7 @@ do past the engine's gate is switched off in the settings it is started with
 — its shell, unified exec, the browser, computer use, apps, image tools,
 `view_image`, hooks, plugins, tool suggestions; web search unless the profile
 names it — and a project's `AGENTS.md` and Codex's bundled skills are not
-read. The session runs in Codex's `read-only` mode, which asks the engine
+read by it. The session runs in Codex's `read-only` mode, which asks the engine
 about every write; the engine answers from the allowlist (unless a client
 chose another mode, below). One thing has no
 switch: Codex's own subagents. They run, but a subagent's write is asked
@@ -526,7 +526,8 @@ level grants an agent's process — with confinement `off` the process can
 rewrite it, as it can anything), and its bytes reach no log, trace or card.
 The runtime never meets a server: `--no-mcp` stays on every process, as does
 `--no-context-files` — the prompt is the profile's `SYSTEM.md` and nothing a
-directory above it holds.
+directory above it holds (a project's instructions are the engine's to add,
+where the profile asks for them: `runtime.project_instructions`).
 
 Does not hold against: what the server does with a call it was allowed to
 receive — it is a service the deployment chose, as a tool's own code is. A
@@ -628,6 +629,21 @@ is more: Codex also takes the skills a project keeps there (`.agents/skills/`,
 descriptions reach the model and a message naming one as `$<skill>` puts its
 text in the turn (the project's `AGENTS.md` and `.codex/config.toml` are not
 applied).
+
+With `runtime.project_instructions` on (off by default) the text of the
+folder's `AGENTS.md` and `CLAUDE.md` goes into the system prompt, read by the
+engine; the setting runs nothing of the project. The engine is not confined, so it opens
+them from the folder down and follows no link out of it: a file planted as a
+link to one the process may not read is left out, and the log says `… not read: AGENTS.md: a link out of the folder,
+to …`. The text is quoted with a code only this engine
+process can work out, so it cannot end its own quote. Does not hold against: what the
+text asks for. A project from somewhere else may try to steer the agent, and an
+agent that may write in the folder may change what it is told in later turns
+and conversations — within `runtime.tools`, `runtime.confirm` and the
+confinement, which hold whatever a prompt says. Nor does it keep the text
+itself from the agent's other conversations: on `pi` it is on the process's
+command line, which a neighbour with a shell can read, confined or not, and on
+`antigravity` in the agent's kit.
 
 Does not hold against: outbound traffic from an agent's shell. Nothing in the
 engine restricts egress. A deployment that needs to is a deployment that
@@ -790,6 +806,16 @@ Things the design does not solve, stated so nobody relies on them by accident.
   UDP, and so DNS, is open. Network rules need Landlock ABI 4 (Linux 6.7);
   before that the files are confined and the network is not, and the startup
   line says so.
+- **On `pi` a folder a client names runs code of its own.** The process is
+  started in it with the folder's files trusted (`--approve`, meant for the
+  profile directory), so an extension in its `.pi/extensions/`, or one its
+  `.pi/settings.json` names, runs with the agent's rights as the process starts,
+  nobody asked. A project from somewhere else brings one along; an agent allowed
+  only to write there can plant one and have the shell its profile left out. The
+  confinement holds what it runs, where it is on. Give roots
+  (`WS_SERVICE_ROOTS__<NAME>`, `HTTP_CALLER_ROOTS__<NAME>`) to a client of `pi`
+  agents only over folders you trust. The other runtimes run nothing of a
+  folder's.
 - **An agent at `off` is unconfined**, and so is `support` unless its profile
   says otherwise; the engine names the user's agents concerned.
 - **A `codex` agent's subagents are not switched off.** Codex starts

@@ -82,6 +82,10 @@ class AcpProfile:
     # passes). Part of the spawn fingerprint, so turning it
     # off restarts the process in the asking mode.
     session_control: bool = False
+    # Whether a turn given a folder to work in is told that folder's
+    # instructions (``AgentSpec.project_instructions``): their text goes after
+    # ``append_system_prompt``, so a change in them restarts the process.
+    project_instructions: bool = False
 
 
 def build_acp_profile(spec: AgentSpec, *, adapter: Adapter) -> AcpProfile:
@@ -109,6 +113,7 @@ def build_acp_profile(spec: AgentSpec, *, adapter: Adapter) -> AcpProfile:
         idle_timeout=spec.idle_timeout,
         wrap_up_after=spec.wrap_up_after,
         session_control=spec.session_control,
+        project_instructions=spec.project_instructions,
     )
 
 

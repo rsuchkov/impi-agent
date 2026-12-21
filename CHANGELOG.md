@@ -6,7 +6,27 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+**Added:**
+
+- **An agent can be told what a project says to whoever works on it**
+  (`runtime.project_instructions: true`, off by default): when a client gives a
+  conversation a folder (`cwd`), the text of its `AGENTS.md` and `CLAUDE.md`
+  goes into the system prompt after `SYSTEM.md`, on every runtime alike. The
+  engine reads them as text, no link followed out of the folder, and nothing of
+  the project runs for it. An agent that may
+  write in the folder can change what it is told later, so turn it on for
+  projects you trust
+  ([docs/creating-agents.md](docs/creating-agents.md#what-a-project-says-runtimeproject_instructions)).
+  For an application on crucible: `AgentSpec`, `PiProfile` and `AcpProfile` take
+  `project_instructions`, and `run_stateful(cwd=)`, given a resolved path, does
+  the rest.
+
+**Documentation:**
+
+- On `pi`, a folder a client names (`cwd`, since v0.70.0) runs its own code: the
+  extensions in its `.pi/` are trusted as the profile's are. Name only folders
+  you trust to a client of `pi` agents
+  ([docs/security.md](docs/security.md#known-limits)).
 
 ## v0.73.0 — 2026-12-21
 

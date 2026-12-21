@@ -236,6 +236,11 @@ class AgentSpec:
     # a mode in which the runtime stops asking is one in which the engine is
     # not asked either. Off by default; a runtime without modes refuses it.
     session_control: bool = False
+    # Whether a turn a client gave a folder to work in is told what that folder
+    # says to whoever works on it (``runtime.project_instructions``): its
+    # AGENTS.md and CLAUDE.md, read by the engine as text. Off by default: the
+    # agent may write there, and so may whoever the project comes from.
+    project_instructions: bool = False
 
     def trust_in(self, name: str) -> TrustedAgent | None:
         """What this agent hands ``name`` of the person's, or None: not trusted."""

@@ -249,6 +249,14 @@ What fails:
   the runtime asks about is refused. On `codex` and `antigravity` any no ends the turn (`I stopped here: "Edit files" was
   declined.`).
 
+**A project's instructions: `runtime.project_instructions`.** `true` tells the
+agent, in its system prompt, what the `AGENTS.md` and `CLAUDE.md` of the folder
+a client gave the conversation say (`cwd`, on ws and http alone). Off by
+default, any runtime; the setting runs nothing of the project. Say the cost before you
+turn it on: whoever writes those files steers the agent, and an agent allowed to
+write in the folder can change them itself. On `pi`, say too that a folder a
+client names runs its own `.pi/` extensions, with this setting or without it.
+
 **The runtime's modes and commands: `runtime.session_control`.** `true` (on
 `claude`, `codex` or `antigravity`; `pi` refuses it at start: `runtime.session_control: this
 runtime has no session modes or commands of its own to hand a client …`;

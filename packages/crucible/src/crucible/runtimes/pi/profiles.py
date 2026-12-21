@@ -83,6 +83,10 @@ class PiProfile:
     # baked into the process as its extension's setting (extension/loopguard.ts
     # reads it); None = the extension is not loaded.
     loop_guard: bool | Mapping[str, int] | None = None
+    # Whether a turn given a folder to work in is told that folder's
+    # instructions (``AgentSpec.project_instructions``): their text goes after
+    # ``append_system_prompt``, so a change in them restarts the process.
+    project_instructions: bool = False
 
 
 def build_pi_profile(spec: AgentSpec) -> PiProfile:
@@ -128,6 +132,7 @@ def build_pi_profile(spec: AgentSpec) -> PiProfile:
         wrap_up_after=spec.wrap_up_after,
         tokens_per_turn=spec.budget.tokens_per_turn,
         loop_guard=spec.loop_guard,
+        project_instructions=spec.project_instructions,
     )
 
 

@@ -261,6 +261,13 @@ that lost crucible's command: reinstall the engine.
   answers under. `~/.codex` is never read. `<agent>: whether it is signed in
   could not be read: …` means the probe itself (`codex login status`, the
   Codex CLI beside `codex-acp`) failed: check `CODEX_ACP_BIN`.
+- An agent does not follow a project's `AGENTS.md` or `CLAUDE.md`: it is told
+  them only with `runtime.project_instructions: true` and only in a folder a
+  client named (`cwd`), from that folder itself. The log says which it read:
+  `agent <name>: project instructions of '<folder>' read: AGENTS.md (… chars)`
+  (nothing when it has neither), or, once, why one was left out: `in '<folder>',
+  not read: AGENTS.md: a link out of the folder, to …`, `… a link by its whole
+  path`, `… not text` (a NUL in it, UTF-16), `… not a plain file`.
 - An `antigravity` agent. `runtime antigravity: agy is not installed, or not on
   PATH (ANTIGRAVITY_BIN)`: the image was built without it — `WITH_ANTIGRAVITY=1`
   in `compose.env`, then `impi rebuild`. `<agent> is not signed in`: `impi runtime

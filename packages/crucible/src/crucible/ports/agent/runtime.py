@@ -163,6 +163,9 @@ class AgentRuntime(Protocol):
     ``deltas`` says what goes to ``on_event`` as it comes beside that — the
     pieces of the turn's writing (``TextDelta``, ``ThoughtDelta``), what its
     built-in tools did (``ToolOutput``); with nothing asked, none of it does.
+    ``cwd`` is the folder the process works in for the turn, a resolved path;
+    with the profile's ``project_instructions`` on, the prompt says what that
+    folder's own instructions are.
     ``as_command`` hands ``message`` to the runtime as its own command, to
     run as written (``reads_as_command``) — the caller's decision that a
     person typed it, on a profile that passes commands (``passes_commands``);

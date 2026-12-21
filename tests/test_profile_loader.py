@@ -448,6 +448,20 @@ def test_runtime_session_control_is_off_unless_said_and_a_yes_or_no(tmp_path: Pa
             spec_of(f"  session_control: {value}\n", f"bad{n}")
 
 
+def test_runtime_project_instructions_is_off_unless_said_and_a_yes_or_no(tmp_path: Path) -> None:
+    def spec_of(block: str, name: str):
+        root = tmp_path / name
+        _write_agent(root, name, f"name: {name}\nrole: r\nruntime:\n" + block)
+        return FsProfileStore(root, library=None).get(name)
+
+    assert spec_of("  tools: [read]\n", "a1").project_instructions is False
+    assert spec_of("  project_instructions: true\n", "a2").project_instructions is True
+    for n, value in enumerate(("yes-please", "1", "[true]")):
+        with pytest.raises(ProfileError, match="runtime.project_instructions must be true or false"):
+            spec_of(f"  project_instructions: {value}\n", f"bad{n}")
+
+
+
 def test_models_a_conversation_may_run_on_and_the_tools_by_credential(tmp_path: Path) -> None:
     from crucible.ports.agent.spec import ModelOption
 

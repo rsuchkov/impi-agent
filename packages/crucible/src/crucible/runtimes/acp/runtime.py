@@ -14,6 +14,7 @@ its mode across the processes this one starts, not across a restart.
 """
 
 import asyncio
+import dataclasses
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Sequence
@@ -62,6 +63,7 @@ from crucible.runtimes.common.limits import TurnLimits
 from crucible.runtimes.common.memory import forget_conversation_memory, safe_session_id
 from crucible.runtimes.common.pool import SessionPool
 from crucible.runtimes.common.process import RuntimeProcess
+from crucible.runtimes.common.project_instructions import ProjectInstructions
 from crucible.runtimes.common.scope import runtime_scope
 from crucible.runtimes.common.session_notes import InMemorySessionNotes
 
@@ -130,6 +132,7 @@ class AcpRuntime:
                 "and homes_dir (the adapters' homes)"
             )
         self._adapter = adapter
+        self._project_instructions = ProjectInstructions()
         quiet_unhandled_notifications()
         # Resolved here, as pi's host resolves its own: the adapter's process
         # runs in the agent's directory, not the engine's, and a relative
@@ -195,6 +198,10 @@ class AcpRuntime:
         acp_profile = require_acp_profile(profile)
         session_id = safe_session_id(session_id)
         self._profiles[acp_profile.name] = acp_profile
+        if cwd and acp_profile.project_instructions:
+            acp_profile = dataclasses.replace(acp_profile, append_system_prompt=await self._project_instructions.added_to(
+                acp_profile.append_system_prompt, agent=acp_profile.name, folder=cwd,
+            ))
 
         async def turn(session: AcpSession) -> AcpResult:
             return await session.prompt(

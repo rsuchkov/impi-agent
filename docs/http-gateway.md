@@ -124,7 +124,9 @@ cwd_not_allowed`), and anything else is `422 cwd_refused`. A later message
 without `cwd` keeps the conversation's last folder, checked again; the hub
 keeps it in memory, so a restart — or a message served by another replica —
 forgets it, and a turn the engine starts itself works in the profile
-directory. A confined process may write in the folder
+directory. With `runtime.project_instructions` on, the agent is told what the
+folder's `AGENTS.md` and `CLAUDE.md` say. On `pi` the folder's own `.pi/`
+extensions run as the agent starts in it: name only folders you trust. A confined process may write in the folder
 ([ws-gateway.md](ws-gateway.md#the-folder-the-agent-works-in) says the same
 for a ws service).
 

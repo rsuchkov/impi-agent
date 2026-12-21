@@ -67,6 +67,8 @@ runtime:
   session_control: false  # optional; claude/codex/antigravity: a client may choose the runtime's session mode
                           #   and run its own /commands. Off by default — read "What turning it on
                           #   costs" first: a mode that does not ask takes the engine's gate away
+  project_instructions: false  # optional; a turn a client gave a folder is told that folder's AGENTS.md
+                          #   and CLAUDE.md (see "What a project says")
   tools_by_gateway:       # optional; a gateway named here gets only these of `tools`
     slack: [read]         #   (a subset), or {except: [bash]} for all but some;
     http: {except: [bash]} #   one not named gets them all
@@ -141,7 +143,8 @@ one process. What differs on `claude` (`codex` and
   processes share its transcripts; the boundary is the agent
   ([security.md](security.md)). Nothing of Claude Code's own is read: no
   `settings.json` (the home's or a `.claude/` in the profile), no `CLAUDE.md`
-  — `SYSTEM.md` is the whole of what the agent is told. Its skills are
+  — `SYSTEM.md` is the whole of what the agent is told, unless
+  `runtime.project_instructions` is on. Its skills are
   laid out for it beside the home, `{DATA_DIR}/homes/<agent>/claude-skills/`
   ([runtime-notes.md](runtime-notes.md#claude-code-acp)).
 - **No container, no terminal.** A `claude` agent runs in the engine's process:
@@ -184,7 +187,8 @@ An **`antigravity`** agent has a home and a sign-in of its own too
 - **`SYSTEM.md` is the whole prompt**: `system_prompt: append` is refused.
 - **No shell**, as on `codex`: `read`, `edit`, `write` and `web_search` are
   the built-ins, and a skill needs `read`.
-- **A project's own files are not applied** — hooks, `AGENTS.md`, `GEMINI.md`.
+- **A project's own files are not applied** — hooks, `AGENTS.md`, `GEMINI.md`
+  (with `runtime.project_instructions` the engine adds the text of `AGENTS.md`).
 - **How it gets in.** `impi runtime login <agent>` signs it in with a Google
   account, which fits an agent that answers its owner alone: Google's terms do
   not allow sharing an account. For an agent others talk to, a Gemini API key
@@ -338,13 +342,49 @@ it to the runtime as the whole system prompt (`pi --system-prompt`), in place of
 the runtime's own, and a profile without one is refused at startup rather than
 run on the runtime's default. Nothing else is read into the prompt: an
 `AGENTS.md` or `CLAUDE.md` in the profile or in the agents directory is a file
-like any other (`--no-context-files`).
+like any other (`--no-context-files`), always. Those of a folder a client gives
+the agent to work in are another matter
+([below](#what-a-project-says-runtimeproject_instructions)).
 
 `runtime.packages` is read only by a deployment that gives each agent [a
 container of its own](agent-containers.md), where it becomes that agent's image.
 It is ignored otherwise — with one shared container there is no per-agent image
 to put a package in. The same goes for a `Dockerfile.include` beside
 `agent.yaml`, which is how an agent asks for something a package list cannot say.
+
+### What a project says (`runtime.project_instructions`)
+
+A program beside the engine may give a conversation a folder to work in (`cwd`,
+[ws-gateway.md](ws-gateway.md#the-folder-the-agent-works-in)). With
+`project_instructions: true` the agent is told what that folder says to whoever
+works on it: the text of its `AGENTS.md` and `CLAUDE.md`, in the system prompt
+after `SYSTEM.md`. Off by default, and the same on every runtime. (An agent in a
+container of its own is given no folder: a turn that names one is refused.)
+
+- **The engine reads them, as text.** The setting makes nothing of the project
+  run or load: not its hooks, settings, MCP servers or skills. What a runtime
+  takes from the folder by itself is another matter: `pi` runs the extensions in
+  the folder's `.pi/`, setting or no setting, and `codex` lists the project's
+  skills.
+- **Only the folder itself, only in a turn that was given one** — by a client
+  (`cwd`), or by an application (`TurnRequest.cwd`). Not the folders above, not
+  the profile directory; a turn the engine starts itself — a scheduled task, a
+  task handed on, the turn on its answer — and a chat's have no folder.
+- **Both files when both are there**, the same text once. A line `@other.md`
+  inside is not opened. Past 32 KiB for the two together the text is cut, and
+  the agent told where the whole of it is.
+- **The agent's own instructions come first.** The text is quoted as the
+  project's, and the agent told to keep to `SYSTEM.md` where the two disagree.
+  That is an instruction to a model, not a lock: what the agent may *do* stays
+  with `tools`, `confirm` and the confinement, which no text changes.
+- **A changed file counts from the next turn.** The process is started
+  again with the new text and goes on with the conversation; the log says
+  `agent <name>: project instructions of '<folder>' changed: AGENTS.md (… chars)`.
+
+**An agent that may write in the folder can write its own instructions**, for
+its later messages and for every other conversation given that folder. Turn this
+on for projects you trust, and read the changes to those files as you would
+read a change to code.
 
 ## Tool gating
 
