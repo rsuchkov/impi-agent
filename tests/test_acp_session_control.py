@@ -82,7 +82,7 @@ async def test_with_the_setting_on_the_turns_are_told_the_modes_and_the_commands
 
 
 async def _commands_listed(runtime: AcpRuntime) -> None:
-    while _live(runtime)._commands is None:
+    while _live(runtime)._control._commands is None:
         await asyncio.sleep(0.01)
 
 
@@ -192,7 +192,7 @@ async def test_a_mode_that_asks_nothing_lets_a_write_through_unasked_and_says_so
     try:
         async with asyncio.timeout(TURN_BOUND_S):
             await runtime.run_stateful(profile, SESSION, f"write {refused}")
-            with caplog.at_level(logging.WARNING, logger="crucible.runtimes.acp.session"):
+            with caplog.at_level(logging.WARNING, logger="crucible.runtimes.acp"):
                 modes = await runtime.set_mode("assistant", SESSION, "acceptEdits")
             await runtime.run_stateful(profile, SESSION, f"write {written}")
     finally:
@@ -216,7 +216,7 @@ async def test_a_mode_that_still_asks_is_set_without_a_warning(tmp_path: Path, c
     try:
         async with asyncio.timeout(TURN_BOUND_S):
             await runtime.run_stateful(profile, SESSION, "hello")
-            with caplog.at_level(logging.WARNING, logger="crucible.runtimes.acp.session"):
+            with caplog.at_level(logging.WARNING, logger="crucible.runtimes.acp"):
                 await runtime.set_mode("assistant", SESSION, "plan")
     finally:
         await runtime.close()
@@ -249,7 +249,7 @@ async def test_the_chosen_mode_is_put_back_in_a_new_process_and_said_in_the_log(
     restarted, _ = _runtime(tmp_path, env=MODES_ENV, session_notes=reopened)
     try:
         async with asyncio.timeout(TURN_BOUND_S):
-            with caplog.at_level(logging.WARNING, logger="crucible.runtimes.acp.session"):
+            with caplog.at_level(logging.WARNING, logger="crucible.runtimes.acp"):
                 await restarted.run_stateful(profile, SESSION, f"write {written}", on_event=events.append)
     finally:
         await restarted.close()
@@ -336,7 +336,7 @@ async def test_a_mode_the_runtime_changes_by_itself_is_told_and_warned_of(
     events: list[Any] = []
     try:
         async with asyncio.timeout(TURN_BOUND_S):
-            with caplog.at_level(logging.WARNING, logger="crucible.runtimes.acp.session"):
+            with caplog.at_level(logging.WARNING, logger="crucible.runtimes.acp"):
                 await runtime.run_stateful(profile, SESSION, "mode switch bypassPermissions", on_event=events.append)
     finally:
         await runtime.close()
@@ -353,7 +353,7 @@ async def test_a_subagents_mode_and_commands_are_not_the_conversations(
     events: list[Any] = []
     try:
         async with asyncio.timeout(TURN_BOUND_S):
-            with caplog.at_level(logging.WARNING, logger="crucible.runtimes.acp.session"):
+            with caplog.at_level(logging.WARNING, logger="crucible.runtimes.acp"):
                 await runtime.run_stateful(profile, SESSION, "mode switch child bypassPermissions", on_event=events.append)
             modes = await runtime.set_mode("assistant", SESSION, "plan")
     finally:
@@ -370,7 +370,7 @@ async def test_codex_asks_only_in_read_only(tmp_path: Path, caplog: pytest.LogCa
     try:
         async with asyncio.timeout(TURN_BOUND_S):
             await runtime.run_stateful(profile, SESSION, "hello")
-            with caplog.at_level(logging.WARNING, logger="crucible.runtimes.acp.session"):
+            with caplog.at_level(logging.WARNING, logger="crucible.runtimes.acp"):
                 await runtime.set_mode("assistant", SESSION, "read-only")
                 assert not [r for r in caplog.records if UNASKED in r.getMessage()]
                 for mode in ("workspace-write", "agent", "agent-full-access"):
@@ -393,3 +393,27 @@ def test_the_profile_carries_the_setting_into_what_a_process_is_started_with(tmp
     assert build_acp_profile(AgentSpec(
         name="assistant", display_name="assistant", role="r", description="", profile_dir=tmp_path, runtime="claude",
     ), adapter=ClaudeAdapter()).session_control is False
+
+
+async def test_a_turn_cancelled_as_it_is_told_the_modes_leaves_the_session_usable(tmp_path: Path) -> None:
+    """The session's first event goes out before the prompt does: a caller
+    cancelled there must not leave a turn in flight that nobody runs."""
+    runtime, _log = _runtime(tmp_path, env=MODES_ENV)
+    profile = _profile(tmp_path, session_control=True)
+    telling = asyncio.Event()
+
+    async def stuck(event: Any) -> None:
+        if isinstance(event, SessionModes):
+            telling.set()
+            await asyncio.Event().wait()
+
+    try:
+        async with asyncio.timeout(TURN_BOUND_S):
+            turn = asyncio.ensure_future(runtime.run_stateful(profile, SESSION, "hello", on_event=stuck))
+            await telling.wait()
+            turn.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await turn
+            assert (await runtime.run_stateful(profile, SESSION, "again")).text == "echo: again"
+    finally:
+        await runtime.close()

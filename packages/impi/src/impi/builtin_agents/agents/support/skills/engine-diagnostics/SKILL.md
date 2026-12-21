@@ -336,10 +336,10 @@ that lost crucible's command: reinstall the engine.
   Code would ask a person about, and the
   log says `agent <name>: tool <tool>: reject_once` for one `runtime.tools`
   does not name (Claude Code's name for a built-in — `Bash`, `Read`, …).
-  `agent <name>: tool <tool> would write into the runtime's own home;
+  `agent <name>: tool <tool> names a file in the runtime's own home;
   refused` (any agent but pi's) is refused whatever the allowlist
-  says: the runtime's home is not the agent's to write; so is `… would write
-  without saying where; refused`, a write whose request named no file. A
+  says: the runtime's home is not the agent's to write; so is `… changes files
+  without naming one; refused`, a write whose request named no file. A
   `claude` agent allowed `bash` can still write there inside its
   confinement: the check reads the paths a tool use reports. `agent <name>: a
   permission asked on a session under this one` (INFO) is a subagent of an

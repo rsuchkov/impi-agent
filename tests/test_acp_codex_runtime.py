@@ -15,7 +15,7 @@ import pytest
 
 from crucible.ports.agent.events import ToolFinished, ToolStarted
 from crucible.runtimes.acp import AcpRuntime, AcpUnavailable, CodexAdapter
-from crucible.runtimes.acp.session import REFUSED_NOTE
+from crucible.runtimes.acp.requests import REFUSED_NOTE
 from crucible.runtimes.common.session_notes import InMemorySessionNotes
 from tests.test_acp_runtime import _noted, _profile, _wrapper
 
@@ -172,7 +172,7 @@ async def test_no_write_into_the_runtimes_home_whatever_the_allowlist(tmp_path: 
         await runtime.close()
     assert not (home / "config.toml").exists() and result.text == REFUSED_NOTE.format(title="Edit files")
     assert [e["outcome"]["optionId"] for e in _noted(log, "permission")] == ["cancel"]
-    assert "would write into the runtime's own home" in caplog.text
+    assert "names a file in the runtime's own home" in caplog.text
 
 
 async def test_a_notification_of_the_adapters_own_is_ignored_without_a_word_in_the_log(
@@ -220,11 +220,11 @@ async def test_a_write_that_names_no_file_is_refused_whatever_the_allowlist(
     assert person.asked == [] and result.stop_reason == "cancelled"
     assert result.text == REFUSED_NOTE.format(title="Edit files")
     assert [e["outcome"]["optionId"] for e in _noted(log, "permission")] == ["cancel"]
-    assert "would write without saying where" in caplog.text
+    assert "changes files without naming one" in caplog.text
 
 
 def test_the_sdks_unhandled_notification_records_are_dropped_once_installed_however_many_runtimes(tmp_path: Path) -> None:
-    from crucible.runtimes.acp.session import SDK_CONNECTION_LOGGER
+    from crucible.runtimes.acp.sdk_logging import SDK_CONNECTION_LOGGER
 
     sdk = logging.getLogger(SDK_CONNECTION_LOGGER)
     for name in ("one", "two"):

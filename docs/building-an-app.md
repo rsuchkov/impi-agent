@@ -464,10 +464,12 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   takes a session where it differs: the agent as files instead of a system
   prompt (`lay_out_agent`, answering an `AgentLayout`: the arguments that name
   it and the directory to open the session in), its options set one by one,
-  a conversation carried on in a copy, the commands that give away the
-  runtime's own agent. `fixed_environment`, `delete_command`,
-  `delete_leftovers` and `failure_said` answer empty for a runtime that needs
-  none of them. Build a
+  a conversation carried on in a copy, whether the commands a session lists
+  give away the runtime's own agent (`runs_own_agent`). `command_run(args)` and
+  `changes_made(tool, args, shown)` read a built-in call's input for the card a
+  person is asked with: the command, and the changes where the runtime's diff
+  does not say all. `fixed_environment`, `delete_command`, `delete_leftovers`
+  and `failure_said` answer empty for a runtime that needs none of them. Build a
   profile with `build_acp_profile(spec, adapter=<the adapter>)` — it takes
   the adapter, not its word, and fills `AcpProfile.provider`, which is
   required — and ask `refusals(spec, adapter)` for the reasons alone. An

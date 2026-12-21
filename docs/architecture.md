@@ -225,24 +225,29 @@ that the protocol does not (its command, its environment, the one model
 provider it calls, its names for the port's built-in tools, its session
 options, what of a profile it refuses beyond what every adapter does, the
 directories a session is opened with, and what of its own it must not read
-from its home — removed before each process starts). `session` is one
-conversation's ACP session — the handshake, the system prompt (the profile's
-`SYSTEM.md`, in place of the program's own or after it), a prompt and its
-updates read into the port's turn events (`events`), the program's permission
-questions answered from the engine's allowlist once either way (`permissions`)
-— or, for a built-in the profile asks about (`AcpProfile.builtins_to_confirm`), put to a
-person first through the `BuiltinConfirmation` port and allowed once on a
-yes, never always —
-a question asked on a session the program started under the conversation's
-(a subagent's) answered the same way, and a write into the runtime's own home
-refused whatever the allowlist says,
-a form the model puts to the person (an ACP elicitation) asked through the
-`UiBridge` port, a card a question (`forms`), a session resumed by the id
-noted through `SessionNotes` (the store, where the process cannot write) and
-put back in the mode a client chose — the session's modes and the program's
-own commands handed to the turns, and a mode taken from a client, only with
-`AcpProfile.session_control` on, a mode in which the program asks nothing
-(`Adapter.asking_modes`) logged as a warning;
+from its home — removed before each process starts), and what a call's input
+means where the diff or the protocol does not say (the command it runs, that
+an edit replaces every occurrence). `session` is one conversation's turn: a
+prompt sent, held to its limits, cancelled, its updates read into the port's
+turn events (`events`). Around it, a module for each thing a session does
+beside: `opening` — the handshake, the system prompt (the profile's
+`SYSTEM.md`, in place of the program's own or after it, or laid out as a file
+where the program takes none), a session new or gone on with from the id noted
+through `SessionNotes` (the store, where the process cannot write), and the
+refusal of one that would run the program's own agent; `requests` — what the
+program asks while it works: its permission questions answered from the
+engine's allowlist once either way (`permissions`), or, for a built-in the
+profile asks about (`AcpProfile.builtins_to_confirm`), put to a person first
+through the `BuiltinConfirmation` port and allowed once on a yes, never always;
+a question asked on a session the program started under the conversation's (a
+subagent's) answered the same way; a file in the runtime's own home, or in what
+the engine laid out beside it, refused whatever the allowlist says; a form the
+model puts to the person (an ACP elicitation) asked through the `UiBridge`
+port, a card a question (`forms`); and `session_control` — the session's modes
+and the program's own commands, handed to the turns, and a mode taken from a
+client and put back in a later process, only with `AcpProfile.session_control`
+on, a mode in which the program asks nothing (`Adapter.asking_modes`) logged as
+a warning;
 the engine's tools reach the model as an MCP server at the tool server
 (`POST /mcp`, `crucible.tools.mcp_route`), the session told where with the
 agent's token and the process's session proof (`AcpProfile.tool_door`, a

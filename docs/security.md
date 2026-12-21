@@ -222,9 +222,9 @@ tools as that conversation.
 
 The same reasoning gives a rule for every runtime on an ACP
 adapter, `claude` included: no tool use may write into the runtime's own
-home, whatever the allowlist says (the log: `tool … would write into the
+home, whatever the allowlist says (the log: `tool … names a file in the
 runtime's own home; refused`), and a write that names no file is refused
-(`… would write without saying where`). The rule holds for the tool uses that
+(`… changes files without naming one`). The rule holds for the tool uses that
 report the paths they touch — Codex's patch tool, Claude Code's `Edit` and
 `Write`: a `claude` agent allowed `bash` can still write there from its
 shell, inside its confinement.

@@ -48,16 +48,14 @@ from crucible.runtimes.acp.adapters import Adapter
 from crucible.runtimes.acp.adapters.base import ENGINE_SERVER_NAME
 from crucible.runtimes.acp.errors import AcpUnavailable
 from crucible.runtimes.acp.events import AcpResult
+from crucible.runtimes.acp.opening import system_prompt_text
 from crucible.runtimes.acp.profiles import (
     AcpProfile,
     require_acp_profile,
     spawn_fingerprint,
 )
-from crucible.runtimes.acp.session import (
-    AcpSession,
-    quiet_unhandled_notifications,
-    system_prompt_text,
-)
+from crucible.runtimes.acp.sdk_logging import quiet_unhandled_notifications
+from crucible.runtimes.acp.session import AcpSession
 from crucible.runtimes.common.environment import process_environment
 from crucible.runtimes.common.homes import runtime_home, skills_kit
 from crucible.runtimes.common.limits import TurnLimits

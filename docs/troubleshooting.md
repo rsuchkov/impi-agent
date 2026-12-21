@@ -155,9 +155,9 @@ section above says of a container and of `impi escape` holds here too, with
   `… nobody waits on this turn`) is `runtime.confirm`: a person was asked
   about the patch and did not say yes ([A built-in waits for a yes, or is
   refused](#a-built-in-waits-for-a-yes-or-is-refused-runtimeconfirm)).
-- `tool apply_patch would write into the runtime's own home; refused` — the
+- `tool apply_patch names a file in the runtime's own home; refused` — the
   model tried to write into the agent's `CODEX_HOME`; refused on every
-  runtime, whatever the allowlist says. `… would write without saying where;
+  runtime, whatever the allowlist says. `… changes files without naming one;
   refused` — a write whose request named no file, so it could not be checked
   against the home; refused the same way.
 

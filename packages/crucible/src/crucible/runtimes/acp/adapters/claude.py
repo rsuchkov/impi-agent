@@ -14,10 +14,11 @@ a person about — an edit or a write, a command it does not judge read-only, a
 read outside the working directory — and runs the rest unasked.
 """
 
+import dataclasses
 import json
 import os
 import subprocess
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from typing import Any
 from acp.schema import InitialSessionConfigOption2
 
 from crucible.ports.agent import AgentSpec
+from crucible.ports.agent.confirmation import FileChange
 from crucible.private_files import write_private
 from crucible.runtimes.acp.adapters.base import (
     AgentLayout,
@@ -68,6 +70,10 @@ NEVER_ASKED_ABOUT: Mapping[str, str] = {
 # The tool that runs a skill: added when the agent has any, since a skill
 # that cannot be invoked is not a skill.
 SKILL_TOOL = "Skill"
+
+# The argument by which its edit tool says it replaces every occurrence of the
+# old text, not one.
+REPLACE_ALL_ARG = "replace_all"
 
 # Where the adapter keeps its login, settings and transcripts.
 CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
@@ -228,6 +234,18 @@ class ClaudeAdapter:
 
     def delete_leftovers(self, home: Path, session_id: str) -> None:
         return None
+
+    def runs_own_agent(self, commands: Collection[str]) -> bool:
+        return False  # it has no other to run
+
+    def command_run(self, args: Mapping[str, Any]) -> str:
+        return str(args.get("command") or "")
+
+    def changes_made(self, tool: str, args: Mapping[str, Any], shown: tuple[FileChange, ...]) -> tuple[FileChange, ...]:
+        # The diff of an edit that replaces every occurrence shows one.
+        if args.get(REPLACE_ALL_ARG) is not True:
+            return shown
+        return tuple(dataclasses.replace(change, every_occurrence=True) for change in shown)
 
     def failure_said(self, text: str) -> str:
         return ""  # a failed model call fails the prompt

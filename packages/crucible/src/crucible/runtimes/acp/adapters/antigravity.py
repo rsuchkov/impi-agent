@@ -27,6 +27,7 @@ Four things the runtime would do otherwise are closed here:
 Its shell stays off, as Codex's does: the words that need it are refused.
 """
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -34,7 +35,7 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ import yaml
 from acp.schema import InitialSessionConfigOption2
 
 from crucible.ports.agent import AgentSpec
+from crucible.ports.agent.confirmation import FileChange
 from crucible.ports.agent.spec import SYSTEM_PROMPT_OVERRIDE
 from crucible.private_files import private_dir, replace_private
 from crucible.runtimes.acp.adapters.base import (
@@ -71,6 +73,9 @@ BUILTINS: Mapping[str, str] = {
     "write": "write_file",
     "web_search": "search_web",
 }
+# The argument by which a write adds to the end of a file instead.
+APPEND_ARG = "Append"
+COMMAND_ARG = "CommandLine"
 _THROUGH_THE_SHELL = (
     "Antigravity lists and searches files through its shell, which the engine keeps off "
     "(its built-ins here: read, edit, write, web_search)"
@@ -121,6 +126,7 @@ KEY_PROVIDER = {"modelProvider": "gemini"}
 ASKING_MODE = "default"
 # In every mode it offers, the settings above still have it ask.
 ASKING_MODES = frozenset({ASKING_MODE, "accept-edits", "auto", "plan"})
+# Commands only its own agent has: one the engine laid out lists none of them.
 OWN_AGENT_COMMANDS = frozenset({"browser", "swarm", "teamwork"})
 
 MODEL_OPTION = "model"
@@ -215,7 +221,7 @@ class AntigravityAdapter:
     provider = PROVIDER
     asking_modes = ASKING_MODES
     traits = SessionTraits(
-        takes_system_prompt=False, takes_options=False, resumes_by_fork=True, own_agent_commands=OWN_AGENT_COMMANDS,
+        takes_system_prompt=False, takes_options=False, resumes_by_fork=True, commands_tell_agent=True,
     )
 
     def __init__(self, program: str = DEFAULT_PROGRAM) -> None:
@@ -336,6 +342,19 @@ class AntigravityAdapter:
     def tool_named(self, call: Mapping[str, Any]) -> str:
         name = str(call.get("name") or "")
         return ENGINE_TOOL_PREFIX + name[len(_OWN_TOOL_PREFIX):] if name.startswith(_OWN_TOOL_PREFIX) else name
+
+    def runs_own_agent(self, commands: Collection[str]) -> bool:
+        return not OWN_AGENT_COMMANDS.isdisjoint(commands)
+
+    def command_run(self, args: Mapping[str, Any]) -> str:
+        return str(args.get(COMMAND_ARG) or "")
+
+    def changes_made(self, tool: str, args: Mapping[str, Any], shown: tuple[FileChange, ...]) -> tuple[FileChange, ...]:
+        if tool == BUILTINS["edit"]:  # it replaces every occurrence, always
+            return tuple(dataclasses.replace(change, every_occurrence=True) for change in shown)
+        if tool == BUILTINS["write"] and args.get(APPEND_ARG):
+            return ()  # shown as the file written whole, which it is not
+        return shown
 
     def failure_said(self, text: str) -> str:
         said = _FAILURE.search(text)

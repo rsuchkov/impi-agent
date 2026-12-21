@@ -508,7 +508,7 @@ never answers one itself. A request asked on a session Claude Code started
 under the conversation's (a subagent's) is answered from the same allowlist.
 Whatever the allowlist says, a tool use is refused when a file it reports it
 touches is in the runtime's home, or when it is a write that reports no file
-(`… would write without saying where; refused`). The check reads the paths a
+(`… changes files without naming one; refused`). The check reads the paths a
 tool use reports — the `Edit` and `Write` tools report theirs — so an agent
 allowed `bash` can still write in the home from its shell, inside its
 confinement.
@@ -733,10 +733,10 @@ applied. Give a client roots only over folders whose contents you would hand
 the agent anyway — it reads and edits their files.
 
 **No write into the runtime's home.** On every runtime on an ACP adapter
-(`claude` too), a tool use that would write a file in the runtime's own home
+(`claude` too), a tool use that names a file in the runtime's own home
 is refused whatever the allowlist says: the log says `agent <name>: tool
-apply_patch would write into the runtime's own home; refused`. A write that
-names no file is refused too (`… would write without saying where`). The rule
+apply_patch names a file in the runtime's own home; refused`. A write that
+names no file is refused too (`… changes files without naming one`). The rule
 holds for the tool uses that report the paths they touch — Codex's patch
 tool, Claude Code's `Edit` and `Write`; a `claude` agent allowed `bash` can
 still write there from its shell, inside its confinement.
@@ -865,6 +865,11 @@ have it ask about every file, command and MCP call; the engine answers from
 `runtime.tools`, or puts the call to a person where `runtime.confirm` names it.
 Those settings hold in every mode it offers (`default`, `accept-edits`, `auto`,
 `plan`), so `runtime.session_control` takes no gate away here.
+
+With `edit` or `write` in `runtime.confirm`, the card says what this runtime's
+calls do that their diff does not: an edit replaces **every** occurrence of the
+old text, always, and a write that adds to the end of a file is shown by its
+arguments, not as the file written whole.
 
 **A conversation goes on in a copy.** A session resumed keeps the prompt and
 the tools it was opened with, whatever the profile says now. Each new process

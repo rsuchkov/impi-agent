@@ -3,12 +3,13 @@ Protocol over stdio — Claude Code through ``claude-agent-acp`` and Codex
 through ``codex-acp``, Antigravity by its own ``agy acp``.
 
 Layers: adapters (what one program needs that the protocol does not say) ->
-session (one conversation's ACP session: the handshake,
-the prompt, the adapter's questions answered) -> runtime (the pool of sessions
-and the port). The engine's tools reach the model as an MCP server at the tool
-server, the session told where and handed the agent's token and its own proof
-(``AcpProfile.tool_door``), and the engine's allowlist answers every
-permission the adapter asks (``permissions``).
+session (one conversation's turns, over what opens its session — ``opening`` —,
+answers what the program asks — ``requests`` — and follows its modes and
+commands — ``session_control``) -> runtime (the pool of sessions and the port).
+The engine's tools reach the model as an MCP server at the tool server, the
+session told where and handed the agent's token and its own proof
+(``AcpProfile.tool_door``), and the engine's allowlist answers every permission
+the adapter asks (``permissions``).
 """
 
 from crucible.runtimes.acp.adapters import (

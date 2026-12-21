@@ -2,6 +2,7 @@
 opened away from the project, a conversation carried on in a copy, and the
 runtime's own agent never run in place of the engine's."""
 
+import asyncio
 import json
 import os
 import stat
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 import yaml
 
+from crucible.interactions.builtin_gate import builtin_preview
 from crucible.ports.agent.spec import AgentSpec
 from crucible.ports.tool_service import ToolDoor
 from crucible.runtimes.acp import (
@@ -21,12 +23,15 @@ from crucible.runtimes.acp import (
     AcpRuntime,
     AcpUnavailable,
     AntigravityAdapter,
+    ClaudeAdapter,
     CodexAdapter,
 )
 from crucible.runtimes.acp.adapters import antigravity
 from crucible.runtimes.acp.permissions import is_engine_tool, tool_name
 from crucible.runtimes.acp.profiles import refusals
+from crucible.runtimes.acp.requests import requested_call
 from crucible.runtimes.common.session_notes import InMemorySessionNotes
+from tests.conftest import wait_until
 
 FAKE = Path(__file__).parent / "fakes" / "acp_agent.py"
 _SPEC: dict[str, Any] = dict(
@@ -180,6 +185,27 @@ async def test_a_copy_that_could_not_be_used_is_deleted_and_the_session_kept(tmp
     assert note is not None and note.resume_id == made["sessionId"]
 
 
+async def test_a_copy_goes_with_the_caller_cancelled_while_it_opened(tmp_path: Path) -> None:
+    notes = InMemorySessionNotes()
+    runtime, log = _runtime(tmp_path, session_notes=notes)
+    try:
+        await runtime.run_stateful(_profile(tmp_path), "assistant--c1", "one")
+    finally:
+        await runtime.close()
+    runtime, log = _runtime(tmp_path, session_notes=notes, agent="silent")  # its commands are waited for
+    try:
+        turn = asyncio.ensure_future(runtime.run_stateful(_profile(tmp_path), "assistant--c1", "two"))
+        await wait_until(lambda: _noted(log, "fork_session"), timeout=10.0)
+        await asyncio.sleep(0.1)  # the copy's id read by the engine
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+    finally:
+        await runtime.close()
+    [copied] = _noted(log, "fork_session")
+    assert [entry["argv"][-1] for entry in _noted(log, "command")] == [copied["copy"]]
+
+
 async def test_a_session_copied_goes_once_its_copy_is_noted_however_late(tmp_path: Path) -> None:
     class Late(InMemorySessionNotes):
         away = False
@@ -213,7 +239,7 @@ async def test_a_session_that_runs_the_runtimes_own_agent_is_refused(tmp_path: P
 
 @pytest.mark.parametrize("agent", ["silent", "empty"])
 async def test_a_session_that_does_not_say_whose_agent_it_runs_is_refused(agent: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("crucible.runtimes.acp.session.COMMANDS_LISTED_S", 0.2)
+    monkeypatch.setattr("crucible.runtimes.acp.opening.COMMANDS_LISTED_S", 0.2)
     runtime, _ = _runtime(tmp_path, agent=agent)
     try:
         with pytest.raises(AcpUnavailable, match="listed no commands"):
@@ -414,4 +440,34 @@ def test_a_fitting_profile_is_taken_and_the_other_adapters_keep_the_protocols_wa
     )
     assert refusals(spec, AntigravityAdapter()) == []
     traits = CodexAdapter().traits
-    assert traits.takes_system_prompt and traits.takes_options and not traits.resumes_by_fork and not traits.own_agent_commands
+    assert traits.takes_system_prompt and traits.takes_options and not traits.resumes_by_fork and not traits.commands_tell_agent
+
+
+def _asked(tool: str, args: dict[str, Any], **shown: Any) -> Any:
+    diff = {"type": "diff", "path": "/w/a.txt", "newText": "bird", **shown}
+    call = {"rawInput": args, "kind": "edit", "locations": [{"path": "/w/a.txt"}], "content": [diff]}
+    return requested_call(tool, call, AntigravityAdapter())
+
+
+def test_a_person_reads_that_an_edit_replaces_every_occurrence() -> None:
+    """It always does, and neither its diff nor its input says so."""
+    call = _asked("edit_file", {"Path": "/w/a.txt", "Target": "cat", "Replacement": "bird"}, oldText="cat")
+    assert [change.every_occurrence for change in call.changes] == [True]
+    preview = builtin_preview(call)
+    assert preview is not None and ("Replaces", "every occurrence") in [(row.label, row.value) for row in preview.rows]
+
+
+def test_a_person_does_not_read_an_addition_to_a_file_as_the_file_written_whole() -> None:
+    added = _asked("write_file", {"Path": "/w/a.txt", "Content": "bird", "Append": True})
+    preview = builtin_preview(added)
+    assert added.changes == () and preview is not None and preview.danger and '"Append": true' in preview.block
+    whole = _asked("write_file", {"Path": "/w/a.txt", "Content": "bird"})
+    assert [(change.old, change.new, change.every_occurrence) for change in whole.changes] == [(None, "bird", False)]
+
+
+@pytest.mark.parametrize(("adapter", "args"), [
+    (ClaudeAdapter(), {"command": "ls -la"}), (CodexAdapter(), {"command": ["ls", "-la"]}), (AntigravityAdapter(), {"CommandLine": "ls -la"}),
+])
+def test_each_runtime_says_its_command_in_an_argument_of_its_own(adapter: Any, args: dict[str, Any]) -> None:
+    assert requested_call("shell", {"rawInput": args, "kind": "execute"}, adapter).command == "ls -la"
+    assert requested_call("read", {"rawInput": {"path": "a"}}, adapter).command == ""

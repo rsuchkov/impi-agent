@@ -26,7 +26,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,7 @@ from typing import Any
 from acp.schema import InitialSessionConfigOption2
 
 from crucible.ports.agent import AgentSpec
+from crucible.ports.agent.confirmation import FileChange
 from crucible.ports.agent.spec import SYSTEM_PROMPT_OVERRIDE
 from crucible.runtimes.acp.adapters.base import (
     AgentLayout,
@@ -301,6 +302,16 @@ class CodexAdapter:
 
     def delete_leftovers(self, home: Path, session_id: str) -> None:
         return None
+
+    def runs_own_agent(self, commands: Collection[str]) -> bool:
+        return False  # it has no other to run
+
+    def command_run(self, args: Mapping[str, Any]) -> str:
+        command = args.get("command")
+        return " ".join(map(str, command)) if isinstance(command, list) else str(command or "")
+
+    def changes_made(self, tool: str, args: Mapping[str, Any], shown: tuple[FileChange, ...]) -> tuple[FileChange, ...]:
+        return shown  # a patch says where it applies
 
     def failure_said(self, text: str) -> str:
         return ""  # a failed model call fails the prompt

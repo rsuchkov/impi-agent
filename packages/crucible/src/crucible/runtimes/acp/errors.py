@@ -3,12 +3,23 @@
 These subclass the runtime-agnostic ``crucible.ports.agent`` errors so flows can
 catch ``AgentError``/``AgentTimeout`` without knowing the runtime speaks ACP."""
 
+import logging
+
+from acp import RequestError
+
 from crucible.ports.agent.errors import (
     AgentError,
     AgentStalled,
     AgentTimeout,
     AgentUnavailable,
 )
+
+logger = logging.getLogger(__name__)
+
+# The adapter's code for a session or a prompt it cannot run for want of a
+# login, and what the engine says of it.
+AUTH_REQUIRED_CODE = -32000
+NOT_LOGGED_IN = "agent {agent} is not logged in on its runtime: log its account in, or hand it a key"
 
 
 class AcpError(AgentError):
@@ -48,3 +59,14 @@ class AcpUnavailable(AcpError, AgentUnavailable):
     turn: the program is missing, it cannot take the engine's tools or a
     system prompt, or the agent's account is not logged in. Nothing ran, and
     the fix is a deployment one."""
+
+
+def not_logged_in(agent: str, exc: RequestError) -> AcpUnavailable:
+    """The failure for a request refused for want of a login. The adapter's own
+    words say which: a sign-out, or an account it will not bill
+    (``data.reason``); the log keeps them."""
+    reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
+    logger.warning(
+        "agent %s: the adapter requires authentication: %s%s", agent, exc, f" (reason: {reason})" if reason else "",
+    )
+    return AcpUnavailable(NOT_LOGGED_IN.format(agent=agent))

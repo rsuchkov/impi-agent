@@ -12,8 +12,10 @@ when a release is cut, and `impi update` shows the target version's section.
   (`crucible.runtimes.acp`) says more. `clear_home(home)` is
   `prepare_home(home, granted)`; `traits` (`SessionTraits`) is required —
   `SessionTraits()` keeps what the driver did before — and so are
-  `fixed_environment`, `lay_out_agent`, `delete_command`, `delete_leftovers`
-  and `failure_said`, which answer empty for a runtime that needs none of them.
+  `command_run` and `changes_made`, which read a built-in call's input for the
+  card a person is asked with, and `fixed_environment`, `lay_out_agent`,
+  `delete_command`, `delete_leftovers`, `runs_own_agent` and `failure_said`,
+  which answer empty for a runtime that needs none of them.
   `tool_named` is now asked before the call's own `name`.
 
 **Added:**
@@ -39,6 +41,12 @@ when a release is cut, and `impi update` shows the target version's section.
 - A runtime's program installed as a lone file outside the system paths
   (`~/.local/bin/<program>`) is readable to a confined agent alone; what lies
   beside it, and one directory up, no longer is.
+- The log says `tool <tool> names a file in the runtime's own home; refused` and
+  `… changes files without naming one; refused` where it said `would write into
+  …` and `would write without saying where`: a read is refused there as well.
+- A turn cancelled just as it begins, on an ACP runtime with
+  `runtime.session_control` on, no longer leaves its conversation answering
+  every later message with an error.
 - On every ACP runtime a call that names a file in what the engine laid out
   beside the agent's home is refused, as one in the home is.
 - A `codex` conversation whose sign-in is gone is told so when its session is

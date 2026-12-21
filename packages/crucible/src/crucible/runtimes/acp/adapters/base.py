@@ -10,12 +10,13 @@ what of its own it must not read from its home (``prepare_home``), and what its 
 a call or a turn says (which tool, which model)
 — the protocol's generic half reads none of a runtime's own keys."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from crucible.ports.agent import AgentSpec
+from crucible.ports.agent.confirmation import FileChange
 
 # The name the session knows the engine's server by, and what a tool of it is
 # called to the driver — the SDK's name for an MCP tool.
@@ -52,11 +53,9 @@ class SessionTraits:
     # and only a copy takes the agent's present ones. The session copied is
     # then deleted.
     resumes_by_fork: bool = False
-    # Commands the runtime lists only for its own agent, never for the one the
-    # engine laid out: a session that lists one as it opens runs with the
-    # runtime's own tools and prompt, and is refused. Empty = nothing to tell
-    # it by.
-    own_agent_commands: frozenset[str] = frozenset()
+    # The commands a session lists tell the agent the engine laid out from the
+    # runtime's own (``Adapter.runs_own_agent``): waited for as it opens.
+    commands_tell_agent: bool = False
 
 
 @dataclass(frozen=True)
@@ -189,6 +188,25 @@ class Adapter(Protocol):
         """The tool a call (a ``tool_call`` update or a permission request's
         call, as a dict) is of, as this runtime's own metadata on it says; ""
         when it says nothing and the protocol's fields decide."""
+        ...
+
+    def runs_own_agent(self, commands: Collection[str]) -> bool:
+        """Whether a session that lists ``commands`` runs the runtime's own
+        agent, with its own tools and prompt, and not the one laid out for it:
+        asked where ``SessionTraits.commands_tell_agent`` says they tell."""
+        ...
+
+    def command_run(self, args: Mapping[str, Any]) -> str:
+        """The command a call with this input would run, "" for one that runs
+        none — what a person asked about it reads."""
+        ...
+
+    def changes_made(self, tool: str, args: Mapping[str, Any], shown: tuple[FileChange, ...]) -> tuple[FileChange, ...]:
+        """The changes a call of ``tool`` with this input would make, given
+        those its content shows: what the runtime's diff leaves out and its
+        input says (that every occurrence is replaced, not the one shown). A
+        change shown as something else than it is goes: the person then reads
+        the input itself."""
         ...
 
     def failure_said(self, text: str) -> str:

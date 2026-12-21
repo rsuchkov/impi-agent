@@ -23,7 +23,8 @@ from crucible.ports.agent.events import (
 )
 from crucible.ports.agent.runtime import Deltas
 from crucible.ports.chat.types import PreviewRow
-from crucible.runtimes.acp.session import UNCONFIRMED_NOTES, requested_call
+from crucible.runtimes.acp.adapters import ClaudeAdapter
+from crucible.runtimes.acp.requests import UNCONFIRMED_NOTES, requested_call
 from tests.test_acp_codex_runtime import _codex_profile, _codex_runtime
 from tests.test_acp_runtime import _noted, _profile, _runtime
 
@@ -271,7 +272,7 @@ def test_an_edit_of_every_occurrence_is_told_as_one() -> None:
     call = requested_call("Edit", {
         "rawInput": {"file_path": "/w/a.txt", "old_string": "x", "new_string": "y", "replace_all": True},
         "content": [{"type": "diff", "path": "/w/a.txt", "oldText": "x", "newText": "y"}],
-    })
+    }, ClaudeAdapter())
     assert call.changes == (FileChange("/w/a.txt", "x", "y", every_occurrence=True),)
-    once = requested_call("Edit", {"rawInput": {"replace_all": False}, "content": [{"type": "diff", "path": "/w/a.txt", "oldText": "x", "newText": "y"}]})
+    once = requested_call("Edit", {"rawInput": {"replace_all": False}, "content": [{"type": "diff", "path": "/w/a.txt", "oldText": "x", "newText": "y"}]}, ClaudeAdapter())
     assert once.changes == (FileChange("/w/a.txt", "x", "y"),)
