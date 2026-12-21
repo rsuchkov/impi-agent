@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.73.0 — 2026-12-21
+
 **Breaks:**
 
 - **For an application on crucible:** an `Adapter` of your own
