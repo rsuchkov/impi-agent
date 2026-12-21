@@ -21,6 +21,16 @@ _Nothing yet._
   `delete_command`, `delete_leftovers`, `runs_own_agent` and `failure_said`,
   which answer empty for a runtime that needs none of them.
   `tool_named` is now asked before the call's own `name`.
+- **For an application that builds or extends an `AcpSession` itself:** its
+  `skills_kit=` is `kit=`, and it takes `delete_session=`. What it did beside
+  the turn moved out of `crucible.runtimes.acp.session`: `system_prompt_text`
+  is in `crucible.runtimes.acp.opening`, `requested_call` (which takes the
+  adapter now) and the refusal notes in `crucible.runtimes.acp.requests`,
+  `quiet_unhandled_notifications` in `crucible.runtimes.acp.sdk_logging`. A
+  subclass reading the session's private modes, commands or calls finds them in
+  `SessionControl` and `AdapterRequests`. Text as it is written, a tool's
+  output, a person's yes and the session's modes need no subclass: `Deltas`,
+  `BuiltinConfirmation` and `runtime.session_control`.
 
 **Added:**
 
