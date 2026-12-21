@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.74.0 — 2026-12-21
+
 **Added:**
 
 - **An agent can be told what a project says to whoever works on it**
