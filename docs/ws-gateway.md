@@ -125,7 +125,9 @@ A program beside the engine on one machine — a desktop client with the
 person's projects in folders — may name the folder a conversation's agent
 works in: `cwd` in the `message` frame, in either protocol. The agent's
 process then runs there instead of in its profile directory, and its
-built-ins (`read`, `edit`, `bash`, …) work relative to it; a confined process
+built-ins (`read`, `edit`, `bash`, …) work relative to it (on `antigravity` the
+process stays in a directory of the engine's, the agent is told the folder in
+its prompt, and its file tools take absolute paths); a confined process
 may write there. The operator decides which folders a service may name,
 with `WS_SERVICE_ROOTS__<NAME>`:
 
@@ -290,7 +292,7 @@ and the card stays live. `subscribe`, `action` and `set_mode` without a
 granted `turns` are answered with code `protocol`.
 
 **Modes and commands.** For an agent whose profile says
-`runtime.session_control: true` (a `claude` or `codex` agent; off by
+`runtime.session_control: true` (a `claude`, `codex` or `antigravity` agent; off by
 default), the journal carries the runtime's session modes and its own
 commands, and the service may choose the mode. **A mode that does not ask
 takes `runtime.confirm` and the engine's refusals away for that session — on

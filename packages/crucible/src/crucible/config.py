@@ -267,13 +267,15 @@ _DEADLINE_MARGIN_S = 30.0
 
 
 # The runtimes an agent may run on, as ``runtime.kind`` and ``DEFAULT_RUNTIME``
-# spell them: pi, and Claude Code and Codex through their ACP adapters. The
+# spell them: pi, Claude Code and Codex through their ACP adapters, and
+# Antigravity, which speaks ACP itself. The
 # application maps each word to its driver, in the one module of its own that
 # names them.
 RUNTIME_PI = "pi"
 RUNTIME_CLAUDE = "claude"
 RUNTIME_CODEX = "codex"
-RUNTIME_KINDS = (RUNTIME_PI, RUNTIME_CLAUDE, RUNTIME_CODEX)
+RUNTIME_ANTIGRAVITY = "antigravity"
+RUNTIME_KINDS = (RUNTIME_PI, RUNTIME_CLAUDE, RUNTIME_CODEX, RUNTIME_ANTIGRAVITY)
 
 
 class Settings(BaseSettings):
@@ -488,10 +490,11 @@ class Settings(BaseSettings):
     # pi CLI (@earendil-works/pi-coding-agent), assumed on PATH: the path to
     # its binary. The same for the ACP adapters Claude Code and Codex are run
     # through (``claude-agent-acp`` and ``codex-acp``, from the packages of
-    # those names).
+    # those names), and for Antigravity's own CLI (``agy``).
     pi_bin: str = "pi"
     claude_acp_bin: str = "claude-agent-acp"
     codex_acp_bin: str = "codex-acp"
+    antigravity_bin: str = "agy"
     # Where conversation memory lives: default {data_dir}/sessions — a directory
     # per agent, one per conversation in it.
     runtime_session_dir: str = ""

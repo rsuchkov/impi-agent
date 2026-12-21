@@ -7,6 +7,10 @@ asks for.
                               with the headers the session was given: discover,
                               list, call; a tool_call/tool_call_update around it
     run builtin <Name>     -> asks permission for <Name>, runs or not by the answer
+    run quiet <Name> …     -> the same for each in turn, ending the turn without a word after it
+    write_file <path>      -> asks permission for a write_file of <path>
+    fail model [quoted]    -> a failed model call written as the answer, with no
+                              usage; quoted: the same words with usage
     run builtin-always <Name> -> the same, offering no "allow once": allow
                               always or reject once
     sleep <seconds>        -> waits; a cancel ends it as "cancelled"
@@ -69,7 +73,8 @@ for want of a login, as Codex's adapter refuses one), FAKE_ACP_RESUME_FAILS,
 FAKE_ACP_MODES (``claude`` or ``codex``: a session's modes as that adapter
 offers them, starting in the one the ``mode`` option or INITIAL_AGENT_MODE
 names; ``session/set_mode`` noted, answered with a current_mode_update before
-its reply), FAKE_ACP_COMMANDS (an available_commands_update just after a
+its reply), FAKE_ACP_ANTIGRAVITY (Antigravity's ways: see the constant; run as
+``conversations clean`` it notes the arguments and ends), FAKE_ACP_COMMANDS (an available_commands_update just after a
 session opens, as Claude's adapter sends one).
 """
 
@@ -97,6 +102,7 @@ from acp.schema import (
     ElicitationFormSessionMode,
     ElicitationSchema,
     FileEditToolCallContent,
+    ForkSessionResponse,
     Implementation,
     InitializeResponse,
     LoadSessionResponse,
@@ -108,10 +114,12 @@ from acp.schema import (
     ResumeSessionResponse,
     SessionCapabilities,
     SessionDeleteCapabilities,
+    SessionForkCapabilities,
     SessionMode,
     SessionModeState,
     SessionResumeCapabilities,
     SessionSystemPromptCapabilities,
+    SetSessionConfigOptionResponse,
     TextContentBlock,
     ToolCallLocation,
     ToolCallProgress,
@@ -131,6 +139,11 @@ SESSION_UNAUTHENTICATED = os.environ.get("FAKE_ACP_SESSION_UNAUTHENTICATED") == 
 RESUME_FAILS = os.environ.get("FAKE_ACP_RESUME_FAILS") == "1"
 MODES = os.environ.get("FAKE_ACP_MODES", "")
 COMMANDS = os.environ.get("FAKE_ACP_COMMANDS") == "1"
+# Antigravity's ways: a session copied and closed but not deleted, no system
+# prompt, and the commands of the agent it runs listed as a session opens —
+# "given" the engine's, "own" its own, "empty" an empty list, "silent" none.
+# A model named "refused" is one it does not have.
+ANTIGRAVITY = os.environ.get("FAKE_ACP_ANTIGRAVITY", "")
 # The modes each adapter offers, the first the one a session starts in, and
 # those in which it asks before a write.
 OFFERED_MODES: dict[str, list[tuple[str, str]]] = {
@@ -148,6 +161,7 @@ NOTED_ENV = (
     "CLAUDE_CONFIG_DIR", "DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ENABLE_CLAUDEAI_MCP_SERVERS",
     "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "FAKE_GRANT", "NOT_GRANTED",
     "CODEX_HOME", "CODEX_CONFIG", "INITIAL_AGENT_MODE", "NO_BROWSER", "OPENAI_API_KEY", "DEFAULT_AUTH_REQUEST",
+    "HOME", "GEMINI_API_KEY", "DBUS_SESSION_BUS_ADDRESS",
 )
 
 
@@ -181,15 +195,16 @@ class FakeAgent:
     async def initialize(self, protocol_version: int, client_capabilities: Any = None, client_info: Any = None, **kwargs: Any) -> InitializeResponse:
         note(
             "initialize", protocolVersion=protocol_version, clientInfo=dump(client_info),
-            clientCapabilities=dump(client_capabilities), cwd=os.getcwd(),
+            clientCapabilities=dump(client_capabilities), cwd=os.getcwd(), argv=sys.argv[1:],
             env={name: os.environ[name] for name in NOTED_ENV if name in os.environ},
         )
         caps = AgentCapabilities(
             load_session=True,
             mcp_capabilities=McpCapabilities(http=not NO_MCP, acp=True),
             session_capabilities=SessionCapabilities(
-                system_prompt=None if NO_SYSTEM_PROMPT else SessionSystemPromptCapabilities(),
-                resume=SessionResumeCapabilities(), delete=SessionDeleteCapabilities(),
+                system_prompt=None if NO_SYSTEM_PROMPT or ANTIGRAVITY else SessionSystemPromptCapabilities(),
+                resume=SessionResumeCapabilities(), delete=None if ANTIGRAVITY else SessionDeleteCapabilities(),
+                fork=SessionForkCapabilities() if ANTIGRAVITY else None,
             ),
         )
         return InitializeResponse(
@@ -220,6 +235,26 @@ class FakeAgent:
         await asyncio.sleep(0.05)  # after the reply that opened the session
         await self._conn.session_update(session_id=session_id, update=AvailableCommandsUpdate(available_commands=FAKE_COMMANDS))
 
+    async def _list_agent_commands(self, session_id: str) -> None:
+        names = ["plan", "usage"] + (["swarm", "browser"] if ANTIGRAVITY == "own" else [])
+        names = [] if ANTIGRAVITY == "empty" else names
+        await self._conn.session_update(session_id=session_id, update=AvailableCommandsUpdate(
+            available_commands=[AvailableCommand(name=name, description=name) for name in names],
+        ))
+
+    async def fork_session(self, session_id: str, cwd: str, mcp_servers: Any = None, additional_directories: Any = None, system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> ForkSessionResponse:
+        if RESUME_FAILS:
+            raise RequestError.invalid_params({"sessionId": session_id, "reason": "scripted"})
+        copy = f"fake-{secrets.token_hex(3)}"
+        note("fork_session", sessionId=session_id, copy=copy, cwd=cwd, systemPrompt=dump(system_prompt), configOptions=dump(config_options), meta=kwargs or None)
+        self._open(copy, mcp_servers)
+        if ANTIGRAVITY != "silent":
+            await self._list_agent_commands(copy)
+        return ForkSessionResponse(session_id=copy)
+
+    async def close_session(self, session_id: str, **kwargs: Any) -> None:
+        note("close_session", sessionId=session_id)
+
     def _open(self, session_id: str, mcp_servers: Any) -> None:
         self._sessions[session_id] = {
             "servers": [
@@ -240,9 +275,13 @@ class FakeAgent:
             configOptions=dump(config_options), meta=kwargs or None, additionalDirectories=additional_directories,
         )
         self._open(session_id, mcp_servers)
+        if ANTIGRAVITY and ANTIGRAVITY != "silent":
+            await self._list_agent_commands(session_id)
         return NewSessionResponse(session_id=session_id, modes=self._modes(session_id, config_options))
 
     async def resume_session(self, session_id: str, cwd: str, mcp_servers: Any = None, additional_directories: Any = None, system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> ResumeSessionResponse:
+        if SESSION_UNAUTHENTICATED:
+            raise RequestError.auth_required()
         if RESUME_FAILS:
             raise RequestError.invalid_params({"sessionId": session_id, "reason": "scripted"})
         note("resume_session", sessionId=session_id, cwd=cwd, systemPrompt=dump(system_prompt), configOptions=dump(config_options), meta=kwargs or None)
@@ -272,9 +311,11 @@ class FakeAgent:
         await self._conn.session_update(session_id=session_id, update=CurrentModeUpdate(current_mode_id=mode_id))
         return None
 
-    async def set_config_option(self, session_id: str, config_id: str, value: Any, **kwargs: Any) -> None:
+    async def set_config_option(self, session_id: str, config_id: str, value: Any, **kwargs: Any) -> SetSessionConfigOptionResponse:
         note("set_config_option", sessionId=session_id, configId=config_id, value=value)
-        return None
+        if value == "refused":
+            raise RequestError.invalid_params({"value": value})
+        return SetSessionConfigOptionResponse(config_options=[])
 
     async def authenticate(self, method_id: str, **kwargs: Any) -> None:
         return None
@@ -325,6 +366,20 @@ class FakeAgent:
             return await self._use_tool(session_id, session, text[len("use tool "):])
         if text == "run output":
             return await self._run_output(session_id)
+        if text.startswith("fail model"):
+            # "fail model" as Antigravity writes one: the answer, and no usage;
+            # "fail model quoted": the same words in an answer the model wrote.
+            await self._say(session_id, "\n\u26a0 agent executor error: generating and executing: Error 429\n")
+            return self._end() if text.endswith("quoted") else PromptResponse(stop_reason="end_turn")
+        if text.startswith("write_file "):
+            return await self._run_builtin(
+                session_id, "write_file", call_id="call-w", kind="edit",
+                locations=[ToolCallLocation(path=text[len("write_file "):].strip())],
+            )
+        if text.startswith("run quiet "):
+            for number, name in enumerate(text[len("run quiet "):].split()):
+                ended = await self._run_builtin(session_id, name, quiet=True, call_id=f"call-{number}")
+            return ended
         if text.startswith("run builtin-always "):
             return await self._run_builtin(session_id, text[len("run builtin-always "):].strip(), once=False)
         if text.startswith("run builtin "):
@@ -554,7 +609,7 @@ class FakeAgent:
         await self._say(session_id, "done")
         return self._end()
 
-    async def _run_builtin(self, session_id: str, name: str, *, once: bool = True) -> PromptResponse:
+    async def _run_builtin(self, session_id: str, name: str, *, once: bool = True, quiet: bool = False, call_id: str = "call-b", **said: Any) -> PromptResponse:
         options = [
             PermissionOption(option_id="allow-once", name="Allow", kind="allow_once"),
             PermissionOption(option_id="allow-always", name="Always allow", kind="allow_always"),
@@ -563,15 +618,16 @@ class FakeAgent:
         ]
         response = await self._conn.request_permission(
             session_id=session_id,
-            tool_call=ToolCallUpdate(tool_call_id="call-b", title=name, name=name, raw_input={"command": "ls"}),
+            tool_call=ToolCallUpdate(tool_call_id=call_id, title=name, name=name, raw_input={"command": "ls"}, **said),
             options=options if once else [options[1], options[2]],
         )
         outcome = dump(response.outcome)
         note("permission", tool=name, outcome=outcome)
         allowed = outcome.get("outcome") == "selected" and str(outcome.get("optionId", "")).startswith("allow")
-        await self._conn.session_update(session_id=session_id, update=ToolCallStart(tool_call_id="call-b", title=name, name=name, status="in_progress", raw_input={"command": "ls"}))
-        await self._conn.session_update(session_id=session_id, update=ToolCallProgress(tool_call_id="call-b", status="completed" if allowed else "failed"))
-        await self._say(session_id, f"ran {name}" if allowed else f"refused {name}")
+        await self._conn.session_update(session_id=session_id, update=ToolCallStart(tool_call_id=call_id, title=name, name=name, status="in_progress", raw_input={"command": "ls"}))
+        await self._conn.session_update(session_id=session_id, update=ToolCallProgress(tool_call_id=call_id, status="completed" if allowed else "failed"))
+        if not quiet:
+            await self._say(session_id, f"ran {name}" if allowed else f"refused {name}")
         return self._end()
 
     async def _mcp(self, session_id: str, server: dict[str, Any], method: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -600,4 +656,7 @@ class FakeAgent:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["conversations"]:
+        note("command", argv=sys.argv[1:])
+        sys.exit(0)
     asyncio.run(run_agent(FakeAgent(), use_unstable_protocol=True))  # type: ignore[arg-type]

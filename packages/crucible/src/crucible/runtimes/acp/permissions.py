@@ -14,12 +14,10 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from crucible.runtimes.acp.adapters import Adapter
+from crucible.runtimes.acp.adapters.base import ENGINE_SERVER_NAME, ENGINE_TOOL_PREFIX
 
-# The name the session knows the engine's server by: a tool is
-# ``mcp__engine__<name>`` to the model, ``engine: <name>`` in a call's title —
-# the SDK's name for an MCP tool, and the title form the ACP update carries.
-ENGINE_SERVER_NAME = "engine"
-_ENGINE_PREFIX = f"mcp__{ENGINE_SERVER_NAME}__"
+# How a call's title names a tool of the engine's server, beside the name
+# (``ENGINE_TOOL_PREFIX``).
 _ENGINE_TITLE = f"{ENGINE_SERVER_NAME}: "
 
 ALLOW_ONCE = "allow_once"
@@ -31,13 +29,13 @@ REJECT_ALWAYS = "reject_always"
 def tool_name(call: Mapping[str, Any], adapter: Adapter) -> str:
     """The tool a call (``tool_call`` update or a permission request's
     ``toolCall``, as a dict) is of, as the engine knows it: a typed tool by
-    its bare name, a built-in by the runtime's own name. The protocol says it
-    in ``name`` or the title; the adapter may say it in its own metadata
-    (``Adapter.tool_named``). The call's input says nothing — it is the
+    its bare name, a built-in by the runtime's own name. The adapter says it
+    where it can (``Adapter.tool_named``); else the protocol does, in ``name``
+    or the title. The call's input says nothing — it is the
     model's to write."""
     name = _named(call, adapter)
-    if name.startswith(_ENGINE_PREFIX):
-        return name[len(_ENGINE_PREFIX):]
+    if name.startswith(ENGINE_TOOL_PREFIX):
+        return name[len(ENGINE_TOOL_PREFIX):]
     if name.startswith(_ENGINE_TITLE):
         return name[len(_ENGINE_TITLE):]
     return name
@@ -46,11 +44,11 @@ def tool_name(call: Mapping[str, Any], adapter: Adapter) -> str:
 def is_engine_tool(call: Mapping[str, Any], adapter: Adapter) -> bool:
     """Whether the call is of the engine's own server."""
     name = _named(call, adapter)
-    return name.startswith(_ENGINE_PREFIX) or name.startswith(_ENGINE_TITLE)
+    return name.startswith(ENGINE_TOOL_PREFIX) or name.startswith(_ENGINE_TITLE)
 
 
 def _named(call: Mapping[str, Any], adapter: Adapter) -> str:
-    return str(call.get("name") or adapter.tool_named(call) or call.get("title") or "")
+    return str(adapter.tool_named(call) or call.get("name") or call.get("title") or "")
 
 
 def choose_permission(

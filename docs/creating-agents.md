@@ -29,10 +29,10 @@ role: <short-role>
 description: <one line>
 runtime:
   kind: pi                # OPTIONAL — the runtime the agent runs on: pi (the default, DEFAULT_RUNTIME)
-                          # claude (Claude Code) or codex (OpenAI's Codex), through their ACP
-                          # adapters; see "Which runtime"
+                          # claude (Claude Code), codex (OpenAI's Codex) or antigravity
+                          # (Google's Antigravity); see "Which runtime"
   system_prompt: override # OPTIONAL — SYSTEM.md in place of the runtime's own system prompt (the
-                          # default), or `append`: after it (codex: append only; see "Which runtime")
+                          # default), or `append`: after it (codex: append only, antigravity: override only; see "Which runtime")
   provider: openai-codex  # OPTIONAL — omit to inherit the engine default (DEFAULT_PROVIDER)
   model: gpt-6.1-sol      # OPTIONAL — omit for the default; agents may run different models.
                           # A provider needs a model, here or in DEFAULT_MODEL
@@ -64,7 +64,7 @@ runtime:
   tools: [read, bash]     # the single capability allowlist (see "Tool gating")
   confirm: [bash]         # optional; built-ins of `tools` a person is asked about before a call
                           #   (see "Asking before a built-in runs")
-  session_control: false  # optional; claude/codex: a client may choose the runtime's session mode
+  session_control: false  # optional; claude/codex/antigravity: a client may choose the runtime's session mode
                           #   and run its own /commands. Off by default — read "What turning it on
                           #   costs" first: a mode that does not ask takes the engine's gate away
   tools_by_gateway:       # optional; a gateway named here gets only these of `tools`
@@ -98,15 +98,18 @@ provider/model are resolved.
 
 ### Which runtime
 
-`runtime.kind` names the program the agent runs on. Three are here: **`pi`**,
+`runtime.kind` names the program the agent runs on. Four are here: **`pi`**,
 the default (`DEFAULT_RUNTIME` names another); **`claude`** — Claude Code,
 through its ACP adapter (`claude-agent-acp`, which the engine image ships;
-[runtime-notes.md](runtime-notes.md#claude-code-acp)); and **`codex`** —
+[runtime-notes.md](runtime-notes.md#claude-code-acp)); **`codex`** —
 OpenAI's Codex, through its ACP adapter (`codex-acp`, shipped the same way;
-[runtime-notes.md](runtime-notes.md#codex-acp)). The profile is the same
+[runtime-notes.md](runtime-notes.md#codex-acp)); and **`antigravity`** —
+Google's Antigravity CLI (`agy`, in the image only when it is built with it;
+[runtime-notes.md](runtime-notes.md#antigravity-acp)). The profile is the same
 either way — `SYSTEM.md`, `skills/`, the one `tools` allowlist, the engine's
 tools, the limits — and the engine runs agents of every kind side by side, in
-one process. What differs on `claude` (`codex` after it):
+one process. What differs on `claude` (`codex` and
+`antigravity` after it):
 
 - **The model.** A `claude` agent calls Anthropic alone: `runtime.model` is one
   of Claude's names — an alias (`opus`, `sonnet`) or a full model id; omit it
@@ -171,40 +174,58 @@ conversations, the same refusals, no container — with its own rules
 - **Subagents.** Codex starts subagents of its own, and nothing turns that
   off; their writes are answered from the same allowlist.
 
+An **`antigravity`** agent has a home and a sign-in of its own too
+(`{DATA_DIR}/homes/<agent>/antigravity/`), and no container
+([runtime-notes.md](runtime-notes.md#antigravity-acp)):
+
+- **The model** is one Google serves: `runtime.model` a name `agy models`
+  lists, `runtime.provider` left out or `google`; `runtime.thinking` is `low`
+  to `max`, as far as that model goes.
+- **`SYSTEM.md` is the whole prompt**: `system_prompt: append` is refused.
+- **No shell**, as on `codex`: `read`, `edit`, `write` and `web_search` are
+  the built-ins, and a skill needs `read`.
+- **A project's own files are not applied** — hooks, `AGENTS.md`, `GEMINI.md`.
+- **How it gets in.** `impi runtime login <agent>` signs it in with a Google
+  account, which fits an agent that answers its owner alone: Google's terms do
+  not allow sharing an account. For an agent others talk to, a Gemini API key
+  (`LLM_API_KEY` / `AGENTS_LLM_API_KEY__<AGENT>`); with both, the key is used.
+
 `impi agent add --runtime codex` and the `create_agent` tool write a `codex`
-profile with `system_prompt: append` and `tools: [write]`; a profile written
+profile with `system_prompt: append` and `tools: [write]`, and an
+`antigravity` one with `tools: [read, write]`; a profile written
 with no runtime gets the scaffold of `DEFAULT_RUNTIME`.
 
 **Built-in tools.** `runtime.tools` names the built-ins in the engine's words;
 each runtime has its own names for them, and the adapter translates:
 
-| in `tools` | pi | Claude Code | Codex |
-|---|---|---|---|
-| `read` | `read` | `Read` | — (refused) |
-| `write` | `write` | `Write` | `apply_patch` |
-| `edit` | `edit` | `Edit` | `apply_patch` (one tool for both) |
-| `bash` | `bash` | `Bash` | — (refused) |
-| `grep` | `grep` | `Grep` | — (refused) |
-| `find`, `ls` | `find`, `ls` | `Glob` (the one tool lists and finds) | — (refused) |
-| `web_search`, `web_fetch` | — (a browser is a skill, [browsing](skills.md)) | `WebSearch`, `WebFetch` | web search; `web_fetch` refused |
-| `ask_user_confirm` | the engine's yes/no card | `AskUserQuestion` (a question with choices) | — (refused) |
+| in `tools` | pi | Claude Code | Codex | Antigravity |
+|---|---|---|---|---|
+| `read` | `read` | `Read` | — (refused) | `read_file` |
+| `write` | `write` | `Write` | `apply_patch` | `write_file` |
+| `edit` | `edit` | `Edit` | `apply_patch` (one tool for both) | `edit_file` |
+| `bash` | `bash` | `Bash` | — (refused) | — (refused) |
+| `grep` | `grep` | `Grep` | — (refused) | — (refused) |
+| `find`, `ls` | `find`, `ls` | `Glob` (the one tool lists and finds) | — (refused) | — (refused) |
+| `web_search`, `web_fetch` | — (a browser is a skill, [browsing](skills.md)) | `WebSearch`, `WebFetch` | web search; `web_fetch` refused | `search_web`; `web_fetch` refused |
+| `ask_user_confirm` | the engine's yes/no card | `AskUserQuestion` (a question with choices) | — (refused) | — (refused) |
 
 `ask_user_confirm` asks the person mid-turn and waits for the answer: on pi a
 yes/no card; on `claude` Claude Code's own question tool, each question a card
 of its choices — on a gateway someone can click back from, either way
 ([runtime-notes.md](runtime-notes.md#claude-code-acp)). A skill needs `read` and `bash` on `pi` and `claude`
-(on `codex` neither, as both are refused there); on `claude` the adapter adds its
+(on `codex` neither, as both are refused there; on `antigravity` `read`); on `claude` the adapter adds its
 `Skill` tool when the agent has any, and the engine hands the agent's skills
 to Claude Code as a plugin of its own, under the agent's name
 (`<agent>:<skill>` to the model). On `codex` no built-in runs a skill: Codex
 hands the model a skill of the kit the engine lays out for it, and a skill's
-scripts have no shell to run in.
+scripts have no shell to run in. On `antigravity` the model reads the skill's
+file itself, and its scripts have no shell either.
 
 **`runtime.system_prompt`** says how `SYSTEM.md` reaches the runtime:
-`override` (the default, on `pi` and `claude`) hands it as the *whole* system
+`override` (the default, on `pi`, `claude` and `antigravity`) hands it as the *whole* system
 prompt, and `append` hands it *after* the
 runtime's own: pi's, Claude Code's or Codex's built-in prompt first, the
-personality after. Codex offers `append` alone. `append` buys the runtime's own conventions (how it uses its tools,
+personality after. Codex offers `append` alone, Antigravity `override` alone. `append` buys the runtime's own conventions (how it uses its tools,
 its way of working in a directory) at a price the profile's author carries:
 that prompt changes with the runtime's version, so an agent whose behaviour
 you measure — an evaluation suite, a regression you compare release to
@@ -220,7 +241,7 @@ agent's own model. A spent quota or a refused key is not such a failure, and
 still ends the turn. Each model needs a login or a definition the runtime has
 where the agent runs (`impi doctor` — `impi health` in a source checkout —
 names one that does not). The deployment can set one list for every agent on
-its default runtime (`DEFAULT_FALLBACK_MODELS`; a `claude` or `codex` agent
+its default runtime (`DEFAULT_FALLBACK_MODELS`; a `claude`, `codex` or `antigravity` agent
 has no fallbacks and is not handed it); `AGENTS_FALLBACK_MODELS__<AGENT>` overrides an
 agent.
 
@@ -457,7 +478,8 @@ runtime:
 
 Each call of a tool named there that the runtime asks the engine about puts
 up the card a confirmed typed tool puts up, in the conversation, and the call
-runs only on a yes — on `pi` every call, on `codex` every patch, on `claude`
+runs only on a yes — on `pi` every call, on `codex` every patch, on `antigravity` every
+`read`, `edit` and `write`, on `claude`
 the calls Claude Code itself would ask about (below): the same people
 answer it (`TOOL_APPROVERS`, else the person whose message the turn answers),
 it expires after `INTEGRATIONS_UI_TIMEOUT`, "allow for…" opens a window on
@@ -485,12 +507,13 @@ that is not a built-in of the agent's runtime is refused at start:
 typed tool asks by its own declaration, and only a built-in's calls are asked
 about here`. The built-ins are pi's `read`, `bash`, `edit`, `write`, `grep`,
 `find`, `ls`; on `claude` those and `web_search`, `web_fetch`,
-`ask_user_confirm`; on `codex` `edit`, `write` and `web_search` — and since
+`ask_user_confirm`; on `antigravity` `read`, `edit`, `write` and
+`web_search`; on `codex` `edit`, `write` and `web_search` — and since
 `edit` and `write` are both Codex's patch tool there, naming either asks about
 every patch.
 
 A built-in the runtime runs without asking the engine cannot wait on a card,
-so naming it is refused at start too: `web_search` on `codex` —
+so naming it is refused at start too: `web_search` on `codex` and `antigravity` —
 `runtime.confirm 'web_search' is never asked about on this runtime: Codex runs
 its web search at OpenAI's side without asking the engine (take it out of
 confirm, or out of tools)` — and `ask_user_confirm` on `claude`, whose
@@ -509,8 +532,8 @@ about reads outside the working folder.
 What a person is never asked about: a call `runtime.tools` does not allow
 (refused, as ever), a call in a conversation narrowed so it no longer has the
 tool (`tools_by_gateway`, `tools_in_channels`, an application's entitlement),
-on `claude` and `codex` a write into the runtime's own home or one that
-names no file — each refused without a card — and on `claude` and `codex` a
+on every runtime but `pi` a write into the runtime's own home or one that
+names no file — each refused without a card — and on those a
 request that offers no "allow once": a yes is never answered "always", so the
 call is refused unasked. Where nobody can be asked —
 interactivity off (`INTEGRATIONS_ENABLED=false`), a turn nobody waits in, a
@@ -526,11 +549,11 @@ agent with `runtime.session_control` on can be put in a mode that does not
 
 ### The runtime's modes and commands (`runtime.session_control`)
 
-Claude Code and Codex keep a session in one of several *modes* — how much
+Claude Code, Codex and Antigravity keep a session in one of several *modes* — how much
 the runtime asks before it acts — and have commands of their own (`/status`,
 `/review`, `/compact`) that a prompt starting with `/` runs instead of
 reaching the model. The engine keeps every session in the mode that asks it
-(`default` on `claude`, `read-only` on `codex`) and never hands the runtime a
+(`default` on `claude` and `antigravity`, `read-only` on `codex`) and never hands the runtime a
 person's `/` as a command. `runtime.session_control: true` hands both to the
 agent's clients:
 
@@ -608,7 +631,8 @@ their own agent — and not for an agent many people talk to.
   adapter offers them. On `codex`: `workspace-write` (a write inside the
   workspace runs unasked), `agent` (only what Codex's own review calls unsafe
   is asked) and `agent-full-access` (nothing is asked). Still asking:
-  `default` and `plan` on `claude`, `read-only` on `codex`. Claude's
+  `default` and `plan` on `claude`, `read-only` on `codex`, and
+  every mode of `antigravity` (`default`, `accept-edits`, `auto`, `plan`). Claude's
   `dontAsk` is not offered (`unknown_mode`).
 - **What stops holding in such a mode, for that session:** whatever the
   engine decides when the runtime asks it — `runtime.confirm`, the refusal of
@@ -1148,8 +1172,8 @@ deterministically, handle it beside the agent instead.) Full guide:
 wrapper command) does all of the below in one go — with a Mattermost
 system-admin token (`TOOL_CREATE_AGENT_ADMIN_TOKEN`) it creates the bot account
 itself; without one it asks for a manually created bot token. `--runtime
-claude` or `--runtime codex` writes a profile for that runtime
-(`runtime.kind`; on `codex` with `system_prompt: append` and `tools:
+claude`, `--runtime codex` or `--runtime antigravity` writes a profile for that runtime
+(`runtime.kind`; on `antigravity` with `tools: [read, write]`; on `codex` with `system_prompt: append` and `tools:
 [write]`), which then needs a sign-in of its own, `impi runtime login
 <agent>`, or a key. In chat,
 the bundled `support` agent can do the same via its `create_agent` tool
@@ -1187,7 +1211,7 @@ the bundled `support` agent can do the same via its `create_agent` tool
      and `AGENTS_GATEWAY__<NAME>=slack`.
 3. **Apply:**
    - A **new** agent appears only after an engine **restart** (agents are
-     enumerated at startup). A `claude` or `codex` agent answers once it is signed in
+     enumerated at startup). A `claude`, `codex` or `antigravity` agent answers once it is signed in
      (`impi runtime login <agent>`) or given a key; until then it is up, and
      the start-up report and `impi health` say what is missing.
    - **Editing** an existing agent (`agent.yaml`, `SYSTEM.md`, skills) applies with

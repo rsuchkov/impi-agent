@@ -61,7 +61,8 @@ agent's next turn. `assign_skill(skill, agent, remove=true)` takes it away.
 Removing the line is how a skill is turned off — there is no separate
 enabled/disabled state. If the skill declares `requires_tools` the agent does
 not have, the result says so: fix the agent's `runtime.tools` (skills need at
-least `read` + `bash` on `pi` and `claude`; a `codex` agent refuses both, and
+least `read` + `bash` on `pi` and `claude`; an `antigravity` agent needs `read` alone and runs
+no scripts; a `codex` agent refuses both, and
 Codex hands it the skill itself), otherwise the skill installs cleanly and does
 nothing.
 

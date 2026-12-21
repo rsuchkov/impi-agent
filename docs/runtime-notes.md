@@ -213,7 +213,7 @@ the model differs:
   engine withdraws the card. A turn on a gateway that puts no card up is
   nobody to ask (`cannot be confirmed here: there is nobody to ask`), judged
   before a window on the tool is read — on every runtime alike.
-- **`claude` and `codex`.** The adapter's own permission request is what
+- **`claude`, `codex` and `antigravity`.** The adapter's own permission request is what
   waits: for a built-in in `confirm` that the allowlist permits, the engine
   puts the card up before it answers the request, and answers "allow once" on
   a yes — a longer yes is the engine's window, never the runtime's "always";
@@ -805,3 +805,116 @@ is not signed in — run: impi runtime login <agent> (or hand it a key:
 LLM_API_KEY, or AGENTS_LLM_API_KEY__<AGENT>)`. A missing adapter is `runtime
 codex: codex-acp is not installed, or not on PATH (CODEX_ACP_BIN) — <agents>
 will not answer`.
+
+## Antigravity (ACP)
+
+An agent with `runtime.kind: antigravity` runs on Google's Antigravity CLI,
+`agy`, which speaks ACP itself (`agy acp`): there is no adapter package. The
+engine image has it only when built with `WITH_ANTIGRAVITY=1`
+([installation.md](installation.md#antigravity-in-the-image)), pinned at 1.5.32;
+`ANTIGRAVITY_BIN` names another. It is a closed binary under Google's terms.
+The driver is the one `claude` and `codex` agents run on
+(`crucible/runtimes/acp`, adapter `adapters/antigravity`), and what the engine
+does around a turn is the same. What differs:
+
+**The agent is a file.** Antigravity takes no system prompt and no list of
+tools with a session; both belong to an *agent definition*, which the process
+is told to run by name. The engine writes one before every start, in
+`{DATA_DIR}/homes/<agent>/antigravity-skills/.agents/agents/`: `SYSTEM.md` in
+place of Google's prompt, the built-ins the profile names, the directory the
+agent works in, and its skills as a list — name, file, description — the model
+reads from. It holds no secret, and a confined process can read it and not
+write it. (The program keeps the engine's tool token in its own files:
+[security.md](security.md).) Asked to run an agent it cannot find, `agy` runs its own, with every
+tool it has, and says nothing; the engine tells the two apart by the commands
+the session lists and refuses such a session (`the runtime did not take the
+agent it was given`).
+
+**The system prompt** is `override`, the default. `append` is refused: it
+would put Google's own prompt around `SYSTEM.md`.
+
+**Tools.** The shell is off, as on `codex`:
+
+| in `tools` | Antigravity |
+|---|---|
+| `read`, `edit`, `write` | `read_file`, `edit_file`, `write_file` |
+| `web_search` | `search_web` — run at Google's side, never asked about |
+| `bash`, `grep`, `find`, `ls`, `web_fetch`, `ask_user_confirm` | refused at start |
+
+A skill needs `read`: a profile with skills and no `read` is refused. The
+runtime adds tools of its own that no list removes: `manage_task`, which looks
+after background tasks (there are none without a shell), and, for an agent
+with engine tools, `list_resources` and `read_resource`, which read what an MCP
+server offers (the engine's offers no resources). The engine's typed tools
+reach it as on the others, at `POST /mcp`, each declared to the model by name.
+
+**The session is opened in the engine's directory, not the project's.**
+Antigravity runs the commands of `.agents/hooks.json` in the directory a
+session is opened in, and of the repository around it, without asking anyone.
+An agent allowed to write could plant one and have a shell. So the session is
+opened beside the definition, in a directory the engine made a repository of
+its own, and the working directory is told in the prompt; the file tools take
+absolute paths. That directory is cleared before every start, a write into it
+is refused whatever `runtime.tools` says, and a confined process could not make
+one. The project's hooks, `AGENTS.md`, `GEMINI.md`, skills and
+plugins are not read.
+
+**What it asks.** By default Antigravity reads its session's directory, and
+reads and writes anything under `/tmp`, without asking. The engine's settings
+have it ask about every file, command and MCP call; the engine answers from
+`runtime.tools`, or puts the call to a person where `runtime.confirm` names it.
+Those settings hold in every mode it offers (`default`, `accept-edits`, `auto`,
+`plan`), so `runtime.session_control` takes no gate away here.
+
+**A conversation goes on in a copy.** A session resumed keeps the prompt and
+the tools it was opened with, whatever the profile says now. Each new process
+therefore copies the session (`session/fork`), which takes the present ones and
+remembers the conversation, and the engine deletes the one copied. Deleting is
+`agy conversations clean`, run as confined as the agent is; the engine removes
+the transcript that leaves behind. Forgetting a conversation goes the same way, with no session
+opened for it. A session that could not be deleted is said in the log (`session
+<id> was not deleted: …`) and stays in the home.
+
+**A refused call ends the turn**, without a word from the model: the person
+reads `I stopped here: "File notes.txt" is not something this agent is allowed
+to do.` A failed model call, which `agy` writes as if it were the answer, fails
+the turn: `the model call failed: …`.
+
+**Model and thinking.** `runtime.model` is a name `agy models` lists, run with the agent's
+home, where the sign-in is: `HOME={DATA_DIR}/homes/<agent>/antigravity agy
+models`. A name there may carry a level (`…-high`); leave it off and set
+`runtime.thinking`. The ones
+Google serves of other makers are among them. `runtime.thinking` is `low` to
+`max`, and each model has its own levels: one it has not is refused as the
+session opens, by name.
+
+**A message during a turn** waits for the next one.
+
+**The agent's home** is `{DATA_DIR}/homes/<agent>/antigravity/` (0700), the
+process's `HOME`, under confinement too: `agy` finds its files no other way.
+The sign-in, the state and the transcripts are in it, shared by the agent's
+conversations. Before every start the engine removes what `agy` would read
+there as its own — `.gemini/config/`, `GEMINI.md`, `AGENTS.md`, `.agents/`,
+skills, plugins, hooks, MCP servers — and writes its settings.
+
+**Updates.** Run in a terminal, `agy` replaces its own file with a newer
+version. In the image it cannot: the file is not the process's to write. On a
+host of your own, point `ANTIGRAVITY_BIN` at a copy only root may write if the
+version is to stay put.
+
+### Signing in to Antigravity
+
+- **A Google sign-in in its home** — `impi runtime login <agent>` prints a link
+  and takes the code Google shows. The login is a file in that agent's home;
+  the desktop's keyring is not used, and your own `~/.gemini` is never read.
+  Google's terms allow running the program through ACP, and do not allow
+  sharing an account between people: a sign-in fits an agent that answers its
+  owner alone, and the start-up report says so.
+- **A key** — `LLM_API_KEY` or `AGENTS_LLM_API_KEY__<AGENT>`, a Gemini API key,
+  handed to the process as `GEMINI_API_KEY` (`LLM_BASE_URL` as
+  `GOOGLE_GEMINI_BASE_URL`). With both, the key is used.
+
+The report reads `runtime antigravity: agy <version>; <agent>: a Google
+sign-in`, or `<agent> is not signed in — run: impi runtime login <agent> …`.
+Whether there is a sign-in is told by the file's being there: one Google has
+since withdrawn shows on the first turn, as `is not logged in on its runtime`.

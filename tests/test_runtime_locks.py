@@ -1,6 +1,7 @@
 """The runtimes come from lockfiles, with scripts ignored: pi and the browser tool in
 both images, the Claude Code ACP adapter in the engine's."""
 
+import re
 from pathlib import Path
 
 from scripts.check_runtime_locks import MANIFESTS, lock_violations, main, manifest_dir
@@ -31,6 +32,14 @@ def test_the_engine_image_installs_the_adapter_from_its_lock_with_the_optional_b
     assert binary["optional"] is True and binary["os"] == ["linux"] and binary["cpu"] == ["x64"]
     # The agents' image does not carry it: a claude agent has no container of its own yet.
     assert "deploy/acp" not in (ROOT / "deploy" / "Dockerfile.agent").read_text(encoding="utf-8")
+
+
+def test_antigravity_is_in_the_engine_image_only_when_asked_for_and_pinned() -> None:
+    text = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+    block = text.split("ARG WITH_ANTIGRAVITY=0", 1)[1].split("\n\n", 1)[0]
+    assert '[ "$WITH_ANTIGRAVITY" = 1 ] || exit 0' in block and "sha256sum -c -" in block
+    assert len(re.findall(r"^ARG ANTIGRAVITY_SHA256_(?:AMD64|ARM64)=[0-9a-f]{64}$", block, re.MULTILINE)) == 2
+    assert 'WITH_ANTIGRAVITY: "${WITH_ANTIGRAVITY:-0}"' in (ROOT / "deploy" / "compose.yaml").read_text(encoding="utf-8")
 
 
 def test_both_images_install_from_the_lock_with_scripts_ignored() -> None:

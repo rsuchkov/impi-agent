@@ -42,7 +42,7 @@ LIBRARY = ROOT / "packages" / "crucible" / "src" / "crucible"
 # pyproject.toml forbid `crucible.runtimes` to the same set, so the two halves
 # of the rule — imports and words — agree.
 RUNTIME_AWARE = (
-    "config.py",  # the settings boundary: the knobs naming each runtime's program, `pi_bin`, `claude_acp_bin`, `codex_acp_bin`
+    "config.py",  # the settings boundary: the knobs naming each runtime's program, `pi_bin`, `claude_acp_bin`, `codex_acp_bin`, `antigravity_bin`
     "runtimes/pi",
     "runtimes/acp",
 )
@@ -96,7 +96,7 @@ def violations() -> dict[str, str]:
     # way, in any case ("ACP", "Codex"); "claude" the bare word stays, since a
     # model id and the skill format's origin are called that in neutral text.
     runtime_pattern = re.compile(
-        r"\bpi\b|\bpi's\b|\bPi[A-Z]\w*|\b[Aa][Cc][Pp]\b|\b[Cc]odex\b|\bAcp[A-Z]\w*|\bClaude[A-Z]\w*|\bCodex[A-Z]\w*"
+        r"\bpi\b|\bpi's\b|\bPi[A-Z]\w*|\b[Aa][Cc][Pp]\b|\b[Cc]odex\b|\bAcp[A-Z]\w*|\bClaude[A-Z]\w*|\bCodex[A-Z]\w*|\b[Aa]ntigravity\b|\bAntigravity[A-Z]\w*"
     )
 
     found: dict[str, str] = {}

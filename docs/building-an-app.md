@@ -444,7 +444,8 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
 - **A runtime on an ACP adapter.** `AcpRuntime(adapter, session_dir=…,
   homes_dir=…, …)` (`crucible.runtimes.acp`) runs an agent on a program that
   speaks the Agent Client Protocol: `ClaudeAdapter(program=…)` for Claude
-  Code, `CodexAdapter(program=…)` for Codex, or an `Adapter` of your own. An
+  Code, `CodexAdapter(program=…)` for Codex, `AntigravityAdapter(program=…)` for
+  Antigravity, or an `Adapter` of your own. An
   adapter says `kind` (the profile's word and the home's directory),
   `provider` (the one model provider it calls, which `runtime.provider` and a
   conversation's `provider/model` must match), `program` and `command()`;
@@ -454,11 +455,19 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   honour beyond what no adapter here does, a sentence each;
   `additional_directories(skills_kit)` — the directories a session is opened
   with beside its cwd (Codex finds its skills kit there; empty for Claude,
-  whose kit is a plugin in the session's `_meta`); `clear_home(home)`
+  whose kit is a plugin in the session's `_meta`); `prepare_home(home, granted)`
   — what the runtime would read in its home as its own, removed before every
   process starts (Codex's `config.toml`, instruction files, hooks, a stored
   key; nothing for Claude, told to read none); and the built-in names,
-  skills layout, session options and metadata readers as before. Build a
+  skills layout, session options and metadata readers as before. `traits`
+  (`SessionTraits`, its defaults the protocol's own way) says how a runtime
+  takes a session where it differs: the agent as files instead of a system
+  prompt (`lay_out_agent`, answering an `AgentLayout`: the arguments that name
+  it and the directory to open the session in), its options set one by one,
+  a conversation carried on in a copy, the commands that give away the
+  runtime's own agent. `fixed_environment`, `delete_command`,
+  `delete_leftovers` and `failure_said` answer empty for a runtime that needs
+  none of them. Build a
   profile with `build_acp_profile(spec, adapter=<the adapter>)` — it takes
   the adapter, not its word, and fills `AcpProfile.provider`, which is
   required — and ask `refusals(spec, adapter)` for the reasons alone. An

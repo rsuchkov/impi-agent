@@ -241,6 +241,9 @@ ignore_imports = [
 name = "The acp driver depends only on the agent ports and what the drivers share"
 type = "forbidden"
 source_modules = ["crucible.runtimes.acp"]
+# A runtime that has no notion of the engine's skills is told of them in its
+# prompt, from the front matter the skill library reads: crucible.skills, plain
+# files over the standard library, is not among the forbidden.
 forbidden_modules = [
     "crucible.ports.chat",
     "crucible.flows",

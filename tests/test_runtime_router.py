@@ -647,3 +647,57 @@ def test_a_fresh_codex_profile_is_one_codex_runs(tmp_path: Path) -> None:
     assert (scribe.runtime, scribe.tools, scribe.system_prompt_mode) == ("codex", ("write",), "append")
     assert build_acp_profile(scribe, adapter=CodexAdapter()).tools == ("write",)
     assert (coder.tools, coder.system_prompt_mode) == (("read", "write", "bash"), "override")
+
+
+def _staged_antigravity(tmp_path: Path) -> Path:
+    program = tmp_path / "agy"
+    program.write_text("#!/bin/sh\necho 1.5.32\n")
+    program.chmod(0o755)
+    return program
+
+
+def test_the_report_says_how_each_antigravity_agent_gets_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from crucible.runtimes.acp.adapters import antigravity
+    from impi.runtimes import antigravity_report
+
+    program = _staged_antigravity(tmp_path)
+    monkeypatch.setenv("AGENTS_LLM_API_KEY__KEYED", "k-keyed")
+    yaml = SCRIBE_YAML.replace("codex", "antigravity").replace("append", "override")
+    agents = {"assistant": ASSISTANT_YAML, "scribe": yaml, "keyed": yaml.replace("scribe", "keyed")}
+    settings = _settings(tmp_path, agents, antigravity_bin=str(program))
+    specs = _specs(settings)
+    lines, warnings = antigravity_report(settings, specs, join_running_turns=False)
+    assert lines == [f"runtime antigravity: {program} 1.5.32; keyed: an API key"]
+    assert warnings == [
+        "scribe is not signed in — run: impi runtime login scribe (or hand it a key: LLM_API_KEY, or AGENTS_LLM_API_KEY__SCRIBE)",
+    ]
+    login = settings.resolved_homes_dir / "scribe" / "antigravity" / antigravity.LOGIN_FILE
+    login.parent.mkdir(parents=True, exist_ok=True)
+    login.write_text("login")
+    lines, warnings = antigravity_report(settings, specs, join_running_turns=True)
+    assert "scribe: a Google sign-in" in lines[0] and lines[1].startswith("JOIN_RUNNING_TURNS: a message during an antigravity agent's turn")
+    assert len(warnings) == 1 and warnings[0].startswith("signed in with a personal Google account") and warnings[0].endswith(": scribe")
+    gone = settings.model_copy(update={"antigravity_bin": "no-such-program"})
+    _, warnings = antigravity_report(gone, specs, join_running_turns=False)
+    assert warnings == ["runtime antigravity: no-such-program is not installed, or not on PATH (ANTIGRAVITY_BIN) — keyed, scribe will not answer"]
+
+
+def test_signing_an_antigravity_agent_in_keeps_the_login_in_its_home(tmp_path: Path) -> None:
+    from impi.runtimes import login_command
+
+    settings = _settings(tmp_path, antigravity_bin="agy")
+    argv, env, home = login_command(settings, "scribe", "antigravity")
+    assert argv == ["agy", "login", "--no-browser"] and home == settings.resolved_homes_dir / "scribe" / "antigravity"
+    assert env["HOME"] == str(home) and env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/nonexistent" and env["PATH"]
+
+
+def test_a_fresh_antigravity_profile_is_one_it_runs(tmp_path: Path) -> None:
+    from crucible.profiles import FsProfileStore
+    from crucible.runtimes.acp import AntigravityAdapter, build_acp_profile
+    from impi.provisioning import write_agent_profile
+    from impi.runtimes import profile_scaffold
+
+    agents = tmp_path / "agents-dir"
+    write_agent_profile(agents, name="scribe", role="scribe", runtime="antigravity", scaffold=profile_scaffold("antigravity"))
+    scribe = FsProfileStore(str(agents), library=None, runtimes=("pi", "antigravity")).get("scribe")
+    assert build_acp_profile(scribe, adapter=AntigravityAdapter()).tools == ("read", "write")

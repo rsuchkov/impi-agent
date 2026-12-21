@@ -218,8 +218,9 @@ over the shared pool).
 
 `crucible.runtimes.acp` is the second driver: an agent on any program that
 speaks the Agent Client Protocol over its stdio — Claude Code through
-`claude-agent-acp` (`adapters/claude`) and Codex through `codex-acp`
-(`adapters/codex`) today, with `adapters/base` saying what one program needs
+`claude-agent-acp` (`adapters/claude`), Codex through `codex-acp`
+(`adapters/codex`) and Antigravity by its own `agy acp`
+(`adapters/antigravity`) today, with `adapters/base` saying what one program needs
 that the protocol does not (its command, its environment, the one model
 provider it calls, its names for the port's built-in tools, its session
 options, what of a profile it refuses beyond what every adapter does, the
@@ -773,7 +774,7 @@ back the same way.
 - **Runtime-neutral core.** The neutral layers (`agent`/`chat` ports, `flows`,
   `tools`, `interactions`, `store`, `profiles`) name no concrete runtime — not in
   imports and not in prose. `pi` specifics live only in `runtimes/pi/`, ACP's,
-  Claude Code's and Codex's only in `runtimes/acp/`, and the words for them in
+  Claude Code's, Codex's and Antigravity's only in `runtimes/acp/`, and the words for them in
   the settings boundary and the composition root.
 - **English only** in code — strings, logs, comments, docstrings. (An agent's own
   personality in `SYSTEM.md` may be any language.)

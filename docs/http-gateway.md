@@ -299,7 +299,7 @@ cannot stop a turn and no runtime control is wired. The turn's `status` ends
 
 Puts the conversation's runtime session in another of the runtime's modes,
 for an agent whose profile says `runtime.session_control: true` (a `claude`
-or `codex` agent; off by default). **A mode that does not ask takes
+`codex` or `antigravity` agent; off by default). **A mode that does not ask takes
 `runtime.confirm` and the engine's refusals away for that session — on
 `codex` its allowlist of built-ins for writes as well** — read [what turning
 it on costs](creating-agents.md#what-turning-it-on-costs) before offering

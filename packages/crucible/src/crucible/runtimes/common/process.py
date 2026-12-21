@@ -86,6 +86,23 @@ class RuntimeProcess:
             parts.append("stderr: " + tail[-STDERR_TAIL_CHARS:])
         return "; ".join(parts)
 
+    async def finish(self, timeout: float) -> None:
+        """Let a program that is asked one thing do it: its input closed, its
+        output read and dropped. ``RuntimeError`` when it does not end within
+        ``timeout`` or ends badly; stopped in every case, a caller cancelled
+        meanwhile included."""
+        try:
+            self.writer.close()
+            async with asyncio.timeout(timeout):
+                await self.reader.read()
+                await self._process.wait()
+            if self._process.returncode != 0:
+                raise RuntimeError(await self.exit_detail())
+        except TimeoutError:
+            raise RuntimeError(f"did not finish in {timeout:.0f}s") from None
+        finally:
+            await self.end(grace=0.0)
+
     async def end(self, *, grace: float = 5.0) -> None:
         """Stop the process: a close of its stdin first (a runtime exits on
         EOF), then a kill when it has not left within ``grace``."""

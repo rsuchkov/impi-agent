@@ -167,8 +167,8 @@ refused the write; a read failure of the note when the session opens fails
 the turn. Going back to v0.71 takes, with the engine stopped, `impi store
 migrate --to 0001` on the relational store first (nothing on MongoDB).
 
-**An agent on one of the other runtimes** (there are three: pi, `claude` —
-Claude Code through its ACP adapter — and `codex`, below; the default runtime
+**An agent on one of the other runtimes** (there are four: pi, `claude` —
+Claude Code through its ACP adapter — `codex` and `antigravity`, below; the default runtime
 is pi, or what `DEFAULT_RUNTIME` says) is
 not started, the others are, when its profile asks for what that runtime has
 not — the log names it: `agent <name>: runtime.loop_guard is not available on
@@ -261,6 +261,17 @@ that lost crucible's command: reinstall the engine.
   answers under. `~/.codex` is never read. `<agent>: whether it is signed in
   could not be read: …` means the probe itself (`codex login status`, the
   Codex CLI beside `codex-acp`) failed: check `CODEX_ACP_BIN`.
+- An `antigravity` agent. `runtime antigravity: agy is not installed, or not on
+  PATH (ANTIGRAVITY_BIN)`: the image was built without it — `WITH_ANTIGRAVITY=1`
+  in `compose.env`, then `impi rebuild`. `<agent> is not signed in`: `impi runtime
+  login <agent>`, or a Gemini key. `the runtime refused model '…'` or
+  `thought_level '…'`: a name `agy models` does not list, or a level that model
+  has not. `the runtime did not take the agent it was given`: the engine
+  refused a session that would have run Google's own agent with every tool —
+  the program is another version than the one the engine was checked with.
+  `the model call failed: …`: Google's own error, a quota or a key it refused.
+  A turn that ends `I stopped here: …` asked for a tool `runtime.tools` does
+  not name.
 - A `codex` agent knows a skill its profile does not name — the folder the
   turn works in (a client's `cwd`) holds a project's `.agents/skills/` or
   `.codex/skills/`, and Codex takes those with no switch to stop it; a
@@ -326,7 +337,7 @@ that lost crucible's command: reinstall the engine.
   log says `agent <name>: tool <tool>: reject_once` for one `runtime.tools`
   does not name (Claude Code's name for a built-in — `Bash`, `Read`, …).
   `agent <name>: tool <tool> would write into the runtime's own home;
-  refused` (a `claude` or `codex` agent) is refused whatever the allowlist
+  refused` (any agent but pi's) is refused whatever the allowlist
   says: the runtime's home is not the agent's to write; so is `… would write
   without saying where; refused`, a write whose request named no file. A
   `claude` agent allowed `bash` can still write there inside its
@@ -426,10 +437,10 @@ that lost crucible's command: reinstall the engine.
   forgotten it at startup: the log says `forgot N conversation(s) idle for D+
   days`, and only idle ones go. Memory lives under `{DATA_DIR}/sessions/<agent>/`
   (`pi-sessions/` before v0.62.0 — moved at the first start, the log says
-  `moved conversation memory from … to …`); a `claude` or `codex` agent keeps
+  `moved conversation memory from … to …`); a `claude`, `codex` or `antigravity` agent keeps
   nothing under `sessions/<agent>/` — the note of its session is on the
   conversation's record in the store, the transcript itself in its home
-  (`{DATA_DIR}/homes/<agent>/claude/` or `…/codex/`); an agent in a container of its own,
+  (`{DATA_DIR}/homes/<agent>/claude/` `…/codex/` or `…/antigravity/`); an agent in a container of its own,
   in that container's volume — `impi sessions list` says `memory=yes|no` for
   each, or `unknown` with why when the container does not answer.
 - **A runtime limit set in `.env` changes nothing** — check its name:
@@ -544,7 +555,7 @@ In order:
    no provider configured).
 3. Is the whole typed-tool server off (`TOOL_ENABLED=false`)?
 4. Skills need `read` + `bash` in the same list on `pi` and `claude`; on
-   `codex` neither (both are refused there): Codex hands the model the skill,
+   `antigravity` `read` alone, on `codex` neither (both are refused there): Codex hands the model the skill,
    and its scripts have no shell.
 
 A tool added to a profile applies on **reload**; a `403 forbidden` right after
@@ -594,7 +605,7 @@ model says what it needs). From the confirmation gate:
 
 **A built-in asked about (`runtime.confirm`).** A runtime's own tool the
 profile lists in `runtime.confirm` puts the same card up before each call the
-runtime asks the engine about (pi: every call; `codex`: every patch;
+runtime asks the engine about (pi: every call; `codex`: every patch; `antigravity`: every read, edit and write;
 `claude`: only what Claude Code itself would ask about, below) —
 headed `wants to run <tool>.` with the runtime's name (`bash`, `Bash`,
 `apply_patch`), a diff for a change (every file it names listed; one whose
@@ -605,7 +616,7 @@ clock stands while it waits, and stopping the turn withdraws it. On pi the
 model reads the texts above as `tool error: …` (`tool error: declined by the
 user`, the unanswered one, `cannot be confirmed here…`, the nobody-waits one,
 `forbidden`), and `tool error: <tool> cannot be confirmed here: there is no
-tool server to ask` when `TOOL_ENABLED=false`; on `claude`/`codex` the
+tool server to ask` when `TOOL_ENABLED=false`; on any other runtime than pi the
 runtime's request is rejected, and a turn the runtime gives up on ends with
 an `I stopped here: …` note (section 2). Log lines:
 
@@ -631,7 +642,7 @@ an `I stopped here: …` note (section 2). Log lines:
   carries no card; refused` (any runtime) — the turn runs on a gateway that
   puts no card up (a task another agent handed over, an MCP client); nobody
   was asked and no window was read. On pi the model read `cannot be confirmed
-  here: there is nobody to ask`; on `claude`/`codex` the turn ends with `I
+  here: there is nobody to ask`; on any other runtime than pi the turn ends with `I
   stopped here: "<title>" needs a person's yes, and there was nobody to ask.`
 - A confirmed tool on `claude` that ran without a card: only the calls Claude
   Code itself would ask about wait — a shell command it judges read-only
@@ -641,14 +652,15 @@ an `I stopped here: …` note (section 2). Log lines:
   the working folder do wait. Not a fault.
 - Refusals at start — `runtime.confirm 'X' is not a built-in tool of this
   runtime …`, `runtime.confirm 'X' is never asked about on this runtime: …`
-  (`web_search` on `codex`, `ask_user_confirm` on `claude`: the runtime runs
+  (`web_search` on `codex` and `antigravity`, `ask_user_confirm` on `claude`: the runtime runs
   it without asking the engine) — and the load errors (`runtime.confirm names
   'X', which runtime.tools does not …`) are in the **agent-builder** skill.
   The agent does not start; `impi health` says why, and a reload keeps the
   profile that ran.
 
 **A built-in ran without a card, or the allowlist did not stop it, on
-`claude`/`codex` — check `runtime.session_control`.** With it on, a client
+`claude`/`codex` — check `runtime.session_control`.** (Not on
+`antigravity`: every mode asks there.) With it on, a client
 may put the session in one of the runtime's modes that does not ask the
 engine (`acceptEdits`, `auto`, `bypassPermissions` on `claude`;
 `workspace-write`, `agent`, `agent-full-access` on `codex`), and then
@@ -745,7 +757,7 @@ And from the session check:
   tasks still running from the conversation and what each agent is doing, a message a person sent while a turn ran
   that got no answer until the next one (`JOIN_RUNNING_TURNS` is off, the default — on, it joins the running turn
   and the log says `a message joined the running turn in <agent>/<conversation>`; one the turn never read is
-  queued as the next turn; a `claude` or `codex` agent's turn takes one only where its adapter takes steering, which the
+  queued as the next turn; an `antigravity` agent's turn takes none, a `claude` or `codex` agent's turn takes one only where its adapter takes steering, which the
   start-up report says), `conversation_forgotten` (the application
   started the asking conversation over while the task ran — `impi` itself never does; log
   `conversation <id> of <asker> forgotten: <agents> forgot their tasks from it`), a trusted agent's turn that ended
@@ -902,7 +914,7 @@ the engine's typed tools, whose results stay in the engine), each text cut at
 loses it first (`ws service <name> reads too slowly: deltas and tool output
 are dropped while its outbox is full (1000 frames)`). `tool.started` carries
 `kind`, `title` and `locations` for a built-in; a `plan` event comes only
-from a runtime that keeps a plan (none of the three does today). A ws turn
+from a runtime that keeps a plan (none does today). A ws turn
 writes no tool-trace record by design. A fire-and-forget
 widget (`ask_user_buttons`/`ask_user_select`) on ws answers `not_found` when
 clicked — keep those off ws agents. `$IMPI_ROOT/docs/ws-gateway.md` has the
@@ -911,7 +923,7 @@ frames.
 For a slash command specifically, the **chat-commands** skill has the log-line
 table (token mismatch, unresolvable default, no live presence, nothing at all).
 
-**A runtime's `/command` typed in a chat did nothing** (a `claude`/`codex`
+**A runtime's `/command` typed in a chat did nothing** (a `claude`/`codex`/`antigravity`
 agent with `runtime.session_control` on): Slack and Mattermost take a message
 starting with `/` as their own slash command, answer one they do not know
 themselves and never deliver it — `/status` may even be the platform's own.

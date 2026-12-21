@@ -26,7 +26,7 @@ import httpx
 from pydantic import ValidationError
 
 from crucible import sessions_cli
-from crucible.config import RUNTIME_CLAUDE, RUNTIME_CODEX, RUNTIME_KINDS
+from crucible.config import RUNTIME_KINDS, RUNTIME_PI
 from crucible.confinement import NET_ABI, landlock_abi
 from crucible.connections import (
     Connections,
@@ -94,8 +94,7 @@ from impi.escape import EscapeError, build_plan, parse_map, render_nul, render_t
 from impi.gateways import resolve_gateway, resolve_gateways
 from impi.profiles import open_profile_stores
 from impi.runtimes import (
-    claude_report,
-    codex_report,
+    acp_runtime_reports,
     fallback_lines,
     kept_elsewhere_lookup,
     login_command,
@@ -1155,16 +1154,11 @@ def _cmd_health(args: argparse.Namespace) -> int:
             _ok(fallback_line)
         for fallback_warning in fallback_warnings:
             _warn(fallback_warning)
-        claude_lines, claude_warnings = claude_report(settings, specs, join_running_turns=settings.join_running_turns)
-        for claude_line in claude_lines:
-            _ok(claude_line)
-        for claude_warning in claude_warnings:
-            _warn(claude_warning)
-        codex_lines, codex_warnings = codex_report(settings, specs, join_running_turns=settings.join_running_turns)
-        for codex_line in codex_lines:
-            _ok(codex_line)
-        for codex_warning in codex_warnings:
-            _warn(codex_warning)
+        acp_lines, acp_warnings = acp_runtime_reports(settings, specs, join_running_turns=settings.join_running_turns)
+        for acp_line in acp_lines:
+            _ok(acp_line)
+        for acp_warning in acp_warnings:
+            _warn(acp_warning)
         ext_root = Path(settings.agents_path) / "_extensions"
         present, enabled = agents_dir_extensions(ext_root, settings.runtime_extension_names())
         if present:
@@ -1435,7 +1429,7 @@ def _memory_forgetter(settings: ImpiSettings, store: Store) -> ForgetMemory:
     except ProfileError as exc:
         _warn(
             f"the agents' profiles cannot be read ({exc}); a conversation's memory is forgotten as files "
-            "here — not on a claude or codex agent's adapter, nor in an agent's own container"
+            "here — not in the home of an agent on another runtime than pi, nor in an agent's own container"
         )
         profiles = None
 
@@ -1480,7 +1474,7 @@ def _cmd_runtime_login(args: argparse.Namespace) -> int:
         _fail(str(exc))
         return 2
     kind = spec.runtime or settings.default_runtime
-    if kind not in (RUNTIME_CLAUDE, RUNTIME_CODEX):
+    if kind == RUNTIME_PI:
         _fail(
             f"{spec.name} runs on {kind}; pi signs in once for every agent, with /login in its own TUI "
             "(`impi login` in a deployment, `pi` in a checkout)"
@@ -1756,8 +1750,8 @@ def _build_parser() -> argparse.ArgumentParser:
     runtime_sub = runtime.add_subparsers(dest="runtime_command", required=True)
     r_login = runtime_sub.add_parser(
         "login",
-        help="sign a claude or codex agent in, in its own home (claude: a Claude subscription or Console "
-        "account; codex: a ChatGPT account). A key goes in LLM_API_KEY or AGENTS_LLM_API_KEY__<AGENT> instead",
+        help="sign a claude, codex or antigravity agent in, in its own home (claude: a Claude subscription or "
+        "Console account; codex: a ChatGPT account; antigravity: a Google account). A key goes in LLM_API_KEY or AGENTS_LLM_API_KEY__<AGENT> instead",
     )
     r_login.add_argument("agent")
     r_login.set_defaults(func=_cmd_runtime_login)

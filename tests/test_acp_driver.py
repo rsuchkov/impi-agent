@@ -549,12 +549,12 @@ def test_what_codex_would_read_of_its_own_in_the_home_goes_before_a_process_star
     (home / ".agents" / "skills" / "planted").mkdir(parents=True)
     (home / "auth.json").write_text("{}")
     (home / "sessions").mkdir()
-    CodexAdapter().clear_home(home)
+    CodexAdapter().prepare_home(home, {})
     # The login and the transcripts stay; a link goes, not what it points at.
     assert sorted(entry.name for entry in home.iterdir()) == ["auth.json", "sessions"]
     assert victim.read_text() == "precious"
-    CodexAdapter().clear_home(home)  # nothing left to remove: no error
-    ClaudeAdapter().clear_home(home)
+    CodexAdapter().prepare_home(home, {})  # nothing left to remove: no error
+    ClaudeAdapter().prepare_home(home, {})
     assert sorted(entry.name for entry in home.iterdir()) == ["auth.json", "sessions"]
 
 
@@ -568,11 +568,11 @@ def test_a_key_codex_stored_goes_before_a_start_and_a_chatgpt_sign_in_stays(tmp_
     home = runtime_home(tmp_path / "homes", "assistant", "codex")
     stored = home / "auth.json"
     stored.write_text(json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-old"}))
-    CodexAdapter().clear_home(home)
+    CodexAdapter().prepare_home(home, {})
     assert not stored.exists()
     signed_in = {"auth_mode": "chatgpt", "tokens": {"refresh_token": "r"}}
     stored.write_text(json.dumps(signed_in))
-    CodexAdapter().clear_home(home)
+    CodexAdapter().prepare_home(home, {})
     assert json.loads(stored.read_text()) == signed_in
     for unreadable in ("not json", "[]"):
         stored.write_text(unreadable)
@@ -672,3 +672,12 @@ def test_codexs_cli_is_found_beside_the_adapter_and_says_who_is_signed_in(tmp_pa
     assert not noisy.logged_in and noisy.error.endswith("login status said: something else")
     # No adapter installed as a package: the CLI on PATH, by name.
     assert cli_path("no-such-adapter") == "codex"
+
+
+def test_a_codex_call_that_names_its_tool_is_told_by_the_name_and_not_by_its_kind() -> None:
+    from crucible.runtimes.acp import CodexAdapter
+
+    adapter = CodexAdapter()
+    assert tool_name({"title": "Edit files", "kind": "edit"}, adapter) == "apply_patch"
+    assert tool_name({"name": "mystery", "kind": "edit"}, adapter) == "mystery"
+    assert tool_name({"name": "mcp__engine__notes", "kind": "edit"}, adapter) == "notes"

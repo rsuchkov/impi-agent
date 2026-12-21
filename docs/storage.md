@@ -7,7 +7,7 @@ other cannot, today, and no setting here changes that.
 ## The two kinds
 
 **The inventory** is what the engine knows: which conversations exist and which
-runtime session each maps to (and, for a `claude` or `codex` agent, the id
+runtime session each maps to (and, for a `claude`, `codex` or `antigravity` agent, the id
 the runtime resumes the session by and the mode a client chose for it),
 scheduled tasks and their run history, the
 scheduler's heartbeat, approval windows and the ledger of what was asked,
@@ -28,16 +28,17 @@ relationship with a person. One thing in it is not recomputable: a `claude`
 or `codex` agent's runtime keeps the transcript itself, under an id of its
 own, and the engine notes that id on the conversation's record (below). With
 the inventory lost, a pi conversation still resumes from its files; a
-`claude` or `codex` conversation starts a fresh session of the runtime, its
+`claude`, `codex` or `antigravity` conversation starts a fresh session of the runtime, its
 history in the chat replayed as for a new one.
 
 **A runtime's own files** are a third thing, beside both: what a runtime keeps
 for itself for one agent — its sign-in, its settings, the transcripts it
 writes by its own rules. They live in the agent's *home*,
 `{DATA_DIR}/homes/<agent>/<runtime>/` (0700, made when first needed), which
-the runtime's process may write and nothing of the engine's goes into. Today
-that is a `claude` agent's `CLAUDE_CONFIG_DIR` and a `codex` agent's
-`CODEX_HOME`: `impi runtime login <agent>` writes the login there, and the
+the runtime's process may write and nothing of the engine's goes into, but for
+the settings an `antigravity` agent takes only from a file there. Today
+that is a `claude` agent's `CLAUDE_CONFIG_DIR`, a `codex` agent's
+`CODEX_HOME` and an `antigravity` agent's `HOME`: `impi runtime login <agent>` writes the login there, and the
 adapter keeps its sessions there (Codex its state databases too). What the
 engine does in a `codex` home is take away, before each process starts, what
 Codex would read there as its own — `config.toml`, `AGENTS.md`,
@@ -73,7 +74,7 @@ at rest; that is the volume's or the disk's to do.
 **Conversation memory is kept until somebody deletes it**, unless you say
 otherwise: `SESSION_RETENTION_DAYS=N` makes the engine forget, at startup,
 every conversation idle for N days or more — its record, the runtime's memory
-of it (pi's files; a `claude` or `codex` agent's session, deleted on the adapter's side)
+of it (pi's files; a `claude`, `codex` or `antigravity` agent's session, deleted on the adapter's side, or by the program's own command)
 and the files it received, what `impi sessions purge-idle --days N`
 does by hand (`impi sessions delete` takes the conversation's scheduled tasks
 along too; the purge leaves them). An agent in a container of its own keeps its memory in that
@@ -270,7 +271,7 @@ There is no migration between backends. Switching starts from an empty
 inventory: the conversations are still in the chat platform and the agents
 still have their memory, but scheduled tasks, approval windows, the ledger and
 connected accounts do not come across — nor the note of which runtime session
-a `claude` or `codex` conversation is, so those start a fresh session once.
+a `claude`, `codex` or `antigravity` conversation is, so those start a fresh session once.
 Recreate the tasks (`impi task add`),
 re-approve what needs it, and expect everyone to connect their accounts again.
 
@@ -284,7 +285,7 @@ and MySQL, a collection on MongoDB:
 
 | Table / collection | Holds |
 |---|---|
-| `sessions` | conversation → runtime session; for a `claude` or `codex` agent also the runtime's note of the session — `resume_id` (the id the runtime resumes it by), `session_mode` (the mode a client chose, `runtime.session_control`) and `resume_noted_at` (when the id was last noted), empty for the rest; fields of the session document on MongoDB, columns from revision `0002` on the relational store |
+| `sessions` | conversation → runtime session; for a `claude`, `codex` or `antigravity` agent also the runtime's note of the session — `resume_id` (the id the runtime resumes it by), `session_mode` (the mode a client chose, `runtime.session_control`) and `resume_noted_at` (when the id was last noted), empty for the rest; fields of the session document on MongoDB, columns from revision `0002` on the relational store |
 | `pending_interactions` | widgets awaiting a click (one-shot) |
 | `pending_forms` | modal forms awaiting a submit |
 | `held_cards` | confirmation cards a conversation holds on a gateway outside any turn of that gateway's (raised on another gateway), until their verdict |

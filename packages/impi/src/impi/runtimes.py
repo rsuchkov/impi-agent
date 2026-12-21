@@ -6,8 +6,8 @@ started with, where the agents' processes run, who captions a runtime's
 built-in tools and who keeps its login fresh. ``app.py`` composes the engine
 over the ``AgentRuntime`` port and asks here for the concrete pieces.
 
-Three drivers today — pi, and Claude Code and Codex through their ACP
-adapters — behind one ``RuntimeRouter``: a turn goes to the driver whose
+Four drivers today — pi, Claude Code and Codex through their ACP adapters,
+and Antigravity, which speaks ACP itself — behind one ``RuntimeRouter``: a turn goes to the driver whose
 profile it carries, a question about an agent's conversations to the driver
 its profile names, and every driver keeps its live sessions in one
 ``SessionPool``, so the
@@ -27,7 +27,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from crucible.config import RUNTIME_CLAUDE, RUNTIME_CODEX, RUNTIME_PI
+from crucible.config import (
+    RUNTIME_ANTIGRAVITY,
+    RUNTIME_CLAUDE,
+    RUNTIME_CODEX,
+    RUNTIME_PI,
+)
 from crucible.gateways import GatewayConfig
 from crucible.ports.agent import AgentProfile, AgentSpec
 from crucible.ports.agent.confinement import ProcessScopes
@@ -53,12 +58,13 @@ from crucible.runtimes.acp import (
     AcpProfile,
     AcpRuntime,
     Adapter,
+    AntigravityAdapter,
     ClaudeAdapter,
     CodexAdapter,
     build_acp_profile,
     narrow_acp_profile,
 )
-from crucible.runtimes.acp.adapters import claude, codex
+from crucible.runtimes.acp.adapters import antigravity, claude, codex
 from crucible.runtimes.common.homes import runtime_home
 from crucible.runtimes.common.memory import forget_conversation_memory, safe_session_id
 from crucible.runtimes.common.packages import installed_package_version
@@ -93,10 +99,12 @@ logger = logging.getLogger(__name__)
 @dataclasses.dataclass(frozen=True)
 class AcpAdapterEntry:
     """A runtime on an ACP adapter: the adapter, and the setting that names
-    the program it starts (``CLAUDE_ACP_BIN``, ``CODEX_ACP_BIN``)."""
+    the program it starts (``CLAUDE_ACP_BIN``, ``CODEX_ACP_BIN``,
+    ``ANTIGRAVITY_BIN``), and how its version is read."""
 
     make: Callable[..., Adapter]
     program_of: Callable[[ImpiSettings], str]
+    version_of: Callable[[str], str] = installed_package_version
 
 
 # The runtimes that run on an ACP adapter, by their word. A profile is built
@@ -106,6 +114,9 @@ class AcpAdapterEntry:
 ACP_ADAPTERS: Mapping[str, AcpAdapterEntry] = {
     RUNTIME_CLAUDE: AcpAdapterEntry(ClaudeAdapter, lambda settings: settings.claude_acp_bin),
     RUNTIME_CODEX: AcpAdapterEntry(CodexAdapter, lambda settings: settings.codex_acp_bin),
+    RUNTIME_ANTIGRAVITY: AcpAdapterEntry(
+        AntigravityAdapter, lambda settings: settings.antigravity_bin, antigravity.program_version,
+    ),
 }
 # The word of the runtime whose adapter a profile names (``AcpProfile.adapter``).
 _RUNTIME_BY_ADAPTER = {entry.make().kind: word for word, entry in ACP_ADAPTERS.items()}
@@ -121,10 +132,13 @@ def acp_adapter(settings: ImpiSettings, kind: str) -> Adapter:
 def profile_scaffold(kind: str) -> ProfileScaffold:
     """What a fresh profile on the runtime ``kind`` names starts with. Codex
     reads no file without its shell, which the engine keeps off, and takes
-    SYSTEM.md after its own prompt only; every other runtime starts with the
-    scaffold's own."""
+    SYSTEM.md after its own prompt only; Antigravity reads files without its
+    shell, which the engine keeps off as well. Every other runtime starts with
+    the scaffold's own."""
     if kind == RUNTIME_CODEX:
         return ProfileScaffold(tools=("write",), system_prompt_mode=SYSTEM_PROMPT_APPEND)
+    if kind == RUNTIME_ANTIGRAVITY:
+        return ProfileScaffold(tools=("read", "write"))
     return ProfileScaffold()
 
 
@@ -208,7 +222,7 @@ class RuntimeRouter:
     reset, a reload's drop — goes to the driver the agent's profile names now
     (``runtime_of``; an agent nobody knows is the default's). A question about a
     live turn — cancel, join, the clock paused for a person, how full the
-    machine is — is the shared pool's, which either driver answers alike. A
+    machine is — is the shared pool's, which any driver answers alike. A
     session's mode is the agent's driver's to set, and whether a command
     passes is the profile's driver's to say.
 
@@ -390,7 +404,7 @@ def build_runtime(
     runtime_of: Callable[[str], str | None],
     profile_of: Callable[[str], AgentProfile | None],
 ) -> RuntimeRouter:
-    """The runtime every agent runs on: both drivers over one pool, behind the
+    """The runtime every agent runs on: every driver over one pool, behind the
     router, both proving their processes' sessions to the tool server with
     ``session_proofs``; the drivers that resume a session by an id of the
     runtime's note it, and a client's mode, in ``session_notes`` (the
@@ -518,7 +532,13 @@ def memory_forgetter(
 def tools_the_runtime_lacks(kind: str) -> frozenset[str]:
     """The tool words the runtime ``kind`` has no tool for — a profile on it
     naming one is refused, so nothing should ask a person to add one."""
-    return frozenset(codex.NO_TOOL_FOR) if kind == RUNTIME_CODEX else frozenset()
+    return _TOOLS_LACKED.get(kind, frozenset())
+
+
+_TOOLS_LACKED: Mapping[str, frozenset[str]] = {
+    RUNTIME_CODEX: frozenset(codex.NO_TOOL_FOR),
+    RUNTIME_ANTIGRAVITY: frozenset(antigravity.NO_TOOL_FOR),
+}
 
 
 def runtime_lookup(
@@ -644,7 +664,7 @@ def _agents_on_adapter(
     if not agents:
         return [], "", []
     program = ACP_ADAPTERS[kind].program_of(settings)
-    version = installed_package_version(program)
+    version = ACP_ADAPTERS[kind].version_of(program)
     if not version:
         names = ", ".join(spec.name for spec in agents)
         return agents, "", [f"runtime {kind}: {program} is not installed, or not on PATH ({setting}) — {names} will not answer"]
@@ -653,8 +673,9 @@ def _agents_on_adapter(
 
 def _steering_line(kind: str) -> str:
     """What JOIN_RUNNING_TURNS comes to for the agents on an ACP runtime."""
+    article = "an" if kind[0] in "aeiou" else "a"
     return (
-        f"JOIN_RUNNING_TURNS: a message during a {kind} agent's turn joins it only where the adapter "
+        f"JOIN_RUNNING_TURNS: a message during {article} {kind} agent's turn joins it only where the adapter "
         "takes steering; otherwise it waits for the next turn"
     )
 
@@ -757,6 +778,56 @@ def codex_report(
     return lines, warnings
 
 
+def antigravity_report(
+    settings: ImpiSettings, specs: Sequence[AgentSpec], *, join_running_turns: bool,
+) -> tuple[list[str], list[str]]:
+    """The startup report's and ``impi health``'s lines on the agents that run
+    on antigravity: the program's version and each agent's way in — a key, a
+    Google sign-in, or none yet — with what follows from each. The first list
+    is said, the second warned. Nothing when no agent runs there."""
+    agents, version, missing = _agents_on_adapter(settings, specs, RUNTIME_ANTIGRAVITY, "ANTIGRAVITY_BIN")
+    if not agents or missing:
+        return [], missing
+    said: list[str] = []
+    warnings: list[str] = []
+    on_account: list[str] = []
+    for spec in agents:
+        if build_model_env(settings, spec.name).get(antigravity.GRANTED_API_KEY):
+            said.append(f"{spec.name}: an API key")
+        elif antigravity.signed_in(runtime_home(settings.resolved_homes_dir, spec.name, antigravity.KIND)):
+            said.append(f"{spec.name}: a Google sign-in")
+            on_account.append(spec.name)
+        else:
+            warnings.append(
+                f"{spec.name} is not signed in — run: impi runtime login {spec.name} "
+                f"(or hand it a key: LLM_API_KEY, or {agent_env_key(spec.name, 'LLM_API_KEY')})"
+            )
+    lines = [f"runtime antigravity: {settings.antigravity_bin} {version}" + (f"; {'; '.join(said)}" if said else "")]
+    if on_account:
+        warnings.append(
+            "signed in with a personal Google account, whose terms do not allow sharing it between people: fit for "
+            "an agent that answers its owner alone, and an agent that answers others needs an API key: "
+            + ", ".join(on_account)
+        )
+    if join_running_turns:
+        lines.append(_steering_line(RUNTIME_ANTIGRAVITY))
+    return lines, warnings
+
+
+def acp_runtime_reports(
+    settings: ImpiSettings, specs: Sequence[AgentSpec], *, join_running_turns: bool,
+) -> tuple[list[str], list[str]]:
+    """What the startup report and ``impi health`` say of the agents on every
+    ACP runtime, one runtime after another: the lines said, the lines warned."""
+    lines: list[str] = []
+    warnings: list[str] = []
+    for report in (claude_report, codex_report, antigravity_report):
+        said, warned = report(settings, specs, join_running_turns=join_running_turns)
+        lines += said
+        warnings += warned
+    return lines, warnings
+
+
 def _probe_base_env() -> dict[str, str]:
     """What a short-lived CLI run needs of this process's environment: where
     programs are, and a home and a temp directory to touch nothing else."""
@@ -764,10 +835,11 @@ def _probe_base_env() -> dict[str, str]:
 
 
 def login_command(settings: ImpiSettings, agent: str, kind: str) -> tuple[list[str], dict[str, str], Path]:
-    """How ``agent``, on the runtime ``kind`` names (claude or codex), is
-    signed in by hand: the runtime's own login — Claude Code's ``auth login``,
-    Codex's ``login`` (with a code to type at OpenAI's page where no browser
-    opens here) — pointed at the agent's home so the login is this agent's
+    """How ``agent``, on the runtime ``kind`` names (claude, codex or
+    antigravity), is signed in by hand: the runtime's own login — Claude
+    Code's ``auth login``, Codex's ``login`` (with a code to type at OpenAI's
+    page where no browser opens here), Antigravity's ``login`` (a link to open
+    and a code to paste) — pointed at the agent's home so the login is this agent's
     and no other's. The argv, the environment to run it in (this process's,
     plus the home), and the home itself, for the operator to be told where
     the login went. ValueError for a runtime that signs in otherwise."""
@@ -782,6 +854,13 @@ def login_command(settings: ImpiSettings, agent: str, kind: str) -> tuple[list[s
         if not _browser_opens():
             argv.append(codex.DEVICE_AUTH_FLAG)
         return argv, {**os.environ, codex.HOME_ENV: str(home)}, home
+    if kind == RUNTIME_ANTIGRAVITY:
+        home = runtime_home(settings.resolved_homes_dir, agent, antigravity.KIND)
+        # The program runs here as the operator, unconfined: not on what the
+        # agent's process may have left in the home.
+        AntigravityAdapter().prepare_home(home, {})
+        argv, own = antigravity.sign_in_command(settings.antigravity_bin, home)
+        return argv, {**os.environ, **own}, home
     raise ValueError(f"an agent on {kind} is not signed in by itself")
 
 
@@ -819,6 +898,8 @@ __all__ = [
     "RuntimeDriver",
     "RuntimeRouter",
     "acp_adapter",
+    "acp_runtime_reports",
+    "antigravity_report",
     "auth_refresher",
     "build_agent_hosts",
     "build_pi_extensions",

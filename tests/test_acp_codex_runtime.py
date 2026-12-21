@@ -16,6 +16,7 @@ import pytest
 from crucible.ports.agent.events import ToolFinished, ToolStarted
 from crucible.runtimes.acp import AcpRuntime, AcpUnavailable, CodexAdapter
 from crucible.runtimes.acp.session import REFUSED_NOTE
+from crucible.runtimes.common.session_notes import InMemorySessionNotes
 from tests.test_acp_runtime import _noted, _profile, _wrapper
 
 TURN_BOUND_S = 30.0
@@ -243,3 +244,16 @@ def test_the_sdks_unhandled_notification_records_are_dropped_once_installed_howe
     # A request nobody handles, or a notification's handler that failed otherwise: still said.
     assert quiet.filter(record("_run_request", RequestError.method_not_found("x")))
     assert quiet.filter(record("_run_notification", RuntimeError("boom")))
+
+
+async def test_a_conversation_resumed_without_a_login_says_so_and_keeps_its_session(tmp_path: Path) -> None:
+    notes = InMemorySessionNotes()
+    await notes.note_resume_id("assistant", "assistant--c1", "fake-earlier")
+    runtime, _log = _codex_runtime(tmp_path, env={"FAKE_ACP_SESSION_UNAUTHENTICATED": "1"}, session_notes=notes)
+    try:
+        with pytest.raises(AcpUnavailable, match="is not logged in on its runtime"):
+            await runtime.run_stateful(_codex_profile(tmp_path), "assistant--c1", "hello")
+    finally:
+        await runtime.close()
+    note = await notes.session_note("assistant", "assistant--c1")
+    assert note is not None and note.resume_id == "fake-earlier"

@@ -11,11 +11,12 @@ commit secrets.
 Only needed when the runtime is to use a key rather than a sign-in: `pi`
 talking to a custom OpenAI-compatible endpoint, a `claude` agent running on
 an Anthropic key (the adapter reads `LLM_API_KEY` as `ANTHROPIC_API_KEY` and
-`LLM_BASE_URL` as `ANTHROPIC_BASE_URL`), or a `codex` agent on an OpenAI key
-(`OPENAI_API_KEY`, `OPENAI_BASE_URL`). Empty when the runtime uses a
+`LLM_BASE_URL` as `ANTHROPIC_BASE_URL`), a `codex` agent on an OpenAI key
+(`OPENAI_API_KEY`, `OPENAI_BASE_URL`), or an `antigravity` agent on a Gemini
+key (`GEMINI_API_KEY`, `GOOGLE_GEMINI_BASE_URL`). Empty when the runtime uses a
 subscription login (`impi login` for pi, `impi runtime login <agent>` for a
-`claude` or `codex` agent) — a key set here reaches every such agent. On
-`claude` it wins over the agent's sign-in; on `codex` the sign-in wins and the
+`claude`, `codex` or `antigravity` agent) — a key set here reaches every such agent. On
+`claude` and `antigravity` it wins over the agent's sign-in; on `codex` the sign-in wins and the
 key is never used, which the start-up report warns about. So a deployment
 whose pi agents need a key and whose other agents sign in names the key per
 agent (`AGENTS_LLM_API_KEY__<AGENT>`) instead. These are forwarded into the runtime's subprocess env, not consumed
@@ -316,18 +317,20 @@ See [tasks.md](tasks.md) for what a task is and how a missed run is handled.
 ## Runtimes
 
 An agent runs on the runtime its `agent.yaml` names (`runtime.kind`), or on
-the deployment's default. Three are here: `pi`; `claude` — Claude Code
+the deployment's default. Four are here: `pi`; `claude` — Claude Code
 through its ACP adapter ([runtime-notes.md](runtime-notes.md#claude-code-acp));
-and `codex` — OpenAI's Codex through its ACP adapter
-([runtime-notes.md](runtime-notes.md#codex-acp)).
+`codex` — OpenAI's Codex through its ACP adapter
+([runtime-notes.md](runtime-notes.md#codex-acp)); and `antigravity` — Google's
+Antigravity CLI ([runtime-notes.md](runtime-notes.md#antigravity-acp)).
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DEFAULT_RUNTIME` | `pi` | the runtime for an agent whose `agent.yaml` names none: `pi`, `claude` or `codex`; a profile `impi agent add` or `create_agent` writes without a runtime starts with this runtime's scaffold. `DEFAULT_PROVIDER`/`DEFAULT_MODEL` apply to agents on this runtime alone |
+| `DEFAULT_RUNTIME` | `pi` | the runtime for an agent whose `agent.yaml` names none: `pi`, `claude`, `codex` or `antigravity`; a profile `impi agent add` or `create_agent` writes without a runtime starts with this runtime's scaffold. `DEFAULT_PROVIDER`/`DEFAULT_MODEL` apply to agents on this runtime alone |
 | `PI_BIN` | `pi` | path to the `pi` CLI (assumed on `PATH`) |
 | `CLAUDE_ACP_BIN` | `claude-agent-acp` | path to the Claude Code ACP adapter, the program a `claude` agent runs on (assumed on `PATH`; the engine image ships it). A `claude` agent signs in with `impi runtime login <agent>` or runs on `LLM_API_KEY` |
 | `CODEX_ACP_BIN` | `codex-acp` | path to the Codex ACP adapter, the program a `codex` agent runs on (assumed on `PATH`; the engine image ships it, with the Codex CLI beside it). A `codex` agent signs in with `impi runtime login <agent>` (a ChatGPT account) or runs on `LLM_API_KEY` — not both: with both, Codex uses the sign-in |
-| `RUNTIME_CONFINEMENT` | `conversation` | how far an agent's runtime process is confined with Landlock: `conversation`, `agent` or `off`. A confined process reads its profile and the skill library and writes only its own files, memory, the directories it shares (`runtime.shared_dirs`) and scratch space (`TMPDIR`, `HOME`); everything else — the engine's configuration, other agents, other processes' environments — is out of its reach. At `conversation` "its own" is one conversation's: a process sees neither another conversation's memory and attachments nor its process. At `agent` an agent's conversations share them. A `claude` or `codex` agent's conversations share its home — every transcript and the sign-in — at every level: for it the boundary is the agent ([security.md](security.md#the-agents-process-and-the-engine)). At `conversation` a conversation's scratch space is cleared a day after its last process ended, and a scheduled run's when its process ends. Per agent: `runtime.confinement` in `agent.yaml` or `AGENTS_CONFINEMENT__<AGENT>`. The bundled `support` agent is `off` by default. A kernel without Landlock runs every process unconfined, with a warning at startup. |
+| `ANTIGRAVITY_BIN` | `agy` | path to Google's Antigravity CLI, the program an `antigravity` agent runs on (assumed on `PATH`; the engine image has it only when built with `WITH_ANTIGRAVITY=1`, a line of `compose.env`). An `antigravity` agent signs in with `impi runtime login <agent>` (a Google account, for an agent that answers its owner alone) or runs on `LLM_API_KEY`, a Gemini API key; with both, the key is used |
+| `RUNTIME_CONFINEMENT` | `conversation` | how far an agent's runtime process is confined with Landlock: `conversation`, `agent` or `off`. A confined process reads its profile and the skill library and writes only its own files, memory, the directories it shares (`runtime.shared_dirs`) and scratch space (`TMPDIR`, `HOME`; on `antigravity` `HOME` is the agent's own home); everything else — the engine's configuration, other agents, other processes' environments — is out of its reach. At `conversation` "its own" is one conversation's: a process sees neither another conversation's memory and attachments nor its process. At `agent` an agent's conversations share them. A `claude` or `codex` agent's conversations share its home — every transcript and the sign-in — at every level: for it the boundary is the agent ([security.md](security.md#the-agents-process-and-the-engine)). At `conversation` a conversation's scratch space is cleared a day after its last process ended, and a scheduled run's when its process ends. Per agent: `runtime.confinement` in `agent.yaml` or `AGENTS_CONFINEMENT__<AGENT>`. The bundled `support` agent is `off` by default. A kernel without Landlock runs every process unconfined, with a warning at startup. |
 | `AGENTS_CONFINEMENT__<AGENT>` | — | that agent's confinement level, overriding its profile |
 | `RUNTIME_NETWORK_PORTS` | `443,80` | the TCP ports a confined process may connect to, at any address (CSV): the model's API and the web. The engine adds the ports of the services the process is pointed at by a URL in its environment — the tool server, the browser (`BROWSER_CDP_URL`), the secret broker (`SECRET_BROKER_URL`), a proxy (`HTTPS_PROXY`) — and a profile adds its own with `runtime.network_ports`. Every other TCP port is refused, and binding one always is — a process has nothing to listen for. UDP, and so DNS, is not touched. Empty = the network is not restricted. Needs Landlock ABI 4 (Linux 6.7); an older Landlock confines the files and leaves the network, and the startup log says so. |
 | `RUNTIME_EXTENSIONS` | `""` | which `AGENTS_PATH/_extensions/<name>/index.ts` load into every agent's runtime (CSV of directory names). Nothing loads for merely being present: the directory is writable by any agent with `write`, and an extension is code in every agent's process. The engine logs what is present but not named; `impi doctor` lists both; with agent containers, `impi agent sync` passes the names to each host |

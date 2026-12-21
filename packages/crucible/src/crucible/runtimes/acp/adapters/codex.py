@@ -35,7 +35,11 @@ from acp.schema import InitialSessionConfigOption2
 
 from crucible.ports.agent import AgentSpec
 from crucible.ports.agent.spec import SYSTEM_PROMPT_OVERRIDE
-from crucible.runtimes.acp.adapters.base import never_asked_refusals
+from crucible.runtimes.acp.adapters.base import (
+    AgentLayout,
+    SessionTraits,
+    never_asked_refusals,
+)
 from crucible.runtimes.common.homes import keep_only, link_skills
 from crucible.runtimes.common.packages import installed_package_dir
 
@@ -127,7 +131,7 @@ BUNDLED_SKILLS_OFF = {"skills": {"bundled": {"enabled": False}}}
 # point it at another endpoint or hand it another key), its global
 # instructions, its hooks and the skills of the user it takes the home's
 # owner for. The home is the process's to write, so each goes before a
-# process starts (``clear_home``).
+# process starts (``prepare_home``).
 OWN_SETTINGS_FILES = ("config.toml", ".env", "AGENTS.md", "AGENTS.override.md", "hooks.json")
 HOME_SKILLS_DIR = "skills"
 USER_SKILLS_DIR = ".agents"
@@ -264,6 +268,7 @@ class CodexAdapter:
     kind = KIND
     provider = PROVIDER
     asking_modes = ASKING_MODES
+    traits = SessionTraits()
 
     def __init__(self, program: str = DEFAULT_PROGRAM) -> None:
         self.program = program
@@ -282,6 +287,23 @@ class CodexAdapter:
         if granted.get(GRANTED_BASE_URL):
             env[BASE_URL_ENV] = granted[GRANTED_BASE_URL]
         return env
+
+    def fixed_environment(self, home: Path) -> dict[str, str]:
+        return {}  # pointed at its home by its own variable
+
+    def lay_out_agent(
+        self, kit: Path, *, prompt: str, builtins: Sequence[str], skills: Sequence[str], working_dir: Path,
+    ) -> AgentLayout | None:
+        return None  # the session carries it
+
+    def delete_command(self, session_id: str) -> list[str]:
+        return []  # session/delete
+
+    def delete_leftovers(self, home: Path, session_id: str) -> None:
+        return None
+
+    def failure_said(self, text: str) -> str:
+        return ""  # a failed model call fails the prompt
 
     def is_builtin(self, name: str) -> bool:
         return name in BUILTINS
@@ -324,7 +346,7 @@ class CodexAdapter:
     def additional_directories(self, skills_kit: Path | None) -> list[str]:
         return [str(skills_kit)] if skills_kit is not None else []
 
-    def clear_home(self, home: Path) -> None:
+    def prepare_home(self, home: Path, granted: Mapping[str, str]) -> None:
         for name in (*OWN_SETTINGS_FILES, HOME_SKILLS_DIR, USER_SKILLS_DIR):
             entry = home / name
             if entry.is_dir() and not entry.is_symlink():
@@ -337,6 +359,8 @@ class CodexAdapter:
         return {}  # everything of Codex's own goes in its environment (CONFIG_ENV)
 
     def tool_named(self, call: Mapping[str, Any]) -> str:
+        if call.get("name"):
+            return ""  # named after all: the name decides, not the kind
         kind = call.get("kind")
         if kind in PATCH_KINDS:
             return BUILTINS["edit"]

@@ -11,7 +11,7 @@ A skill is a directory with a `SKILL.md` (required) plus optional `scripts/`,
 (progressive disclosure), so keep the front matter tight and put the detail in
 the body. Skills are driven by the model through the `bash` tool — so the target
 agent needs `read` + `bash` in its `runtime.tools` on `pi` and `claude`. On
-`codex` neither is needed (both are refused there): Codex hands the model the
+`antigravity` `read` alone is, and scripts do not run; on `codex` neither is needed (both are refused there): Codex hands the model the
 skill, and its scripts have no shell.
 
 This skill is about **writing** one. Installing an existing skill from a

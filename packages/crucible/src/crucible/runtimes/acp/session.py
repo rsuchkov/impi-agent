@@ -29,7 +29,7 @@ import asyncio
 import base64
 import dataclasses
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Any, cast
@@ -91,6 +91,7 @@ from crucible.runtimes.acp.errors import (
 )
 from crucible.runtimes.acp.events import (
     STOP_CANCELLED,
+    STOP_END_TURN,
     UPDATE_COMMANDS,
     UPDATE_CURRENT_MODE,
     UPDATE_TOOL_CALL,
@@ -137,14 +138,21 @@ MODE_SET_BY_RUNTIME = "the runtime's own change"
 # composition gave none.
 CLIENT_NAME = "crucible"
 UNVERSIONED = "0"
-# A person writing into the running turn: an extension method both adapters
-# answer when their ``_meta.steering.supported`` says so (standardisation pending).
+# A person writing into the running turn: an extension method an adapter
+# answers when its ``_meta.steering.supported`` says so (standardisation pending).
 STEERING_METHOD = "session/steering"
 STEERING_INJECTED = "injected"
 # The adapter's code for a session or a prompt it cannot run for want of a
 # login, and what the engine says of it.
 AUTH_REQUIRED_CODE = -32000
 NOT_LOGGED_IN = "agent {agent} is not logged in on its runtime: log its account in, or hand it a key"
+# How long an adapter that tells its own agent from the engine's by the commands
+# a session lists is given to list them, and what is said when it runs its own.
+COMMANDS_LISTED_S = 20.0
+OWN_AGENT_REFUSED = (
+    "agent {agent}: the runtime did not take the agent it was given ({why}); it would have run its own, "
+    "with every tool it has"
+)
 # How long a cancelled prompt is given to come back before the session is
 # given up on as unusable.
 CANCEL_SETTLE_S = 5.0
@@ -236,7 +244,8 @@ class AcpSession:
         notes: SessionNotes | None = None,
         home: Path | None = None,
         cwd: Path,
-        skills_kit: Path | None = None,
+        kit: Path | None = None,
+        delete_session: Callable[[str], Awaitable[None]] | None = None,
         process_scope: ProcessScope | None = None,
         version: str = "",
         engine_server: HttpMcpServer | None = None,
@@ -247,9 +256,9 @@ class AcpSession:
         self._process = process
         self._profile = profile
         self._adapter = adapter
-        # The agent's skills as the runtime's own kit, built by the
-        # adapter in the engine's directory; None when it has none.
-        self._skills_kit = skills_kit
+        # What the adapter laid out for the agent, in the engine's directory —
+        # its skills, or the agent itself; None when nothing was.
+        self._kit = kit
         # The engine's id for the conversation ("" for a memoryless run): what
         # the tool service is told the call is for.
         self._session_id = session_id
@@ -261,7 +270,14 @@ class AcpSession:
         # The runtime's own home: no tool use may write there, whatever the
         # allowlist says — what the runtime reads of its own lives there.
         self._home = home.resolve() if home is not None else None
+        # The directory the session is opened in.
         self._cwd = cwd
+        # Deletes a session by the program's own command, for a runtime with no
+        # ``session/delete`` (``Adapter.delete_command``).
+        self._delete_session = delete_session
+        # The session this one was copied from, until the copy is noted: the
+        # note names it still, so it is what a later process would go on from.
+        self._copied_from = ""
         self.process_scope = process_scope
         self._version = version
         # The engine's tools, as the MCP server the session is told about;
@@ -311,6 +327,8 @@ class AcpSession:
         # cancelled after the first and without the second was given up
         # because of the refusal.
         self._refused = ""
+        self._refused_call = ""
+        self._called_since = False
         self._cancel_requested = False
         # The mode a client chose for the conversation, as noted when the
         # session opened; the session's modes and the runtime's commands as
@@ -321,6 +339,10 @@ class AcpSession:
         self._modes: SessionModes | None = None
         self._commands: CommandsAvailable | None = None
         self._untold: set[str] = set()
+        # The commands listed for a session before its opening was answered,
+        # by its id, and whether this session's have been listed.
+        self._listed_early: dict[str, Any] = {}
+        self._commands_listed = asyncio.Event()
 
     # -- RuntimeSession ---------------------------------------------------------
 
@@ -418,7 +440,8 @@ class AcpSession:
                 f"agent {self._profile.name}: this adapter takes no MCP server over HTTP, so the engine's tools could not reach it"
             )
         session_caps: dict[str, Any] = caps.get("sessionCapabilities") or {}
-        if session_caps.get("systemPrompt") is None:
+        traits = self._adapter.traits
+        if traits.takes_system_prompt and session_caps.get("systemPrompt") is None:
             raise AcpUnavailable(
                 f"agent {self._profile.name}: this adapter takes no system prompt, so its SYSTEM.md could not be handed to it"
             )
@@ -429,57 +452,108 @@ class AcpSession:
         )
         prompt = SystemPrompt(
             mode=self._profile.system_prompt_mode, content=[TextContentBlock(text=system_prompt_text(self._profile))],
-        )
+        ) if traits.takes_system_prompt else None
         options = self._adapter.session_options(model=self._profile.model, thinking=self._profile.thinking)
         # The SDK's request methods take the request's _meta as their extra
         # keywords: spread, its keys are _meta's own; passed as field_meta=,
         # the whole of it lands under a key of that name, and the adapter,
         # finding no options it knows, runs with every default.
-        meta = self._adapter.session_meta(sorted(self._allowed), self._skills_kit)
-        directories = self._adapter.additional_directories(self._skills_kit) or None
+        meta = self._adapter.session_meta(sorted(self._allowed), self._kit)
+        directories = self._adapter.additional_directories(self._kit) or None
         note = await self._notes.session_note(self._profile.name, self._session_id) if self._notes is not None else None
         remembered = note.resume_id if note is not None else ""
         self._noted_mode = note.session_mode if note is not None else ""
+        # What a session is opened with, whichever way it is.
+        opening: dict[str, Any] = {
+            "cwd": str(self._cwd), "mcp_servers": servers, "additional_directories": directories,
+            "system_prompt": prompt, "config_options": options if traits.takes_options else None, **meta,
+        }
         if remembered:
             try:
-                if session_caps.get("resume") is not None:
-                    opened: Any = await conn.resume_session(
-                        session_id=remembered, cwd=str(self._cwd), mcp_servers=servers,
-                        additional_directories=directories, system_prompt=prompt, config_options=options, **meta,
-                    )
+                if traits.resumes_by_fork and session_caps.get("fork") is not None:
+                    copy = await conn.fork_session(session_id=remembered, **opening)
+                    self._open_as(copy.session_id, copy)
+                    self._copied_from = remembered
+                elif traits.resumes_by_fork:
+                    raise RequestError.method_not_found("session/fork")
+                elif session_caps.get("resume") is not None:
+                    self._open_as(remembered, await conn.resume_session(session_id=remembered, **opening))
                 elif caps.get("loadSession"):
                     # The history comes back as updates; no turn is in flight,
                     # so they are read as what they are — a replay.
-                    opened = await conn.load_session(
-                        cwd=str(self._cwd), session_id=remembered, mcp_servers=servers,
-                        additional_directories=directories, system_prompt=prompt, config_options=options, **meta,
-                    )
+                    self._open_as(remembered, await conn.load_session(session_id=remembered, **opening))
                 else:
                     raise RequestError.method_not_found("session/resume")
-                self._acp_session_id = remembered
-                self._take_modes(opened)
             except RequestError as exc:
+                if exc.code == AUTH_REQUIRED_CODE:
+                    raise self._not_logged_in(exc) from exc
                 logger.warning(
                     "agent %s: session %s could not be resumed (%s); the conversation starts afresh",
                     self._profile.name, remembered, exc,
                 )
         if not self._acp_session_id:
             try:
-                made = await conn.new_session(
-                    cwd=str(self._cwd), mcp_servers=servers, additional_directories=directories,
-                    system_prompt=prompt, config_options=options, **meta,
-                )
+                made = await conn.new_session(**opening)
             except RequestError as exc:
                 if exc.code == AUTH_REQUIRED_CODE:
                     # Asked when the session opens by an adapter that checks
                     # the login then (Codex's), rather than at the prompt.
-                    logger.warning("agent %s: the adapter requires authentication: %s", self._profile.name, exc)
-                    raise AcpUnavailable(NOT_LOGGED_IN.format(agent=self._profile.name)) from exc
+                    raise self._not_logged_in(exc) from exc
                 raise AcpUnavailable(f"agent {self._profile.name}: the adapter refused a session: {exc}") from exc
-            self._acp_session_id = made.session_id
-            self._take_modes(made)
+            self._open_as(made.session_id, made)
+        try:
+            await self._check_agent_taken()
+            if not traits.takes_options:
+                await self._set_options(options)
+        except AcpUnavailable:
+            if self._copied_from and self._delete_session is not None:
+                await self._delete_session(self._acp_session_id)  # a copy no note will ever name
+            raise
+        if self._acp_session_id != remembered:
             await self._note_resume_id()
         await self._restore_mode()
+
+    def _open_as(self, session_id: str, response: Any) -> None:
+        """The conversation's session is ``session_id``, as ``response`` opened it."""
+        self._acp_session_id = session_id
+        self._take_modes(response)
+        if session_id in self._listed_early:
+            self._take_commands(self._listed_early[session_id])
+        self._listed_early.clear()
+
+    def _not_logged_in(self, exc: RequestError) -> AcpUnavailable:
+        logger.warning("agent %s: the adapter requires authentication: %s", self._profile.name, exc)
+        return AcpUnavailable(NOT_LOGGED_IN.format(agent=self._profile.name))
+
+    async def _check_agent_taken(self) -> None:
+        """Refuse a session that runs the runtime's own agent instead of the
+        one it was started with, where the commands it lists tell the two
+        apart (``SessionTraits.own_agent_commands``) — and one that lists none
+        in time, or an empty list, since nothing then says which it is."""
+        own = self._adapter.traits.own_agent_commands
+        if not own:
+            return
+        try:
+            await asyncio.wait_for(self._commands_listed.wait(), COMMANDS_LISTED_S)
+        except asyncio.TimeoutError:
+            raise AcpUnavailable(OWN_AGENT_REFUSED.format(agent=self._profile.name, why="it listed no commands to tell by")) from None
+        listed = {command.name for command in self._commands.commands} if self._commands is not None else set()
+        if listed & own:
+            raise AcpUnavailable(OWN_AGENT_REFUSED.format(agent=self._profile.name, why="its session lists the runtime's own commands"))
+
+    async def _set_options(self, options: Sequence[Any]) -> None:
+        """The session's options, one request each, for a runtime that takes
+        none as a session opens. One it refuses is the profile's to change."""
+        assert self._conn is not None
+        for option in options:
+            try:
+                await self._conn.set_config_option(
+                    config_id=option.config_id, session_id=self._acp_session_id, value=option.value,
+                )
+            except RequestError as exc:
+                raise AcpUnavailable(
+                    f"agent {self._profile.name}: the runtime refused {option.config_id} {option.value!r}: {exc}"
+                ) from exc
 
     async def prompt(
         self, message: str, *, limits: TurnLimits, images: Sequence[PromptImage] = (),
@@ -511,6 +585,8 @@ class AcpSession:
             await self._pass_to_turn(kind)
         self._calls.clear()
         self._refused = ""
+        self._refused_call = ""
+        self._called_since = False
         self._cancel_requested = False
         # This turn's accounting starts now. A wait already open (a gate
         # holding from just before the turn began) keeps holding.
@@ -585,6 +661,12 @@ class AcpSession:
         if self._modes is not None:
             self._untold.add(SESSION_MODES)
 
+    def _take_commands(self, listed: Any) -> None:
+        self._commands = commands_of(listed)
+        if self._commands.commands:
+            self._commands_listed.set()
+        self._untold.add(RUNTIME_COMMANDS)
+
     async def _restore_mode(self) -> None:
         """Put a session opened anew back in the mode a client chose for the
         conversation — with the setting on, and while the runtime offers it."""
@@ -614,7 +696,7 @@ class AcpSession:
     async def _session_changed(self, kind: str, update: Mapping[str, Any]) -> None:
         """The runtime said the session's mode changed, or listed its commands."""
         if kind == UPDATE_COMMANDS:
-            self._commands = commands_of(update.get("availableCommands"))
+            self._take_commands(update.get("availableCommands"))
             await self._pass_to_turn(RUNTIME_COMMANDS)
             return
         mode = str(update.get("currentModeId") or "")
@@ -713,6 +795,7 @@ class AcpSession:
                 kind = next((option.get("kind") for option in offered if option.get("optionId") == chosen), "")
         if own and (chosen is None or str(kind).startswith("reject")):
             self._refused = note.format(title=str(call.get("title") or name))
+            self._refused_call, self._called_since = str(call.get("toolCallId") or ""), False
         if chosen is None:
             logger.warning("agent %s: tool %s: no option to answer with; denied", self._profile.name, name)
             return RequestPermissionResponse(outcome=DeniedOutcome())
@@ -782,15 +865,20 @@ class AcpSession:
     def _check_write_target(self, call: Mapping[str, Any]) -> None:
         """Raise ``_UnsafeWrite`` for a call refused whatever the allowlist
         says: a file it names (its ``locations``, a relative one taken from
-        the session's cwd) is in the runtime's home — or it is a write (its
-        kind says so) that names no file, so where it writes cannot be told."""
+        the session's cwd) is in the runtime's home, or in the kit the engine
+        laid out beside it — what the runtime reads as its own lives in both —
+        or it is a write (its kind says so) that names no file, so where it
+        writes cannot be told."""
         if self._home is None:
             return
         locations = call.get("locations")
         named = [location.get("path") for location in locations if isinstance(location, Mapping)] if isinstance(locations, list) else []
         paths = [path for path in named if isinstance(path, str) and path]
-        if any((self._cwd / path).resolve().is_relative_to(self._home) for path in paths):
+        targets = [(self._cwd / path).resolve() for path in paths]
+        if any(target.is_relative_to(self._home) for target in targets):
             raise _UnsafeWrite("would write into the runtime's own home")
+        if self._kit is not None and any(target.is_relative_to(self._kit.resolve()) for target in targets):
+            raise _UnsafeWrite("would write into what the engine laid out for the runtime")
         if not paths and call.get("kind") in WRITE_KINDS:
             raise _UnsafeWrite("would write without saying where")
 
@@ -801,6 +889,8 @@ class AcpSession:
             # About the session, between turns as well; a subagent's are its own.
             if session_id == self._acp_session_id:
                 await self._session_changed(str(kind), dumped)
+            elif not self._acp_session_id and kind == UPDATE_COMMANDS:
+                self._listed_early[session_id] = dumped.get("availableCommands")
             return
         turn = self._turn
         if turn is None:
@@ -810,6 +900,8 @@ class AcpSession:
             self._calls[call_id] = {**self._calls.get(call_id, {}), **dumped}
         if session_id != self._acp_session_id:
             return  # a subagent's: its calls are known, its turn is not this one
+        if self._refused and dumped.get("sessionUpdate") == UPDATE_TOOL_CALL and call_id != self._refused_call:
+            self._called_since = True
         await turn.take(dumped)
 
     # -- internals ----------------------------------------------------------------
@@ -840,10 +932,14 @@ class AcpSession:
         except Exception as exc:  # noqa: BLE001 - whatever the connection raised, the turn ends with it
             failure = AcpProcessError(f"the prompt failed: {exc!r}")
         else:
-            result = await self._with_refusal_said(turn, turn.finish(response.model_dump(exclude_none=True, by_alias=True)))
-            if not turn.future.done():
-                turn.future.set_result(result)
-            return
+            result = turn.finish(response.model_dump(exclude_none=True, by_alias=True))
+            failed = self._adapter.failure_said(result.text) if result.usage is None else ""
+            if not failed:
+                result = await self._with_refusal_said(turn, result)
+                if not turn.future.done():
+                    turn.future.set_result(result)
+                return
+            failure = AcpError(f"the model call failed: {failed}")
         if not turn.future.done():
             turn.future.set_exception(failure)
 
@@ -862,13 +958,17 @@ class AcpSession:
             self._poisoned = True
 
     async def _with_refusal_said(self, turn: PromptTurn, result: AcpResult) -> AcpResult:
-        """A turn the runtime ended as cancelled after the engine refused one of
-        its tool uses, with nobody here having asked it to stop, was given up
-        because of the refusal (Codex's adapter answers a refused write so):
-        the person reads which request it was, in the runtime's own words,
+        """A turn that came to nothing after the engine refused one of its tool
+        uses, with nobody here having asked it to stop, was given up because of
+        the refusal: the runtime ended it as cancelled (Codex's adapter answers
+        a refused write so), or on its own with neither a word nor another call
+        after it (Antigravity's way).
+        The person reads which request it was, in the runtime's own words,
         after whatever the model wrote, and every call still open ends failed
         — the refused one among them. Any other result is as it came."""
-        if result.stop_reason != STOP_CANCELLED or self._cancel_requested or not self._refused:
+        silent = result.stop_reason == STOP_END_TURN and not result.text and not self._called_since
+        given_up = result.stop_reason == STOP_CANCELLED or silent
+        if not given_up or self._cancel_requested or not self._refused:
             return result
         now = asyncio.get_running_loop().time()
         for call_id, (tool, began) in list(turn.tool_started.items()):
@@ -905,7 +1005,8 @@ class AcpSession:
         """Note which adapter session the conversation is, and that it moved
         now — when it opens, and after each turn. The turn's answer stands
         whatever the note does: one that could not be written is said, and
-        the next process opens a fresh session."""
+        the next process opens a fresh session. Noted, the session this one was
+        copied from is deleted."""
         if self._notes is None or not self._acp_session_id:
             return
         try:
@@ -915,6 +1016,10 @@ class AcpSession:
                 "agent %s: session %s of conversation %s was not noted (%s); a later process starts afresh",
                 self._profile.name, self._acp_session_id, self._session_id, exc,
             )
+            return
+        if self._copied_from and self._delete_session is not None:
+            copied_from, self._copied_from = self._copied_from, ""
+            await self._delete_session(copied_from)
 
 
 def requested_call(name: str, call: Mapping[str, Any]) -> BuiltinCall:

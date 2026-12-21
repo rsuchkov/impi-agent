@@ -6,15 +6,21 @@ adapter. An adapter fills in the rest: which executable, the environment that
 points it at the agent's own home and account, how the port's built-in tool
 names (``read``, ``bash``, …) are spelt in that runtime, the session options
 its model and effort are set with, how the agent's skills are laid out for it,
-what of its own it must not read from its home (``clear_home``), and what its own metadata on
+what of its own it must not read from its home (``prepare_home``), and what its own metadata on
 a call or a turn says (which tool, which model)
 — the protocol's generic half reads none of a runtime's own keys."""
 
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from crucible.ports.agent import AgentSpec
+
+# The name the session knows the engine's server by, and what a tool of it is
+# called to the driver — the SDK's name for an MCP tool.
+ENGINE_SERVER_NAME = "engine"
+ENGINE_TOOL_PREFIX = f"mcp__{ENGINE_SERVER_NAME}__"
 
 
 def never_asked_refusals(spec: AgentSpec, never_asked: Mapping[str, str]) -> list[str]:
@@ -27,6 +33,40 @@ def never_asked_refusals(spec: AgentSpec, never_asked: Mapping[str, str]) -> lis
         "(take it out of confirm, or out of tools)"
         for name in spec.builtins_to_confirm if name in never_asked
     ]
+
+
+@dataclass(frozen=True)
+class SessionTraits:
+    """How a runtime takes a session, where the adapters differ. The defaults
+    are the protocol's own way; an adapter says what it does otherwise."""
+
+    # The agent's system prompt goes with the session (``systemPrompt``).
+    # Without it the prompt is part of what the engine lays out before the
+    # process starts (``Adapter.lay_out_agent``).
+    takes_system_prompt: bool = True
+    # The session options go with the request that opens it. Without it each
+    # is set once the session is open.
+    takes_options: bool = True
+    # A conversation goes on in a copy of its session (``session/fork``): the
+    # runtime keeps a session to the prompt and the tools it was opened with,
+    # and only a copy takes the agent's present ones. The session copied is
+    # then deleted.
+    resumes_by_fork: bool = False
+    # Commands the runtime lists only for its own agent, never for the one the
+    # engine laid out: a session that lists one as it opens runs with the
+    # runtime's own tools and prompt, and is refused. Empty = nothing to tell
+    # it by.
+    own_agent_commands: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class AgentLayout:
+    """What a process is started with when the agent is laid out in files:
+    the arguments that name it, and the directory the process and its session
+    are opened in."""
+
+    arguments: tuple[str, ...]
+    cwd: Path
 
 
 class Adapter(Protocol):
@@ -47,9 +87,12 @@ class Adapter(Protocol):
     # built-ins (``session_meta``, ``environment``); a built-in it cannot
     # leave out was held back by the asking alone, and now runs.
     asking_modes: frozenset[str]
+    # How the runtime takes a session (``SessionTraits``).
+    traits: SessionTraits
 
     def command(self) -> list[str]:
-        """The program and its arguments, as started."""
+        """The program and its arguments, before those that name an agent laid
+        out as files (``AgentLayout.arguments``)."""
         ...
 
     def environment(self, home: Path, granted: Mapping[str, str], builtins: Sequence[str]) -> dict[str, str]:
@@ -59,6 +102,13 @@ class Adapter(Protocol):
         that keep it to those built-ins where the runtime reads them from its
         environment, and the engine's model key (``granted``, the engine's
         grant to this agent) under the name this runtime reads it by."""
+        ...
+
+    def fixed_environment(self, home: Path) -> dict[str, str]:
+        """The variables of ``environment`` that hold under confinement too,
+        whatever the scope says: a runtime that finds its own files by the
+        user's home (``HOME``) has no other way to them. Empty for one that is
+        pointed at its home by a variable of its own."""
         ...
 
     def refusals(self, spec: AgentSpec) -> list[str]:
@@ -89,16 +139,28 @@ class Adapter(Protocol):
         kit of its own, and leave nothing else in it."""
         ...
 
+    def lay_out_agent(
+        self, kit: Path, *, prompt: str, builtins: Sequence[str], skills: Sequence[str], working_dir: Path,
+    ) -> AgentLayout | None:
+        """Write the agent into ``kit`` for a runtime that takes one as files:
+        its system prompt, its built-ins (the runtime's names), its skills and
+        the directory it works in. None for a runtime that takes all of it
+        with the session — and for no other: one that says it takes no system
+        prompt and lays none out is not started."""
+        ...
+
     def additional_directories(self, skills_kit: Path | None) -> list[str]:
         """The directories beside its cwd a session is opened with
         (``additionalDirectories``): where this runtime finds the skills kit,
         when it takes one so; empty otherwise."""
         ...
 
-    def clear_home(self, home: Path) -> None:
-        """Clear ``home``, before a process starts, of what the runtime would
-        read there as its own — settings files, instructions, hooks, skills —
-        and of a key it stored: the home is the process's to write, so
+    def prepare_home(self, home: Path, granted: Mapping[str, str]) -> None:
+        """Make ``home`` ready before a process starts: clear it of what the
+        runtime would read there as its own — settings files, instructions,
+        hooks, skills — and of a key it stored, and write the engine's own
+        settings where the runtime takes them only from a file (``granted``
+        says whether it has a key). The home is the process's to write, so
         whatever such a file holds may be the model's planting, and what the
         engine did not hand the agent must not exist for it; a runtime that
         prefers a key it stored over the one it is handed would never see a
@@ -106,17 +168,34 @@ class Adapter(Protocol):
         Nothing for a runtime told to read none of its own."""
         ...
 
+    def delete_command(self, session_id: str) -> list[str]:
+        """The arguments with which the program deletes a session it keeps in
+        its home, for a runtime with no ``session/delete``; empty for one that
+        has it."""
+        ...
+
+    def delete_leftovers(self, home: Path, session_id: str) -> None:
+        """Delete what of a session ``delete_command`` leaves in ``home``."""
+        ...
+
     def session_meta(self, builtins: Sequence[str], skills_kit: Path | None) -> dict[str, Any]:
         """What goes in a session's ``_meta`` beside the standard fields: the
         runtime's own options — its built-ins kept to ``builtins``, the
-        settings of its own it must not read, and the skills kit to load
-        (None when the agent has no skills)."""
+        settings of its own it must not read, and the kit to load (None
+        when nothing was laid out for the agent)."""
         ...
 
     def tool_named(self, call: Mapping[str, Any]) -> str:
         """The tool a call (a ``tool_call`` update or a permission request's
         call, as a dict) is of, as this runtime's own metadata on it says; ""
         when it says nothing and the protocol's fields decide."""
+        ...
+
+    def failure_said(self, text: str) -> str:
+        """The failure a turn's text tells of, for a runtime that writes a
+        failed model call as the answer: asked only of a turn that reported no
+        usage, so an answer quoting such words is not taken for one. "" when
+        the text tells of none."""
         ...
 
     def model_named(self, meta: Any) -> str:

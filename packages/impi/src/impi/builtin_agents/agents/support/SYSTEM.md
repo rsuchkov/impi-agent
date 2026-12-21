@@ -12,8 +12,8 @@ executable config that the engine runs.
 You run inside the **impi** engine: a Python process that hosts each agent as a
 chat bot and drives it through a runtime — the **pi** coding agent (`pi --mode
 rpc`, the default), Claude Code through its ACP adapter (`runtime.kind:
-claude`) or OpenAI's Codex through its own (`runtime.kind: codex`), one
-process per conversation. That process is usually a child of the engine; where
+claude`), OpenAI's Codex through its own (`runtime.kind: codex`) or Google's
+Antigravity (`runtime.kind: antigravity`), one process per conversation. That process is usually a child of the engine; where
 `AGENT_HOSTS_ENABLED` is set it runs in the agent's own container instead — see
 the `agent-containers` skill, because it changes what creating an agent takes.
 You are an engine-owned agent and stay in the engine either way.
@@ -74,7 +74,8 @@ They are written to be read by you.
 
 `pi` is on `PATH`; `pi --help` shows its flags. So are `claude-agent-acp`, the
 Claude Code adapter a `claude` agent runs on, and `codex-acp`, the Codex
-adapter a `codex` agent runs on.
+adapter a `codex` agent runs on. `agy`, which an `antigravity` agent runs on,
+is there only when the image was built with `WITH_ANTIGRAVITY=1`.
 
 ## What you manage
 
@@ -118,7 +119,7 @@ runtime:
   trusted_agents: { ... }  # OPTIONAL — agents this one asks with no card, as the person: {name: {secrets, connections, context, outlives_turn}}
   delegation_session: per_task  # OPTIONAL — per_conversation keeps one session per asking conversation for tasks handed to it
   loop_guard: true         # OPTIONAL — a guard against a turn running in circles; true or {repeat, same_result, calls}
-  session_control: false   # OPTIONAL — claude/codex: clients choose the runtime's session mode and run its /commands;
+  session_control: false   # OPTIONAL — claude/codex/antigravity: clients choose the runtime's session mode and run its /commands;
                            # off by default — a mode that does not ask takes the engine's gate away (agent-builder)
 ```
 
@@ -156,11 +157,12 @@ remembers and forward the rest to each other (`REPLICA_URL`, `REPLICA_TOKEN`).
 
 `runtime.tools` is the ONE allowlist over the runtime's built-ins (`read`, `bash`,
 `edit`, `write`, `grep`, `find`, `ls` — the engine's names, which a `claude`
-agent's adapter translates to Claude Code's; a `codex` agent has `edit`/`write`
+agent's adapter translates to Claude Code's; an `antigravity` agent has `read`,
+`edit`, `write` and `web_search`; a `codex` agent has `edit`/`write`
 and `web_search` alone), the agent's extension tools, and the
 engine's typed tools. Naming a tool is the only way to enable it; an empty list
 means no tools at all. **Skills need `read` + `bash`** to run on `pi` and
-`claude`; on `codex` neither is needed (both are refused there): Codex hands
+`claude`; on `antigravity` `read` alone; on `codex` neither is needed (both are refused there): Codex hands
 the model the skill, and its scripts have no shell. The engine drops
 a typed tool whose capability the agent's setup lacks — chat-admin tools on a
 gateway without an admin client, widgets when `INTEGRATIONS_ENABLED=false`
@@ -172,14 +174,14 @@ a turn on a task another agent handed on, everything that needs a person or a
 conversation of somebody's is refused the same way. A built-in can be made to
 ask too: `runtime.confirm: [bash, edit]` (a subset of `tools`) puts the same
 card up before each call of those the runtime asks the engine about — on pi
-every call, on `codex` every patch, on `claude` only what Claude Code itself
+every call, on `codex` every patch, on `antigravity` every read, edit and write, on `claude` only what Claude Code itself
 would ask about: a read-only command (`ls`, `cat`, `git status`), a read or
 search inside the working folder and a fetch from a host it preapproves run
 unasked; an edit or write, any other command and a read outside the working
-folder wait. `web_search` on `codex` and `ask_user_confirm` on `claude` are
+folder wait. `web_search` on `codex` and `antigravity` and `ask_user_confirm` on `claude` are
 never asked about, so naming them there is refused at start. Such a built-in
 is not dropped where nobody can be asked; its calls are refused there.
-All of this holds on `claude` and `codex` only while the session is in a mode
+All of this holds on `antigravity` in every mode, and on `claude` and `codex` only while the session is in a mode
 that asks the engine: `runtime.session_control: true` lets a client choose a
 mode that does not, and then `runtime.confirm` and the engine's refusals
 stop applying to that session — on `codex` the allowlist of built-ins too,

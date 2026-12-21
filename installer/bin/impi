@@ -158,8 +158,9 @@ impi — manage your impi deployment
   impi escape AGENT [-- "prompt"]   that agent's pi on this host, your hands on the keys
   impi login               interactive pi model login inside the container
   impi login --copy-auth [FILE]   import pi credentials (default ~/.pi/agent/auth.json)
-  impi runtime login AGENT sign a claude or codex agent in (Claude subscription or Console; ChatGPT), inside the container
+  impi runtime login AGENT sign a claude, codex or antigravity agent in (Claude subscription or Console; ChatGPT; Google), inside the container
   impi update [--yes]      update to the newest release tag and rebuild
+  impi rebuild             build this version's images again (after a change in compose.env) and restart on them
   impi doctor              basic health checks (and your compose overlays)
   impi uninstall           stop and remove containers (keeps your data)
   impi version             wrapper / repo version
@@ -185,6 +186,15 @@ cmd_logs() {
 build_images() {
     # shellcheck disable=SC2046  # a list of services is meant to split
     compose build $(build_services)
+}
+
+# The images of the version installed, built again: what a change of a build
+# argument in compose.env (WITH_ANTIGRAVITY) takes to reach the engine.
+cmd_rebuild() {
+    build_images || die "the images did not build — the services run on the ones they had"
+    up_rebuilt || die "the rebuilt services did not start"
+    ward_reminder
+    ok "rebuilt"
 }
 
 cmd_restart() {
@@ -414,7 +424,7 @@ cmd_login() {
 }
 
 # `impi runtime login AGENT`: the agent's runtime signs in by itself — Claude
-# Code's or Codex's own login flow, in the agent's home on the data volume. It
+# Code's, Codex's or Antigravity's own login flow, in the agent's home on the data volume. It
 # prints a URL for a browser on this host and waits for the code (Codex: a
 # code to type at that URL), so it needs the terminal and no port of this host.
 cmd_runtime() {
@@ -701,6 +711,7 @@ case "${1:-}" in
     login)     shift; cmd_login "$@" ;;
     runtime)   shift; cmd_runtime "$@" ;;
     update)    shift; cmd_update "$@" ;;
+    rebuild)   shift; cmd_rebuild ;;
     doctor)    shift; cmd_doctor ;;
     uninstall) shift; cmd_uninstall ;;
     version)   printf 'impi %s (%s)\n' "${IMPI_VERSION_INSTALLED:-?}" "$IMPI_HOME" ;;

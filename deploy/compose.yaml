@@ -16,6 +16,7 @@ services:
       args:
         IMPI_UID: "${IMPI_UID:-1000}"
         IMPI_GID: "${IMPI_GID:-1000}"
+        WITH_ANTIGRAVITY: "${WITH_ANTIGRAVITY:-0}"
     image: localhost/impi:local
     restart: unless-stopped
     # The container is what the agents run in, so it is built like a box, not

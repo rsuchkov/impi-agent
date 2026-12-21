@@ -12,6 +12,7 @@ A leaf: pure filesystem calls, imported by whatever writes.
 
 import contextlib
 import os
+import secrets
 from pathlib import Path
 
 DIR_MODE = 0o700
@@ -50,6 +51,19 @@ def write_private(path: Path, text: str) -> Path:
             if (os.fstat(file.fileno()).st_mode & 0o777) != FILE_MODE:
                 os.fchmod(file.fileno(), FILE_MODE)
         file.write(text)
+    return path
+
+
+def replace_private(path: Path, text: str) -> Path:
+    """Put ``text`` at ``path``, for the owner alone, in one step: whoever
+    reads it meanwhile has the old file or the new one, never a part of either.
+    A link at ``path`` is replaced, not followed."""
+    beside = path.with_name(f".{path.name}.{secrets.token_hex(6)}")
+    try:
+        write_private(beside, text)
+        os.replace(beside, path)
+    finally:
+        beside.unlink(missing_ok=True)
     return path
 
 

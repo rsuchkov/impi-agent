@@ -4,12 +4,13 @@ the engine keeps for it (:mod:`memory`).
 
 A home per agent and per runtime, ``<root>/<agent>/<kind>/``: an agent's login
 is not another agent's, and a runtime's files are not another runtime's.
-Nothing of the engine's goes in a home; the runtime's process owns it, so under
+Nothing of the engine's goes in a home but settings a runtime takes only from
+a file there; the runtime's process owns it, so under
 confinement it is the one directory beside the conversation's memory that the
 process may write. Made on first use, for the owner alone.
 
-Beside the home, for a runtime that takes an agent's skills as a kit of
-its own, the engine keeps that kit: ``<root>/<agent>/<kind>-skills/``,
+Beside the home, for a runtime that takes an agent's skills, or the agent
+itself, as files, the engine keeps that kit: ``<root>/<agent>/<kind>-skills/``,
 the engine's to write and the process's to read — a kit may carry more
 than skills (a runtime's own hooks, say), so what the runtime loads from it
 must be the engine's alone, and under confinement it is not writable.

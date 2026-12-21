@@ -143,11 +143,10 @@ from impi.provisioning import ensure_receiver_secret
 from impi.registry import RegistryService
 from impi.runtimes import (
     ProfileBuilder,
+    acp_runtime_reports,
     auth_refresher,
     build_agent_hosts,
     build_runtime,
-    claude_report,
-    codex_report,
     fallback_lines,
     prepare_runtime_files,
     runtime_captions,
@@ -732,16 +731,11 @@ def build_app(settings: ImpiSettings) -> App:
         logger.info(fallback_line)
     for fallback_warning in fallback_warnings:
         logger.warning(fallback_warning)
-    claude_lines, claude_warnings = claude_report(settings, specs, join_running_turns=settings.join_running_turns)
-    for claude_line in claude_lines:
-        logger.info(claude_line)
-    for claude_warning in claude_warnings:
-        logger.warning(claude_warning)
-    codex_lines, codex_warnings = codex_report(settings, specs, join_running_turns=settings.join_running_turns)
-    for codex_line in codex_lines:
-        logger.info(codex_line)
-    for codex_warning in codex_warnings:
-        logger.warning(codex_warning)
+    acp_lines, acp_warnings = acp_runtime_reports(settings, specs, join_running_turns=settings.join_running_turns)
+    for acp_line in acp_lines:
+        logger.info(acp_line)
+    for acp_warning in acp_warnings:
+        logger.warning(acp_warning)
     registry = RegistryService(sessions)
     # One shared guard makes the rate limit a GLOBAL per-conversation bound (a
     # cascade spans agents, i.e. gateways).
@@ -796,7 +790,7 @@ def build_app(settings: ImpiSettings) -> App:
         unit = units_by_name.get(agent)
         return unit.flow.profile if unit is not None else None
 
-    # The runtime: both drivers behind one router, over one pool. Which driver
+    # The runtime: every driver behind one router, over one pool. Which driver
     # an agent's conversations are asked of follows the profile it runs on —
     # a reload that could not build a new one leaves it on the old — and, for
     # an agent not running, its profile as it is now; a profile to forget a

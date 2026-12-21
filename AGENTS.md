@@ -103,9 +103,9 @@ duplicate architecture here.
 
 - **Runtime-neutral core.** Everything in `crucible` is neutral unless it is
   a runtime's driver or the settings boundary: `runtimes/pi/`, `runtimes/acp/`
-  (Claude Code and Codex through their ACP adapters, and any program speaking
+  (Claude Code and Codex through their ACP adapters, Antigravity, and any program speaking
   the protocol), and the knobs in `config.py` that name the runtimes (`pi_bin`,
-  `claude_acp_bin`, `codex_acp_bin`, the `RUNTIME_*` words). What the drivers
+  `claude_acp_bin`, `codex_acp_bin`, `antigravity_bin`, the `RUNTIME_*` words). What the drivers
   share — the session pool, a turn's limits, where a conversation's memory
   lives, a process's environment and scope — is `runtimes/common/`, neutral
   like the rest; the modules that delete or move memory (`sessions_cli.py`,
@@ -113,7 +113,7 @@ duplicate architecture here.
   runtime. A neutral module names no concrete runtime, and not only in imports:
   comments, docstrings, identifiers and strings use neutral terms ("the
   runtime", "the runtime's tool extension / session / UI request"), never
-  "pi's …", never "ACP", "Claude" or "Codex", and never a driver's prefix
+  "pi's …", never "ACP", "Claude", "Codex" or "Antigravity", and never a driver's prefix
   (`Pi…`, `Acp…`, `Claude…`). A new module is neutral
   wherever it sits — the package root included; code that needs both the
   driver and a neutral layer is split, the driver's half behind a port in

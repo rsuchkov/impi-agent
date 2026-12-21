@@ -1,7 +1,7 @@
 """AcpProfile: the ACP-side runtime configuration of one agent.
 
-A profile is the agent's own directory (``SYSTEM.md``, handed to the adapter as
-the session's system prompt, and the process's working directory) plus what the
+A profile is the agent's own directory (``SYSTEM.md``, the agent's system
+prompt, and the directory it works in) plus what the
 driver bakes into a session — the adapter that runs it, the tools it may use,
 the model — and what it reads per turn. Building profiles from ``agent.yaml``
 is the job of ``crucible.profiles``; this module only defines the shape the
@@ -29,7 +29,7 @@ THINKING_UNSUPPORTED = ("off", "minimal")
 @dataclass(frozen=True)
 class AcpProfile:
     name: str
-    config_dir: Path  # the agent's own directory: SYSTEM.md, skills/, the process's cwd
+    config_dir: Path  # the agent's own directory: SYSTEM.md, skills/, where it works
     adapter: str  # which adapter runs it (``Adapter.kind``)
     # The one model provider that adapter calls (``Adapter.provider``): what a
     # model named ``provider/model`` for a conversation must be of.

@@ -104,7 +104,8 @@ The installer drops a small CLI into `~/.local/bin/impi`:
 | `impi escape <agent> [-- "prompt"]` | that agent's pi on this host, in your terminal (see below) |
 | `impi login` | pi subscription login inside the container |
 | `impi login --copy-auth [file]` | import `~/.pi/agent/auth.json` from a logged-in machine |
-| `impi runtime login <agent>` | sign a `claude` or `codex` agent in — Claude Code's or Codex's own login, kept in that agent's home on the data volume ([runtime-notes.md](runtime-notes.md#signing-in), [for Codex](runtime-notes.md#signing-in-to-codex)); in the container Codex's login asks you to type a code at the URL it prints |
+| `impi runtime login <agent>` | sign a `claude`, `codex` or `antigravity` agent in — the runtime's own login, kept in that agent's home on the data volume ([runtime-notes.md](runtime-notes.md#signing-in), [for Codex](runtime-notes.md#signing-in-to-codex), [for Antigravity](runtime-notes.md#signing-in-to-antigravity)); in the container Codex's login asks you to type a code at the URL it prints |
+| `impi rebuild` | build the installed version's images again and restart on them — after a change of a build setting in `compose.env` |
 | `impi update [--yes]` | update to the newest release tag, rebuild, restart |
 | `impi doctor` | quick health checks, and the compose overlays it merged |
 | `impi uninstall` | remove containers (volumes only after a second confirmation; `~/.impi` is kept) |
@@ -119,7 +120,7 @@ support agent runs `impi doctor`, `impi start`, `impi agent sync` or
 `impi ward unlock --from …` itself instead of asking you to, and you watch every
 call. Any agent works, not only `support`; add `-- "a prompt"` for a one-shot
 answer instead of a session. It is pi's: an agent whose `runtime.kind` is
-`claude` or `codex` has no terminal session yet, and the wrapper says so.
+`claude`, `codex` or `antigravity` has no terminal session yet, and the wrapper says so.
 
 What carries over: the profile directory (`SYSTEM.md`, its own skills, any
 pi permission policy it ships), the shared skill library, the model and the
@@ -297,3 +298,21 @@ asserts services, bootstrap, bots, config, and engine readiness.
   if it is unavailable the installer falls back to first-user signup via the
   API, then to manual web-UI instructions.
 - Logs: `$IMPI_HOME/install.log` (installer), `impi logs -f` (engine).
+
+## Antigravity in the image
+
+The engine image leaves out Google's Antigravity CLI, which an agent with
+`runtime.kind: antigravity` runs on: it is a closed binary under Google's
+terms, and adds some 355 MB. To have it, add `WITH_ANTIGRAVITY=1` to
+`compose.env` in the deployment's directory (`~/.impi` by default), then build
+the images again and restart on them:
+
+```sh
+impi rebuild
+```
+
+The build takes Google's release for the image's platform (x86-64 or arm64),
+pinned by version and checksum in `deploy/Dockerfile`. `impi rebuild` restarts
+everything built from source: with the secret store on, unlock it afterwards
+(`impi ward unlock`). Then sign an agent in
+([runtime-notes.md](runtime-notes.md#signing-in-to-antigravity)).

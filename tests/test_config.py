@@ -483,4 +483,4 @@ def test_the_default_runtime_is_one_of_the_runtimes_there_are(tmp_path: Path) ->
     # The binaries' defaults, read off the fields: a local .env may point either elsewhere.
     fields = type(settings).model_fields
     assert fields["claude_acp_bin"].default == "claude-agent-acp" and fields["pi_bin"].default == "pi"
-    assert fields["codex_acp_bin"].default == "codex-acp"
+    assert fields["codex_acp_bin"].default == "codex-acp" and fields["antigravity_bin"].default == "agy"

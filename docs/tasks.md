@@ -86,7 +86,7 @@ Three modes — two a person chooses per task, one a program opens:
 - **`prompt`** — a fresh run with no history, whose answer the scheduler posts.
   Cheaper and repeatable; use it for polls and digests that shouldn't drag the
   whole thread into the model. The prompt goes to the runtime as written: on
-  a `claude` or `codex` agent one starting with `/` is refused — with
+  an agent on any other runtime one starting with `/` is refused — with
   `runtime.session_control` on as well, since the model may have written it
   and only a person's message runs as the runtime's own command
   ([creating-agents.md](creating-agents.md#what-turning-it-on-costs)).

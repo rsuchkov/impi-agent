@@ -6,7 +6,43 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+**Breaks:**
+
+- **For an application on crucible:** an `Adapter` of your own
+  (`crucible.runtimes.acp`) says more. `clear_home(home)` is
+  `prepare_home(home, granted)`; `traits` (`SessionTraits`) is required —
+  `SessionTraits()` keeps what the driver did before — and so are
+  `fixed_environment`, `lay_out_agent`, `delete_command`, `delete_leftovers`
+  and `failure_said`, which answer empty for a runtime that needs none of them.
+  `tool_named` is now asked before the call's own `name`.
+
+**Added:**
+
+- **An agent can run on Google's Antigravity** (`runtime.kind: antigravity`),
+  through its CLI's own ACP server. `SYSTEM.md` is the whole prompt; the
+  built-ins are `read`, `edit`, `write` and `web_search`, the shell kept off;
+  the engine's tools, skills, `runtime.confirm`, confinement and memory work as
+  on the other runtimes. A project's hooks and instruction files are not
+  applied, and a session that would run Google's own agent is refused.
+  `runtime.session_control` works, and every mode still asks the engine. Each
+  agent signs in on its own (`impi runtime login <agent>`, for an agent that
+  answers its owner alone) or runs on a Gemini API key. The engine image has
+  the program only when built with `WITH_ANTIGRAVITY=1`; `ANTIGRAVITY_BIN`
+  names another ([docs/runtime-notes.md](docs/runtime-notes.md#antigravity-acp)).
+- `impi rebuild` builds the installed version's images again and restarts on
+  them, for a build setting changed in `compose.env`.
+
+**Changed:**
+
+- A turn on an ACP runtime that ends without a word after a refused call now
+  says what was refused, as one ended as cancelled already did.
+- A runtime's program installed as a lone file outside the system paths
+  (`~/.local/bin/<program>`) is readable to a confined agent alone; what lies
+  beside it, and one directory up, no longer is.
+- On every ACP runtime a call that names a file in what the engine laid out
+  beside the agent's home is refused, as one in the home is.
+- A `codex` conversation whose sign-in is gone is told so when its session is
+  resumed, instead of first losing the session it was.
 
 ## v0.72.0 — 2026-12-20
 

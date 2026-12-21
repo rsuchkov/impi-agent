@@ -85,6 +85,31 @@ RUN cd /opt/acp \
  && ln -s /opt/acp/node_modules/.bin/claude-agent-acp /usr/local/bin/claude-agent-acp \
  && ln -s /opt/acp/node_modules/.bin/codex-acp /usr/local/bin/codex-acp
 
+# Antigravity's CLI, which an agent whose runtime.kind is antigravity runs on
+# (ANTIGRAVITY_BIN) — only when asked for (WITH_ANTIGRAVITY=1): it is Google's
+# own binary, under Google's terms, and adds some 355 MB. From Google's release
+# as the ACP registry lists it, pinned by build and checksum. The program
+# replaces its own file when it finds a newer one; here it cannot, the file
+# being root's. Bump: the build and both sums from
+# https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json
+ARG WITH_ANTIGRAVITY=0
+ARG ANTIGRAVITY_BUILD=1.5.32-6473668667244544
+ARG ANTIGRAVITY_SHA256_AMD64=e27ebe5049e0dd31d5d7340ac02375e15cacc892e879050343ad2446ffb35a5b
+ARG ANTIGRAVITY_SHA256_ARM64=81645d3773b58e47a172b714110cc86ac98ff3533d60bd6169b736234817fa32
+RUN set -eu; \
+    [ "$WITH_ANTIGRAVITY" = 1 ] || exit 0; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) path=linux-x64/cli_linux_x64; sum="$ANTIGRAVITY_SHA256_AMD64" ;; \
+      arm64) path=linux-arm/cli_linux_arm64; sum="$ANTIGRAVITY_SHA256_ARM64" ;; \
+      *) echo "no Antigravity build pinned for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    python3 -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], "/tmp/agy.tgz")' \
+      "https://storage.googleapis.com/antigravity-public/antigravity-cli/${ANTIGRAVITY_BUILD}/${path}.tar.gz"; \
+    echo "${sum}  /tmp/agy.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/agy.tgz -C /tmp antigravity; \
+    install -m 0755 /tmp/antigravity /usr/local/bin/agy; \
+    rm -f /tmp/agy.tgz /tmp/antigravity
+
 # Match the host user so bind-mounted conf/ and agents/ writes stay owned by
 # the operator (rootful docker; rootless podman adds userns keep-id on top).
 # Either id may already belong to a group/user of the base image — macOS gid 20

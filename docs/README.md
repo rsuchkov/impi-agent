@@ -77,7 +77,7 @@ people. Keep them accurate to the code.
   the one-line installer, what it puts where, and the `impi` wrapper.
 - **[runtime-notes.md](runtime-notes.md)** — what the engine passes to each
   runtime and the behaviours it relies on: `pi` (provider/model resolution,
-  tools, skills), and Claude Code and Codex through their ACP adapters (the
+  tools, skills), Claude Code and Codex through their ACP adapters, and Antigravity (the
   session, the agent's home, signing in).
 - **[troubleshooting.md](troubleshooting.md)** — common issues and how to diagnose
   them (logs, reload, session cleanup, callback networking).

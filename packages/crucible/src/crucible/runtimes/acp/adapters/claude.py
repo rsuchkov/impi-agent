@@ -26,7 +26,11 @@ from acp.schema import InitialSessionConfigOption2
 
 from crucible.ports.agent import AgentSpec
 from crucible.private_files import write_private
-from crucible.runtimes.acp.adapters.base import never_asked_refusals
+from crucible.runtimes.acp.adapters.base import (
+    AgentLayout,
+    SessionTraits,
+    never_asked_refusals,
+)
 from crucible.runtimes.common.homes import keep_only, link_skills
 from crucible.runtimes.common.packages import installed_package_dir
 
@@ -195,6 +199,7 @@ class ClaudeAdapter:
     kind = KIND
     provider = PROVIDER
     asking_modes = ASKING_MODES
+    traits = SessionTraits()
 
     def __init__(self, program: str = DEFAULT_PROGRAM) -> None:
         self.program = program
@@ -209,6 +214,23 @@ class ClaudeAdapter:
         if granted.get(GRANTED_BASE_URL):
             env[BASE_URL_ENV] = granted[GRANTED_BASE_URL]
         return env
+
+    def fixed_environment(self, home: Path) -> dict[str, str]:
+        return {}  # pointed at its home by its own variable
+
+    def lay_out_agent(
+        self, kit: Path, *, prompt: str, builtins: Sequence[str], skills: Sequence[str], working_dir: Path,
+    ) -> AgentLayout | None:
+        return None  # the session carries it
+
+    def delete_command(self, session_id: str) -> list[str]:
+        return []  # session/delete
+
+    def delete_leftovers(self, home: Path, session_id: str) -> None:
+        return None
+
+    def failure_said(self, text: str) -> str:
+        return ""  # a failed model call fails the prompt
 
     def is_builtin(self, name: str) -> bool:
         return name in BUILTINS
@@ -244,7 +266,7 @@ class ClaudeAdapter:
     def additional_directories(self, skills_kit: Path | None) -> list[str]:
         return []  # the kit is a plugin, named in the session's _meta
 
-    def clear_home(self, home: Path) -> None:
+    def prepare_home(self, home: Path, granted: Mapping[str, str]) -> None:
         return None  # nothing of the home's is read (SETTING_SOURCES_OPTION)
 
     def session_meta(self, builtins: Sequence[str], skills_kit: Path | None) -> dict[str, Any]:

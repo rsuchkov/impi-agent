@@ -27,16 +27,23 @@ DEVICE_WRITABLE = ("/dev/null", "/dev/zero", "/dev/full", "/dev/tty", "/dev/ptmx
 
 def install_roots(program: str) -> list[Path]:
     """Where the runtime and node live when that is outside the system paths —
-    a developer's own install under their home, say. The directory holding the
-    package tree the program resolves into, and node's prefix."""
+    a developer's own install under their home, say. For the program: the
+    package tree it resolves into, or its own directory when that is a package,
+    or the file alone — a lone binary in ``~/.local/bin`` says nothing of what
+    lies beside it. For node: its prefix."""
     roots: list[Path] = []
-    for name in (program, "node"):
-        found = shutil.which(name)
-        if not found:
-            continue
+    found = shutil.which(program)
+    if found:
         real = Path(found).resolve()
-        package_root = next((p.parent for p in real.parents if p.name == "node_modules"), real.parent)
-        roots += [package_root, real.parent.parent]
+        package_root = next((p.parent for p in real.parents if p.name == "node_modules"), None)
+        if package_root is not None:
+            roots += [package_root, real.parent.parent]
+        else:
+            roots.append(real.parent if (real.parent / "package.json").is_file() else real)
+    node = shutil.which("node")
+    if node:
+        real = Path(node).resolve()
+        roots += [real.parent, real.parent.parent]
     return roots
 
 

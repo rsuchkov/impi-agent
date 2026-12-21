@@ -51,7 +51,7 @@ A runtime's built-in — its shell, its file edits — runs inside the runtime's
 process, so the engine cannot stand at its door; a profile can still have a
 person asked about its calls (`runtime.confirm`). The runtime holds
 the call where it can be held — pi's tool bridge in its `tool_call` hook,
-Claude Code's and Codex's own permission request — and the engine asks
+Claude Code's, Codex's and Antigravity's own permission request — and the engine asks
 through the same gate a typed tool's confirmation goes through: the same
 approvers (`TOOL_APPROVERS`, else the asker), the same expiry, the same
 "allow for…" windows on the tool in that conversation under the same
@@ -196,7 +196,31 @@ loads beside it, `AGENTS.md`, `AGENTS.override.md`, `hooks.json` and
 engine's user's own skills never reach it; the agent's
 skills reach Codex from a kit the engine lays out beside the home
 (`{DATA_DIR}/homes/<agent>/codex-skills/`), which a confined process reads and
-cannot write. The same reasoning gives a rule for every runtime on an ACP
+cannot write.
+
+An agent on `antigravity` is held the same way, with its shell off, and three
+things of its own are closed ([runtime-notes.md](runtime-notes.md#antigravity-acp)).
+It runs the commands of a project's `.agents/hooks.json` unasked, which an
+agent allowed to write could plant: its session is opened in the engine's
+directory, not the project's, which is cleared before every start and where no
+call may write. It would read the session's
+directory and use `/tmp` unasked: the engine's settings have it ask about
+every file, command and MCP call, in every mode. And told to run an agent it
+cannot find, it runs its own with every tool: the engine recognises such a
+session and refuses it. Its web search is never asked about, and is there only
+when the profile names it.
+
+One thing it does that the others do not: it writes the headers the engine's
+tools are reached with — the agent's token and the session's proof — into its
+own database of the conversation, in the agent's home. The token is new at
+every start of the engine and the proof ends with its process, so a copy left
+there, or in a backup, buys nothing. While a conversation is live its proof
+does, and the agent's other conversations share the home: a read there is
+refused whatever `runtime.tools` says, and there is no shell to go round it,
+but a process that was itself taken over could read it and call the agent's
+tools as that conversation.
+
+The same reasoning gives a rule for every runtime on an ACP
 adapter, `claude` included: no tool use may write into the runtime's own
 home, whatever the allowlist says (the log: `tool … would write into the
 runtime's own home; refused`), and a write that names no file is refused
@@ -212,10 +236,11 @@ conversation does: which transcript it goes on from, what it may do unasked.
 
 **With `runtime.session_control` on, the engine's gate stands only where the
 runtime still asks it.** The setting (off by default) lets a client put a
-`claude` or `codex` session in another of the runtime's modes and run the
+`claude`, `codex` or `antigravity` session in another of the runtime's modes and run the
 runtime's own commands ([creating-agents.md](creating-agents.md#what-turning-it-on-costs)).
 In a mode that does not ask — `acceptEdits`, `auto`, `bypassPermissions` on
-`claude`; `workspace-write`, `agent`, `agent-full-access` on `codex` — the
+`claude`; `workspace-write`, `agent`, `agent-full-access` on `codex`; none on
+`antigravity`, which asks in all of its modes — the
 runtime runs its built-ins without a permission request, so for that session
 nothing the engine decides when asked holds: `runtime.confirm`, the refusal
 of a write into the runtime's home, the refusal of a write that names no
@@ -350,7 +375,7 @@ attachments, even of the same agent — for a deployment where one agent talks
 to many people. At `agent` an agent's conversations share its files. A skill
 that needs more declares it (`runtime.confinement_read` / `confinement_write`),
 or its agent is set to `off`. See [configuration.md](configuration.md). This
-is pi's shape; a `claude` or `codex` agent's processes share its home,
+is pi's shape; a `claude`, `codex` or `antigravity` agent's processes share its home,
 transcripts and sign-in included, at every level — the paragraphs on them
 above, and the table.
 
@@ -369,7 +394,7 @@ The honest summary, for an agent that has a shell:
 | it can reach | unconfined (`off`, or no Landlock) | confined (default) | a container per agent |
 |---|---|---|---|
 | its own profile, memory, files | yes | yes — at `conversation`, its conversation's memory and files | yes, confined as well |
-| another conversation's memory, same agent | yes | no on pi; on `claude` and `codex` yes — the agent's conversations share its home, where the adapter keeps every transcript | the same |
+| another conversation's memory, same agent | yes | no on pi; on `claude`, `codex` and `antigravity` yes — the agent's conversations share its home, where the adapter keeps every transcript | the same |
 | another conversation's attachments, same agent | yes | at `agent` yes; at `conversation` no | the same |
 | a directory the agent shares (`runtime.shared_dirs`) | yes, and every other shared directory under the root | its own, at every level | its own; at `off` the whole volume |
 | another agent's profile and memory | yes | no | no |
@@ -629,7 +654,7 @@ deployment configured; the engine makes no model calls itself.
 | telemetry **content** — what the person wrote, what the agent answered, tool arguments — only with `TELEMETRY_CONTENT=text`, scrubbed of the turn's secrets and of what looks like one (a heuristic, as the log scrub is: a secret in prose or under an innocent name passes), cut at 8000 characters; tool results and the model's thinking never as fields, though an answer may quote one | the same log and collector | the collector's | the collector's retention |
 | a scheduled task's prompt, who set it, the application's note on it (`data`) | the provider, at each run (the prompt) | the inventory | until the task is removed, or thirty days after a one-off finished |
 | an MCP client's call: what was asked of the agent (as a digest), the turn's steps, and the agent's answer to it ([mcp-gateway.md](mcp-gateway.md)) | the client's model, as the call's result | the inventory (`mcp_turns`), so any replica answers a poll or a wait | ten minutes after the turn ends |
-| who said what to whom (conversation ↔ session, last user; for a `claude` or `codex` conversation the runtime's own session id and the mode a client chose) | nowhere | the inventory | until the session is deleted |
+| who said what to whom (conversation ↔ session, last user; for a `claude`, `codex` or `antigravity` conversation the runtime's own session id and the mode a client chose) | nowhere | the inventory | until the session is deleted |
 | the broker's ledger (which agent asked for which secret, the command, the decision) | nowhere | the broker's own database | until removed by hand; never holds a value |
 | people's connected accounts: tokens (sealed), and the account's id, username, name, email and the userinfo fields `CONNECTION_ACCOUNT_EXTRA__<NAME>` names (a groups claim), readable | the provider, on each call a tool makes as them | the inventory | until they disconnect, reconnect, or a 401 ends it |
 | the engine's log | stdout, whatever captures it | the container runtime's log | the runtime's rotation policy |
@@ -649,9 +674,10 @@ engine use it at every start.
 | the chat platform tokens, one per agent | `conf/.env` on the host, bind-mounted into the engine, mode 600 | the engine; an unconfined agent with `read` |
 | the gateway tokens for your programs (`WS_SERVICE_TOKEN__*`, `HTTP_CALLER_TOKEN__*`) | `conf/.env`, in the clear | as above |
 | the model provider's login | `~/.impi/pi/agent/auth.json` on the host (mode 600, directory 700), mounted into the engine as pi's home and into each agent container as that one file, read-only | read: every runtime process; written: the engine (which refreshes the login) and unconfined processes |
-| a custom endpoint's key (`LLM_API_KEY`) | `conf/.env`; passed to each runtime in its environment (a `claude` agent reads it as `ANTHROPIC_API_KEY`, a `codex` agent as `OPENAI_API_KEY`; a key Codex stored in its home is removed before each start) | every agent's runtime — or, as `AGENTS_LLM_API_KEY__<AGENT>`, that agent's alone |
+| a custom endpoint's key (`LLM_API_KEY`) | `conf/.env`; passed to each runtime in its environment (a `claude` agent reads it as `ANTHROPIC_API_KEY`, a `codex` agent as `OPENAI_API_KEY`, an `antigravity` agent as `GEMINI_API_KEY`; a key Codex stored in its home is removed before each start) | every agent's runtime — or, as `AGENTS_LLM_API_KEY__<AGENT>`, that agent's alone |
 | a `claude` agent's sign-in (a Claude subscription or Console account) | `{DATA_DIR}/homes/<agent>/claude/` on the data volume, directory 700, written by `impi runtime login <agent>`; nothing of the engine's reads it | that agent's processes; an unconfined neighbour with a shell |
 | a `codex` agent's sign-in (a ChatGPT account) | `{DATA_DIR}/homes/<agent>/codex/` on the data volume, directory 700, written by `impi runtime login <agent>`; the engine reads only `auth.json`'s `auth_mode`, to remove a stored key, and asks Codex's own `codex login status` for the start-up report | that agent's processes; an unconfined neighbour with a shell |
+| an `antigravity` agent's sign-in (a Google account) | `{DATA_DIR}/homes/<agent>/antigravity/` on the data volume, directory 700, written by `impi runtime login <agent>`, never in the desktop's keyring; the engine looks whether the file is there and does not read it | that agent's processes; an unconfined neighbour with a shell |
 | the agents' broker certificates | `~/.impi/certs`, mounted into the engine (or one each into its container) | see [secrets.md](secrets.md) |
 | the operator's broker certificate | `~/.impi/operator`, mounted into nothing an agent runs in | the operator |
 | the store's unseal key and the broker's credential | `~/.impi/ward-recovery.txt` on the host, mode 600, mounted into nothing | the operator |
@@ -682,7 +708,7 @@ decisions an operator makes.
 | explicit skills (`--no-skills` + the profile's list) | no ambient discovery; a skill's scripts run only for agents given it |
 | explicit extensions (`RUNTIME_EXTENSIONS`) | an `_extensions/<name>` loads into every agent only when the operator names it; a directory any agent with `write` can add to decides nothing |
 | server-side confirmation (`requires_confirmation`) | asked in the engine, before the tool runs; fails closed with no gate |
-| a built-in asked about (`runtime.confirm`) | held by the runtime, asked through the same gate, windows and ledger; fails closed with no gate, nobody to ask, or no tool server. On `claude`/`codex` only while the session is in a mode that asks — always, unless `runtime.session_control` lets a client choose another |
+| a built-in asked about (`runtime.confirm`) | held by the runtime, asked through the same gate, windows and ledger; fails closed with no gate, nobody to ask, or no tool server. On `antigravity` in every mode; on `claude`/`codex` only while the session is in a mode that asks — always, unless `runtime.session_control` lets a client choose another |
 | per-agent token + per-session proof | a call names an agent and proves a conversation; constant-time checks; a call naming no session is refused |
 | which agents a conversation may ask (`Entitlement.agents`) | the application names, per person, the agents a conversation may hand a task to; an agent outside the list does not exist for that turn — `list_agents` leaves it out and asking it is refused as asking an agent that does not run here — so a team's agent answers its team alone, and its words and model never reach anyone else. `None` leaves the agent's profile (`trusted_agents`, the roster) to decide |
 | a tool's confirmation is addressed to the person who asked | a stranger who talked the model into a call in a shared channel cannot approve it; `TOOL_APPROVERS` names people instead. Where other people read, the card is shown to the asker alone (an ephemeral post, on Slack and Mattermost, on the gateway they spoke through): the call's arguments — what the model wants to do with the person's rights — are not put in front of the room; a copy on another gateway, and a Mattermost bot without `create_post_ephemeral`, still get it in the open, the latter with a warning in the log |
@@ -707,7 +733,7 @@ decisions an operator makes.
 | decision | default | when to change it |
 |---|---|---|
 | a shell (`bash`, `read`) in an agent's allowlist | the profile's choice | give it only to agents whose input you trust, or isolate them — or have a person asked about its calls (`runtime.confirm: [bash]`; on `claude`, a command Claude Code judges read-only runs unasked) |
-| a client choosing a `claude`/`codex` agent's session mode and running its runtime's commands (`runtime.session_control`) | off | an agent on a personal machine or behind a client you trust — in a mode that does not ask, `runtime.confirm` and the home and no-file refusals stop holding for that session (on `codex` the allowlist too, for writes), only confinement does; read [the cost](creating-agents.md#what-turning-it-on-costs) first |
+| a client choosing a `claude`/`codex`/`antigravity` agent's session mode and running its runtime's commands (`runtime.session_control`) | off | an agent on a personal machine or behind a client you trust — in a mode that does not ask, `runtime.confirm` and the home and no-file refusals stop holding for that session (on `codex` the allowlist too, for writes), only confinement does; read [the cost](creating-agents.md#what-turning-it-on-costs) first |
 | a ws service's tool output (`WS_SERVICE_TOOL_OUTPUT__<NAME>`) | off | a client that shows what a command printed or a file changed, run by people who may see what the agent's tools return |
 | [confinement](configuration.md) (`RUNTIME_CONFINEMENT`, `runtime.confinement`) | `conversation`; `support` `off` | `agent` when an agent's conversations must share files; `off` only for an agent you trust with everything its user can reach |
 | [a container per agent](agent-containers.md) | off | more than one agent, and not all of them equally trusted |
@@ -770,8 +796,17 @@ Things the design does not solve, stated so nobody relies on them by accident.
   subagents of its own and has no setting to stop it; their writes are
   answered from the agent's allowlist like the agent's own, and they run in
   the same process and home, under the same confinement.
+- **An `antigravity` agent's live session proofs are in its home**, where the
+  program itself writes them; its other conversations' processes could read
+  them, though not through a tool of the model's.
+- **An `antigravity` agent keeps one tool no list removes.** `manage_task`
+  lists and stops background tasks of its own conversation; with the shell off
+  there are none. The version whose behaviour was checked is the pinned one:
+  after a bump, check again that hooks, the ask rules and the refusal of its
+  own agent hold.
 - **`runtime.session_control` takes the gate away in a mode that does not
-  ask.** With the setting on, a `claude` or `codex` session a client put in
+  ask.** On `antigravity` every mode asks, so there only the runtime's commands
+  are the cost. With the setting on, a `claude` or `codex` session a client put in
   such a mode runs its built-ins without the engine being asked — no
   `runtime.confirm`, no refusal of a write into the home or of one naming no
   file, and on `codex` no allowlist for writes (its patch tool is always

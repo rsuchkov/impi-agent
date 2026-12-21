@@ -6,8 +6,9 @@ environment its account and settings live in, the names of its built-in tools,
 the options a session takes — is an ``Adapter`` here; the driver itself knows
 only the protocol."""
 
+from crucible.runtimes.acp.adapters.antigravity import AntigravityAdapter
 from crucible.runtimes.acp.adapters.base import Adapter
 from crucible.runtimes.acp.adapters.claude import ClaudeAdapter
 from crucible.runtimes.acp.adapters.codex import CodexAdapter
 
-__all__ = ["Adapter", "ClaudeAdapter", "CodexAdapter"]
+__all__ = ["Adapter", "AntigravityAdapter", "ClaudeAdapter", "CodexAdapter"]

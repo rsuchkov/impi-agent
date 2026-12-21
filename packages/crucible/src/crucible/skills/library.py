@@ -71,7 +71,7 @@ class SkillLibrary:
     def read(path: Path) -> Skill:
         """Parse one skill directory."""
         path = Path(path)
-        meta = _front_matter(path / SKILL_FILE)
+        meta = read_front_matter(path / SKILL_FILE)
         # The DIRECTORY is the identity: that is what an agent references and what
         # the runtime is handed. A front-matter name that disagrees (skills get
         # renamed on install) would otherwise make the same skill answer to two
@@ -102,7 +102,7 @@ class SkillLibrary:
         )
 
 
-def _front_matter(skill_file: Path) -> dict:
+def read_front_matter(skill_file: Path) -> dict:
     """The YAML block fenced by --- at the top of SKILL.md. A skill without one
     is not a skill: the description is what tells an agent when to reach for it."""
     try:

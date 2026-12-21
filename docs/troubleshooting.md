@@ -72,6 +72,35 @@ An agent with `runtime.kind: claude` runs on Claude Code through its ACP adapter
   engine's process for now. The token is what `impi agent sync` wrote when the
   agent had a container on pi; nothing removes it when the agent moves.
 
+## An `antigravity` agent does not start, is not signed in, or fails every turn
+
+An agent with `runtime.kind: antigravity` runs on Google's Antigravity CLI
+([runtime-notes.md](runtime-notes.md#antigravity-acp)).
+
+- `runtime antigravity: agy is not installed, or not on PATH (ANTIGRAVITY_BIN) —
+  <agents> will not answer` — the engine image has it only when built with it:
+  set `WITH_ANTIGRAVITY=1` in `compose.env` and run `impi rebuild`
+  ([installation.md](installation.md#antigravity-in-the-image)). A source
+  checkout needs `agy` on `PATH`, or `ANTIGRAVITY_BIN` pointed at it.
+- `runtime.tools 'bash' has no tool on this runtime: the engine keeps
+  Antigravity's shell off …`, `skills need 'read' in runtime.tools on this
+  runtime …`, `runtime.system_prompt 'append' is not available on this runtime
+  …` — the profile asks for what it cannot do; the message says what to change.
+- `<name> is not signed in — run: impi runtime login <name> …` — sign it in, or
+  hand it a Gemini API key.
+- `the runtime refused model '<name>'` or `the runtime refused thought_level
+  '<level>'` — `agy models` lists the names; each model has its own levels.
+- `the runtime did not take the agent it was given (…); it would have run its
+  own, with every tool it has` — the engine refused the session. Seen with a
+  version of `agy` other than the pinned one: go back to that one. `(it listed
+  no commands to tell by)` can also be a start that took too long: try again.
+- `agent <name>: session <id> was not deleted: …` — a copy of a conversation
+  stays in the agent's home; nothing else depends on it, and it can be removed
+  by hand (`agy conversations clean --yes <id>`, with that home as `HOME`).
+- It has no container and no `impi escape`, as a `claude` agent has none.
+- `the model call failed: …` — Google's own words: a quota, a key it does not
+  take, a filter.
+
 ## A `codex` agent does not start, is not signed in, or fails every turn
 
 An agent with `runtime.kind: codex` runs on OpenAI's Codex through its ACP
@@ -265,7 +294,7 @@ started, and the fix is a deployment one rather than a model one:
 - **the agents' profiles cannot be read** — from `impi sessions delete` or
   `purge-idle`: an `agent.yaml` does not parse, or `AGENTS_PATH` is wrong. The
   command goes on and forgets each conversation's memory as files under
-  `{DATA_DIR}/sessions`; a `claude` or `codex` agent's adapter session and memory kept
+  `{DATA_DIR}/sessions`; a `claude`, `codex` or `antigravity` agent's adapter session and memory kept
   in an agent's own container are left. Fix the profile and run it again to
   have those forgotten too.
 
@@ -298,7 +327,8 @@ to a denial. Check, in order:
 ## A built-in waits for a yes, or is refused (`runtime.confirm`)
 
 A built-in named in the profile's `runtime.confirm` puts a card up before
-each call the runtime asks about — on `pi` every call, on `codex` every
+each call the runtime asks about — on `pi` every call, on `antigravity` every `read`, `edit` and
+`write`, on `codex` every
 patch, on `claude` the calls Claude Code itself would ask about
 ([creating-agents.md](creating-agents.md#asking-before-a-built-in-runs-runtimeconfirm)).
 The log says `agent <name>: tool <tool>: asked, <outcome>` (`claude`,
@@ -313,13 +343,13 @@ outcome one of `allowed`, `denied`, `unanswered`, `no_approver`,
   names '<name>', which runtime.tools does not …` — add it to `tools` too.
 - The agent is refused at start with `runtime.confirm '<name>' is never asked
   about on this runtime: …` — the runtime runs that built-in without asking
-  the engine, so no card could stand before it: `web_search` on `codex`
+  the engine, so no card could stand before it: `web_search` on `antigravity` and `codex`
   (Codex runs its web search at OpenAI's side), `ask_user_confirm` on
   `claude` (the question reaches the person as a form). Take it out of
   `confirm`, or out of `tools`. Until then the agent does not start (the
   reason is in `impi health` too), and a reload keeps the profile that ran.
 - `agent <name>: tool <tool>: the runtime offers no way to allow it once;
-  refused unasked` (`claude`, `codex`) — the adapter's permission request had
+  refused unasked` (any runtime but `pi`) — the adapter's permission request had
   no "allow once" option; a person's yes is never answered "always", so the
   call was refused and the turn ends with `I stopped here: "<title>" needs a
   person's yes, and the runtime offered no way to allow it just once.`
@@ -403,7 +433,7 @@ back in mode …`) comes beside it.
 ## A `/command` from a chat did nothing
 
 With `runtime.session_control` on, a person's message that starts with `/`
-goes to a `claude` or `codex` agent as the runtime's command — but only if
+goes to a `claude`, `codex` or `antigravity` agent as the runtime's command — but only if
 it reaches the engine. Slack and Mattermost take such a message as their own
 slash command: one they do not know they answer themselves and never
 deliver, and `/status` may be the
@@ -573,7 +603,7 @@ Details: [creating-agents.md](creating-agents.md) "Tables and charts".
   application entitled this conversation to fewer tools.
 - The whole typed-tool server is off if `TOOL_ENABLED=false`.
 - Skills need `read` + `bash` in `runtime.tools` to run on `pi` and `claude`;
-  on `codex` neither (both are refused there — Codex hands the model the
+  on `antigravity` `read` alone, on `codex` neither (both are refused there — Codex hands the model the
   skill, and its scripts have no shell).
 
 ## "Permission denied" inside an agent
@@ -728,7 +758,7 @@ sweeps any orphaned `pi` processes left by a previous hard kill.
 
 The inventory maps conversations to runtime session ids (it is inventory, not
 the source of truth — the runtime's own memory is: `pi`'s files under
-`{DATA_DIR}/sessions/<agent>/`, a `claude` or `codex` agent's session in the
+`{DATA_DIR}/sessions/<agent>/`, a `claude`, `codex` or `antigravity` agent's session in the
 adapter's home, with the engine's note of it on the conversation's record in
 the inventory; a
 deployment from before v0.62.0 finds its `pi-sessions/` moved there at the

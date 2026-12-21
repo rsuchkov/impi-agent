@@ -1,6 +1,6 @@
 """ACP driver: runs an agent on any runtime that speaks the Agent Client
 Protocol over stdio — Claude Code through ``claude-agent-acp`` and Codex
-through ``codex-acp`` today.
+through ``codex-acp``, Antigravity by its own ``agy acp``.
 
 Layers: adapters (what one program needs that the protocol does not say) ->
 session (one conversation's ACP session: the handshake,
@@ -11,7 +11,12 @@ server, the session told where and handed the agent's token and its own proof
 permission the adapter asks (``permissions``).
 """
 
-from crucible.runtimes.acp.adapters import Adapter, ClaudeAdapter, CodexAdapter
+from crucible.runtimes.acp.adapters import (
+    Adapter,
+    AntigravityAdapter,
+    ClaudeAdapter,
+    CodexAdapter,
+)
 from crucible.runtimes.acp.errors import (
     AcpError,
     AcpProcessError,
@@ -46,6 +51,7 @@ __all__ = [
     "AcpTimeout",
     "AcpUnavailable",
     "Adapter",
+    "AntigravityAdapter",
     "ClaudeAdapter",
     "CodexAdapter",
     "build_acp_profile",
