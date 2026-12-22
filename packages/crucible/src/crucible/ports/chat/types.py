@@ -29,6 +29,8 @@ COMMAND_ACK_TEXT = "Working on it — the answer will appear in this conversatio
 AGENT_UNAVAILABLE_TEXT = "The agent is currently unavailable."
 NOT_AN_APPROVER_TEXT = "Only an approver can answer that request."
 BUTTONS_RETIRED_TEXT = "These buttons are no longer active."
+# The click could not be passed on to where the question waits; it may still.
+CLICK_UNREACHABLE_TEXT = "That click did not get through just now — press the button again."
 # A click on a card its platform could not retire — one shown to one person
 # alone, left as it was when the question closed: the click is what tells
 # them, and what to do next.

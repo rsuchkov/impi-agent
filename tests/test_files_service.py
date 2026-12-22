@@ -15,10 +15,10 @@ MB = 1024 * 1024
 
 
 def _service(
-    store: SqlStore, chat: FakeChat, roots: tuple[Path, ...], *, max_bytes: int = MB, places=None
+    store: SqlStore, chat: FakeChat, roots: tuple[Path, ...], *, max_bytes: int = MB, turns=None
 ) -> ChatFileService:
     return ChatFileService(
-        presence_of(chat), store, {"assistant": roots}, max_bytes=max_bytes, places=places
+        presence_of(chat), store, {"assistant": roots}, max_bytes=max_bytes, turns=turns
     )
 
 
@@ -154,7 +154,7 @@ async def test_more_files_than_one_message_can_carry_is_refused(tmp_path: Path) 
         await store.close()
 
 
-def test_default_roots_are_the_profile_its_attachments_and_tmp(tmp_path: Path) -> None:
+def test_default_roots_are_the_profile_and_its_attachments_and_not_tmp(tmp_path: Path) -> None:
     profile = tmp_path / "agents" / "assistant"
     profile.mkdir(parents=True)
     attachments = tmp_path / "data" / "attachments" / "assistant"
@@ -164,7 +164,7 @@ def test_default_roots_are_the_profile_its_attachments_and_tmp(tmp_path: Path) -
 
     assert profile.resolve() in roots
     assert attachments.resolve() in roots
-    assert len(roots) == 3  # ...plus the system temp directory
+    assert len(roots) == 2  # not the system temp directory: every process shares it
 
 
 async def test_a_file_lands_in_the_thread_a_direct_message_is_answered_in(tmp_path: Path) -> None:
@@ -177,11 +177,65 @@ async def test_a_file_lands_in_the_thread_a_direct_message_is_answered_in(tmp_pa
         record, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM, gateway="mattermost")
         chart = tmp_path / "chart.png"
         chart.write_bytes(b"PNGDATA")
-        svc = _service(store, chat, (tmp_path,), places=turns)
+        svc = _service(store, chat, (tmp_path,), turns=turns)
         async with turns.bind(record.runtime_session_id, None, place=TurnPlace("mattermost", "p1")):
             await svc.send("assistant", record.runtime_session_id, [str(chart)])
         assert chat.posted_files[0][0].thread_root_id == "p1"
         await svc.send("assistant", record.runtime_session_id, [str(chart)])  # between turns: the DM's top
         assert chat.posted_files[1][0].thread_root_id == ""
+    finally:
+        await store.close()
+
+
+async def test_a_file_of_another_conversation_of_the_agents_is_not_sent(tmp_path: Path) -> None:
+    """One agent, many people: a path under the agent's attachment tree goes
+    only from this conversation's directory, or the tree's top."""
+    from crucible.ports.conversation import SessionConversation
+
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    chat = FakeChat()
+    tree = tmp_path / "attachments" / "assistant"
+    mine, theirs = tree / "dm1", tree / "dm2"
+    for directory in (mine, theirs):
+        directory.mkdir(parents=True)
+        (directory / "report.pdf").write_bytes(b"PDF")
+    (tree / "made.csv").write_text("a,b")
+
+    async def conversations(agent: str, runtime_session_id: str) -> SessionConversation:
+        return SessionConversation(channel_id="dm1", user_id="u1", files_dir=mine)
+
+    try:
+        record, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM, gateway="mattermost")
+        svc = ChatFileService(
+            presence_of(chat), store, {"assistant": (tree,)}, max_bytes=1000,
+            attachments_dir_of=lambda agent: tmp_path / "attachments" / agent, conversations=conversations,
+        )
+        assert await svc.send("assistant", record.runtime_session_id, [str(mine / "report.pdf")]) == ["report.pdf"]
+        assert await svc.send("assistant", record.runtime_session_id, [str(tree / "made.csv")]) == ["made.csv"]
+        with pytest.raises(FileError, match="another conversation's"):
+            await svc.send("assistant", record.runtime_session_id, [str(theirs / "report.pdf")])
+    finally:
+        await store.close()
+
+
+async def test_a_file_in_the_folder_the_turn_works_in_may_be_sent_during_that_turn(tmp_path: Path) -> None:
+    from crucible.ports.turn import TurnPlace, TurnScope
+    from crucible.turns import TurnRegistry
+
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    chat, turns = FakeChat(), TurnRegistry()
+    folder = tmp_path / "project"
+    folder.mkdir()
+    (folder / "build.log").write_text("ok")
+    profile = tmp_path / "agents" / "assistant"
+    profile.mkdir(parents=True)
+    try:
+        record, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM, gateway="mattermost")
+        svc = _service(store, chat, (profile,), turns=turns)
+        scope = TurnScope(turn_id="t1", cwd=str(folder))
+        async with turns.bind(record.runtime_session_id, scope, place=TurnPlace("mattermost")):
+            assert await svc.send("assistant", record.runtime_session_id, [str(folder / "build.log")]) == ["build.log"]
+        with pytest.raises(FileError, match="outside the directories"):
+            await svc.send("assistant", record.runtime_session_id, [str(folder / "build.log")])  # the turn is over
     finally:
         await store.close()

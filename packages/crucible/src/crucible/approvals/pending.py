@@ -49,6 +49,9 @@ class ApprovalOutcome(Enum):
     RESOLVED = auto()  # the answer was accepted and the caller is unblocked
     NOT_MINE = auto()  # no such pending request (try the other click handlers)
     NOT_ALLOWED = auto()  # a live request, but this user may not answer it
+    # The replica that holds the request did not answer when the click was
+    # passed on to it: the request may still wait, so its card stays live.
+    UNREACHABLE = auto()
 
 
 @dataclass

@@ -495,6 +495,14 @@ def test_models_a_conversation_may_run_on_and_the_tools_by_credential(tmp_path: 
             spec_of(body, name=f"bad{n}")
 
 
+def test_a_gateway_the_application_builds_may_be_named_once_it_is_said(tmp_path: Path) -> None:
+    _write_agent(tmp_path, "assistant", "name: assistant\nrole: r\nruntime:\n  tools: [read, bash]\n  tools_by_gateway:\n    kiosk: [read]\n")
+    with pytest.raises(ProfileError, match="a gateway is one of"):
+        FsProfileStore(tmp_path, library=None).get("assistant")
+    spec = FsProfileStore(tmp_path, library=None, app_gateways=("kiosk",)).get("assistant")
+    assert spec.tools_on("kiosk") == ("read",) and spec.tools_on("slack") is None
+
+
 def test_tools_by_gateway_narrows_the_agents_list_per_gateway_and_never_widens_it(tmp_path: Path) -> None:
     """A gateway named in the map gets its list, one not named gets the agent's
     whole; a name the agent's list lacks is a profile error, as is a gateway

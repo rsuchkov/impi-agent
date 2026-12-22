@@ -164,6 +164,9 @@ class TurnScope:
     # gate and the asking tools leave, read by whoever started the turn once
     # it is over.
     awaiting: list[Awaiting] = field(default_factory=list, compare=False)
+    # The folder the turn works in, when its caller named one
+    # (``IncomingMessage.cwd``): a tool that sends a file may send from it.
+    cwd: str = ""
 
     def flag(self, code: str) -> None:
         """Leave a note for whoever started the turn."""

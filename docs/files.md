@@ -94,11 +94,19 @@ symlink can't lead out of them:
   attachment directory it was sent things in, and where it should write anything
   it means to send back. At the default [confinement](configuration.md) level,
   `conversation`, that is the conversation's own directory, and the only one of
-  the agent's attachment directories the process can reach;
-- the **system temp directory** — where a turn's scratch output naturally lands.
-  Dropped when the agents have [containers of their own](agent-containers.md):
-  the temp directory is then not one place but two, and honouring a path into it
-  would mean sending whatever the ENGINE happens to have there.
+  the agent's attachment directories the process can reach. Whatever the level,
+  a call sends only from **its own conversation's** directory, or from
+  directly in the agent's attachment directory — its `AGENT_FILES_DIR` at the
+  `agent` and `off` levels — not from a folder under it, which is a
+  conversation's: one agent talks to many people, and a path into another
+  conversation's directory is refused ("a file of another conversation's");
+- the **folder the turn works in**, when the client named one (`cwd` on
+  [http](http-gateway.md) or [ws](ws-gateway.md)) — for that turn only.
+
+Not the system temp directory: every process on the machine shares it, so a
+path into it could send what another conversation, or the engine, left there.
+An agent that wrote a file to `/tmp` to send it writes it to
+`$AGENT_FILES_DIR` instead.
 
 Anything else is refused with a message the agent can act on ("outside the
 directories you may send from"), as are a missing file and one over

@@ -6,7 +6,67 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+**Breaks:**
+
+- **`send_file` and a task's files no longer go from `/tmp`, nor from another
+  conversation's directory.** An agent sends from its profile directory, its
+  conversation's own attachment directory (`$AGENT_FILES_DIR`) and, for one
+  turn, the folder a client named for it (`cwd`). Every process shares the
+  system temp directory, and one agent talks to many people: a path was enough
+  to send what another conversation left there. An agent or a skill that wrote
+  to `/tmp` to send the file writes to `$AGENT_FILES_DIR` instead
+  ([docs/files.md](docs/files.md)). For an application on crucible:
+  `default_roots()` takes no `include_temp`, and `ChatFileService` takes
+  `turns=` (a `SessionTurns`) in place of `places=`, plus `attachments_dir_of=`
+  and `conversations=`, without which the attachment tree is not kept to the
+  call's conversation; `EngineDelegationService` takes `conversation_dir=`
+  for the same. At the `agent` and `off` confinement levels, where
+  `$AGENT_FILES_DIR` is the agent's whole attachment tree, a file goes from
+  directly in it, not from a folder under it: those are conversations'.
+- **`ConversationProfiles.build()` takes `gateway=`** (keyword, `""` when
+  unknown): the conversation's gateway, so the profile tells it only of the
+  tools that gateway can carry out. An application's own `ConversationProfiles`
+  accepts it — and is now asked on every turn, with an empty `Entitlement()`
+  when the application gave none.
+
+**Added:**
+
+- **An application can judge an answer before it is posted**
+  (`AgentFlow(answer_judge=)`, `crucible.ports.answer_judge`): let it go,
+  have the model write it again for a reason the application gives (up to
+  twice, then it is held back), or put a text of its own in its place and, if
+  it gives one, a text for the person who asked alone, where the gateway can
+  reach one. While one is set, a followed turn's text and reasoning deltas are
+  not sent, and a stopped turn posts only what the judge lets go; each writing
+  judged is an `AnswerJudged` telemetry event. None by default; `impi` sets
+  none ([docs/building-an-app.md](docs/building-an-app.md)).
+- A `notice` a ws service gets for one person alone (a sign-in link, an
+  answer held back for them) carries `for_user_id`: a conversation there may be
+  a room, and the service shows it to that person only.
+- A tool reads the folder its turn works in, when a client named one
+  (`TurnScope.cwd`).
+- **A gateway an application builds itself can be named** (`APP_GATEWAYS`):
+  once said, a profile's `runtime.tools_by_gateway` and
+  `TOOL_MAX_GRANT_S_BY_GATEWAY` take its word, which they refused as a typo
+  before.
+
+**Fixed:**
+
+- A conversation on one of an agent's gateways is no longer told of tools that
+  gateway cannot carry out (a widget on `http`, say) — the model reached for
+  them and was refused at the call.
+- A click on a tool's confirmation card, forwarded to the replica that holds
+  the question, which is alive but did not answer, no longer reads "no longer
+  active": the card stays live and the person is told to press again (outcome
+  `unreachable` on http and ws; `ApprovalOutcome.UNREACHABLE` from
+  `resolve_approval`, which an application's own click handling keeps the card
+  for).
+- A turn that ran its model again — an answer off its schema asked once more
+  — counts the usage and the calls of both runs, not the last one's alone.
+- On `pi`, a conversation given a narrower list of tools by its entitlement
+  keeps the tools of an MCP server its profile names by pattern
+  (`mcp__<server>__*`) and the entitlement grants by name; they were dropped.
+  The ACP runtimes narrow the same way.
 
 ## v0.74.0 — 2026-12-21
 

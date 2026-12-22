@@ -343,7 +343,7 @@ def _cmd_agent_list(args: argparse.Namespace) -> int:
         # the same profiles the engine does.
         store = FsProfileStore(
             agents_dir, library=_library(args).path_if_present,
-            app_secret_prefixes=ImpiSettings.APP_SECRET_PREFIXES,
+            app_secret_prefixes=ImpiSettings.APP_SECRET_PREFIXES, app_gateways=settings.app_gateway_kinds(),
             runtimes=RUNTIME_KINDS, default_runtime=settings.default_runtime,
         )
     except ProfileError as exc:
@@ -390,7 +390,7 @@ def _cmd_agent_render(args: argparse.Namespace) -> int:
         # the same profiles the engine does.
         store = FsProfileStore(
             agents_dir, library=_library(args).path_if_present,
-            app_secret_prefixes=ImpiSettings.APP_SECRET_PREFIXES,
+            app_secret_prefixes=ImpiSettings.APP_SECRET_PREFIXES, app_gateways=settings.app_gateway_kinds(),
             runtimes=RUNTIME_KINDS, default_runtime=settings.default_runtime,
         )
     except ProfileError as exc:

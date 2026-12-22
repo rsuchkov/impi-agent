@@ -20,6 +20,7 @@ from crucible.ports.agent.runtime import MODEL_PROXY_ENV
 from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S, SYSTEM_PROMPT_OVERRIDE
 from crucible.ports.tool_service import ToolDoor
 from crucible.runtimes.acp.adapters import Adapter
+from crucible.runtimes.common.narrowing import kept_tools
 
 # Thinking levels the port names that this runtime has no setting for: its
 # effort starts at low, and "off" would promise what the model does not do.
@@ -184,8 +185,7 @@ def narrow_acp_profile(
             raise ValueError(f"model {model!r}: this runtime calls {base.provider} alone")
         base = dataclasses.replace(base, model=name)
     if tools is not None:
-        allowed = set(tools)
-        base = dataclasses.replace(base, tools=tuple(t for t in base.tools if t in allowed))
+        base = dataclasses.replace(base, tools=kept_tools(base.tools, tuple(tools)))
     if instructions:
         appended = "\n\n".join(part for part in (base.append_system_prompt, instructions) if part)
         base = dataclasses.replace(base, append_system_prompt=appended)

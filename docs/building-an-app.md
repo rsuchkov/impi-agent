@@ -1096,7 +1096,7 @@ credential, is another user's credential.
   refuses pickling), hand `AgentFlow(..., turns=TurnRegistry())`,
   `build_runner(..., turns=<the same registry>)` (and `build_server(..., turns=)`, for the model proxy) and
   `InteractionWiring(..., turns=<the same registry>)` (and
-  `ChatFileService(places=)` and `EngineDelegationService(turns=)`); the flow binds the scope to the conversation's
+  `ChatFileService(turns=)` and `EngineDelegationService(turns=)`); the flow binds the scope to the conversation's
   session for exactly the turn, and a tool reads
   `ctx.turn` or `ctx.require_secret("cookie")` — a `ToolError` that tells the
   model to stop when there is none. `scope.flag("session_expired")` is how a
@@ -1301,13 +1301,47 @@ credential, is another user's credential.
   has the same switch (`HttpHub(join_running_turns=True)`,
   [http-gateway.md](http-gateway.md)); `impi` reads `JOIN_RUNNING_TURNS` for
   both. Off by default.
+- **A gateway of the application's own.** A gateway the application builds
+  (a chat of its own, a kiosk) has a kind of its own — a lowercase letter, then
+  letters, digits, `-` and `_`, and not one of the engine's. Say it in
+  `Settings.app_gateways` (`APP_GATEWAYS`, CSV, checked as the settings load):
+  only then may a profile name it in `runtime.tools_by_gateway`, and
+  `TOOL_MAX_GRANT_S_BY_GATEWAY` key it; an unsaid kind there is still a typo,
+  refused at load. Pass `settings.app_gateway_kinds()` to
+  `FsProfileStore(app_gateways=)`.
+- **An answer judged before it is posted.** `AgentFlow(answer_judge=)` takes
+  an `AnswerJudge` (`crucible.ports.answer_judge`): its `judge(audience, text,
+  rewrite)` is asked of every answer a turn would post — who will read it
+  (`AnswerAudience`: the agent, the gateway, the conversation, its `kind`,
+  whether it is `direct` — only the person and the agent read it — and who
+  asked), what it says, and which writing it is (0 for the first). `Pass`
+  lets it go; `Revise(reason)` has the model write it again in the same
+  session, the reason told as the application's (not a person's), up to
+  `max_rewrites` times (`DEFAULT_MAX_REWRITES`, 2), after which the answer is
+  held back with `WITHHELD_TEXT`; `Withhold(text, private=)` posts `text` in
+  its place and, when the application gives one, `private` to the person who
+  asked alone, where the gateway can reach one (`WhisperedNotices`: an
+  ephemeral post on Slack and Mattermost, the asker's journal on http, a
+  `notice` with `for_user_id` on ws) — where it cannot, `private` is not sent.
+  A judge that raises, or answers anything but those three, holds the answer
+  back. While a judge is set, the text and reasoning deltas of a followed turn
+  are not sent (the answer could not be judged after a client read it); the
+  steps, the model's remarks between its calls and a built-in tool's output go
+  as they go. An answer the model gave mid-turn (`Answered`) is judged too,
+  and held back rather than rewritten; a turn the person stops posts only
+  what the judge lets go. `run_turn` on http answers with what was posted, and
+  so do the telemetry and `after_turn`; the usage of every writing counts.
+  Each writing judged is an `AnswerJudged` telemetry event. None by default:
+  every answer goes as it is.
 - **One agent, several gateways.** Build one `AgentFlow` and one
   `MessageCoalescer` per agent and hand every gateway's `create_gateway` the
   same coalescer; register the agent's presence as `AgentSink(sink,
   gateways={kind: chat}, default=kind)`. Enrol the agent once per gateway
   (`ToolWiring.enroll(..., gateway=kind)`): the token is the agent's, the
   admin client and the capabilities are the gateway's, and the server checks
-  the conversation's own gateway on every call. Log every gateway in and give
+  the conversation's own gateway on every call — and a conversation is told
+  only of the tools its gateway can carry out (`ConversationProfiles.build(...,
+  gateway=)`), so a model there does not reach for a widget it would be refused. Log every gateway in and give
   the flow each identity (`add_identity`). When a thread in one chat and a
   dialog in another are one conversation to the person, say so with a
   `ConversationKey` (`ports.chat.keying`) given to the flow, the coalescer and

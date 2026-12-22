@@ -1,6 +1,7 @@
 """Gateway port: one agent's connection to one chat platform."""
 
-from collections.abc import Collection, Mapping
+import re
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -60,6 +61,34 @@ GATEWAY_DELEGATION = "delegation"
 # turn there runs as the person, with the asker's secrets and connections it was
 # told to hand over, and its cards go to the asker's conversation.
 GATEWAY_TRUSTED_DELEGATION = "trusted-delegation"
+
+
+# What an application's own gateway may be called: a lowercase word.
+_APP_GATEWAY_KIND = re.compile(r"[a-z][a-z0-9_-]*")
+
+
+def nameable_gateway_kinds(app_gateways: Iterable[str] = ()) -> tuple[str, ...]:
+    """Every gateway kind a profile or a setting may name: the engine's
+    gateways, its two doors for handed-on tasks, and the gateways an
+    application builds of its own (``app_gateways``, checked by
+    ``check_app_gateway_kinds``)."""
+    return (*GATEWAY_KINDS, GATEWAY_DELEGATION, GATEWAY_TRUSTED_DELEGATION, *app_gateways)
+
+
+def check_app_gateway_kinds(kinds: Iterable[str]) -> tuple[str, ...]:
+    """The kinds of an application's own gateways, each once; ValueError for
+    one that is not a lowercase word starting with a letter, or is one of the
+    engine's already."""
+    checked: list[str] = []
+    for kind in kinds:
+        if not _APP_GATEWAY_KIND.fullmatch(kind):
+            raise ValueError(f"{kind!r} is not a gateway kind (a lowercase letter, then letters, digits, '-' and '_')")
+        if kind in nameable_gateway_kinds():
+            raise ValueError(f"{kind!r} is a gateway of the engine's own already")
+        if kind not in checked:
+            checked.append(kind)
+    return tuple(checked)
+
 
 # Where a chat gateway answers a top-level direct message: at the top of the DM,
 # or in a thread under the person's message. The conversation is the DM either way.

@@ -76,14 +76,14 @@ class EntitledProfiles:
         self._warned_deferred: set[tuple[str, str]] = set()  # (agent, entry) said once in the log
 
     def build(
-        self, agent: str, profile: AgentProfile, entitlement: Entitlement, runtime_session_id: str
+        self, agent: str, profile: AgentProfile, entitlement: Entitlement, runtime_session_id: str, *, gateway: str = "",
     ) -> ConversationProfile:
         spec = self._spec_of(agent) if self._spec_of is not None else None
         option = self._model_option(agent, spec, entitlement)
         if spec is not None and (by_credential := spec.tools_with(option.credential)) is not None:
             # The tools both allow; the rest of the answer — the model among it — stays.
             entitlement = replace(entitlement, tools=shared_entitlement([entitlement, Entitlement(tools=by_credential)]).tools)
-        env = self._tools.session_env(agent, runtime_session_id, entitlement.tools)
+        env = self._tools.session_env(agent, runtime_session_id, entitlement.tools, gateway=gateway)
         if credential_kind(option.credential) == CREDENTIAL_CONNECTION:
             # The process calls the model through the engine, which signs the
             # call with the person's account; without the proxy the process

@@ -6,6 +6,7 @@ import zlib
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -23,7 +24,15 @@ from crucible.ports.agent.errors import (
     STALLED_MESSAGE,
     TIMEOUT_MESSAGE,
 )
-from crucible.ports.agent.events import CallAwaiting, ToolFinished, ToolStarted
+from crucible.ports.agent.events import (
+    Answered,
+    CallAwaiting,
+    TextDelta,
+    ToolFinished,
+    ToolStarted,
+)
+from crucible.ports.agent.runtime import TokenUsage
+from crucible.ports.answer_judge import AnswerAudience
 from crucible.ports.chat.flow import TurnOutcome, TurnStop
 from crucible.ports.chat.types import (
     KIND_CHANNEL,
@@ -37,6 +46,8 @@ from crucible.ports.chat.types import (
     QuotedMessage,
 )
 from crucible.ports.entitlement import Entitlement
+from crucible.ports.following import FollowedTurn
+from crucible.ports.telemetry import TurnEnded
 from crucible.ports.turn import TurnScope, TurnSecrets
 from crucible.runtimes.pi.errors import PiProcessError, PiStalled, PiTimeout
 from crucible.runtimes.pi.profiles import PiProfile
@@ -1735,7 +1746,7 @@ class FakeConversationProfiles:
     def __init__(self) -> None:
         self.built: list[tuple[str, object, Entitlement, str]] = []
 
-    def build(self, agent: str, profile, entitlement: Entitlement, runtime_session_id: str):
+    def build(self, agent: str, profile, entitlement: Entitlement, runtime_session_id: str, *, gateway: str = ""):
         from crucible.ports.entitlement import ConversationProfile, ModelNotAllowed
 
         self.built.append((agent, profile, entitlement, runtime_session_id))
@@ -1760,9 +1771,9 @@ async def test_the_way_to_read_a_message_whole_is_named_only_if_the_turn_has_the
     written: dict[str, tuple[str, ...] | None] = {}
 
     class _Writing(FakeConversationProfiles):
-        def build(self, agent, profile, entitlement, runtime_session_id):
+        def build(self, agent, profile, entitlement, runtime_session_id, *, gateway=""):
             written[runtime_session_id] = None if entitlement.tools is None else tuple(entitlement.tools)
-            return super().build(agent, profile, entitlement, runtime_session_id)
+            return super().build(agent, profile, entitlement, runtime_session_id, gateway=gateway)
 
     def can_read(runtime_session_id: str) -> bool:
         # The tool wiring's rule: the conversation's own set, else the agent's (which has it).
@@ -3410,3 +3421,272 @@ def test_a_message_joining_a_turn_carries_the_event_it_reports(tmp_path: Path) -
     assert "PROJ-7 is in review." in rendered and "event reported by" in rendered and "tag1" in rendered
     assert rendered.endswith("[@coder (agent)]: coder finished task abc123") or "(agent)" in rendered
     assert rendered.index("PROJ-7") < rendered.index("coder finished")
+
+
+# --- an answer judged before it is posted (ports.answer_judge) -------------------
+
+
+class _Answers(FakeRuntime):
+    """Answers in turn, one per run, each spending 10 tokens and calling one
+    tool; the prompts each run got are in ``calls``."""
+
+    def __init__(self, *texts: str) -> None:
+        super().__init__()
+        self._texts = list(texts)
+
+    async def run_stateful(self, profile, session_id, message, *, on_event=None, cwd=None, images=(), deltas=None, as_command=False):
+        await super().run_stateful(profile, session_id, message, on_event=on_event, cwd=cwd, images=images, deltas=deltas)
+        if on_event is not None:
+            on_event(TextDelta(message_id="m", text="written as it goes"))
+        return PiResult(text=self._texts.pop(0), usage=TokenUsage(total=10), tool_calls=["read"])
+
+
+class _Judge:
+    def __init__(self, *judgements) -> None:
+        self.judgements = list(judgements)
+        self.asked: list[tuple[AnswerAudience, str, int]] = []
+
+    async def judge(self, audience: AnswerAudience, text: str, rewrite: int):
+        self.asked.append((audience, text, rewrite))
+        return self.judgements.pop(0)
+
+
+class _Events:
+    def __init__(self) -> None:
+        self.events: list[object] = []
+
+    def record(self, event) -> None:
+        self.events.append(event)
+
+
+class _Whispering(FakeChat):
+    def __init__(self) -> None:
+        super().__init__()
+        self.whispered: list[tuple[str, str]] = []
+
+    async def whisper_notice(self, ref, user_id, text, *, code="", link="", label=""):
+        self.whispered.append((user_id, text))
+
+
+async def _judged_turn(tmp_path: Path, runtime, judge, chat=None, **flow_args):
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", answer_judge=judge, **flow_args)
+    chat = chat if chat is not None else FakeChat()
+    try:
+        outcome = await flow.handle(_dm("tell me"), chat)
+    finally:
+        await store.close()
+    return chat, outcome
+
+
+async def test_an_answer_the_application_lets_go_is_posted_and_said_to_the_telemetry(tmp_path: Path) -> None:
+    from crucible.ports.answer_judge import Pass
+    from crucible.ports.telemetry import AnswerJudged
+
+    telemetry, judge = _Events(), _Judge(Pass())
+    chat, _ = await _judged_turn(tmp_path, _Answers("all fine"), judge, telemetry=telemetry)
+    [(audience, text, rewrite)] = judge.asked
+    assert text == "all fine" and rewrite == 0
+    assert audience.agent == "assistant" and audience.direct and audience.user_id == "u1" and audience.kind == KIND_DM
+    assert [t for _, t in chat.replies] == ["all fine"]
+    assert [(e.outcome, e.rewrite) for e in telemetry.events if isinstance(e, AnswerJudged)] == [("passed", 0)]
+
+
+async def test_an_answer_written_again_for_the_applications_reason_is_the_one_posted(tmp_path: Path) -> None:
+    from crucible.ports.answer_judge import Pass, Revise
+
+    runtime, judge, telemetry = _Answers("the card is 4111 1111", "the card ends in 1111"), _Judge(Revise("no card numbers here"), Pass()), _Events()
+    chat, _ = await _judged_turn(tmp_path, runtime, judge, telemetry=telemetry)
+    assert [t for _, t in chat.replies] == ["the card ends in 1111"]
+    again = runtime.calls[1][1]
+    assert "no card numbers here" in again and "not posted" in again and "[@" not in again  # the application's, not a person's
+    assert [rewrite for _, _, rewrite in judge.asked] == [0, 1]
+    (ended,) = [e for e in telemetry.events if isinstance(e, TurnEnded)]
+    assert ended.usage == TokenUsage(total=20) and list(ended.tool_calls) == ["read", "read"]  # both runs count
+
+
+async def test_when_the_rewrites_run_out_the_answer_is_held_back_once(tmp_path: Path) -> None:
+    from crucible.ports.answer_judge import WITHHELD_TEXT, Revise
+    from crucible.ports.telemetry import AnswerJudged
+
+    telemetry = _Events()
+    chat, _ = await _judged_turn(tmp_path, _Answers("secret A", "secret B"), _Judge(Revise("secret"), Revise("still")),
+                                 max_rewrites=1, telemetry=telemetry)
+    assert [t for _, t in chat.replies] == [WITHHELD_TEXT]
+    judged = [(e.outcome, e.rewrite) for e in telemetry.events if isinstance(e, AnswerJudged)]
+    assert judged == [("revised", 0), ("withheld", 1)]  # one event per writing
+
+
+async def test_a_held_back_answer_goes_to_the_person_alone_where_the_gateway_can(tmp_path: Path) -> None:
+    from crucible.ports.answer_judge import Withhold
+
+    chat = _Whispering()
+    await _judged_turn(tmp_path, _Answers("salaries: …"),
+                       _Judge(Withhold("Not here — sent to you directly.", private="salaries: …")), chat)
+    assert [t for _, t in chat.replies] == ["Not here — sent to you directly."]
+    assert chat.whispered == [("u1", "salaries: …")]
+
+
+async def test_an_answer_nobody_could_judge_is_held_back(tmp_path: Path) -> None:
+    from crucible.ports.answer_judge import WITHHELD_TEXT
+
+    class _Broken:
+        async def judge(self, audience, text, rewrite):
+            raise RuntimeError("the policy service is down")
+
+    class _Confused:
+        async def judge(self, audience, text, rewrite):
+            return "yes"
+
+    for judge in (_Broken(), _Confused()):
+        chat, _ = await _judged_turn(tmp_path / type(judge).__name__, _Answers("secret"), judge)
+        assert [t for _, t in chat.replies] == [WITHHELD_TEXT]
+
+
+async def test_a_rewrite_that_says_nothing_still_leaves_the_withheld_text(tmp_path: Path) -> None:
+    from crucible.ports.answer_judge import WITHHELD_TEXT, Revise
+
+    chat, _ = await _judged_turn(tmp_path, _Answers("secret", ""), _Judge(Revise("no")))
+    assert [t for _, t in chat.replies] == [WITHHELD_TEXT] and not chat.notices
+
+
+async def test_the_telemetry_reads_what_was_posted_not_the_answer_held_back(tmp_path: Path) -> None:
+    from crucible.ports.answer_judge import Withhold
+
+    telemetry = _Events()
+    await _judged_turn(tmp_path, _Answers("secret"), _Judge(Withhold("not here")), telemetry=telemetry,
+                       telemetry_content="text")
+    (ended,) = [e for e in telemetry.events if isinstance(e, TurnEnded)]
+    assert "secret" not in str(ended.output_text) and "not here" in str(ended.output_text)
+
+
+async def test_an_answer_given_mid_turn_is_judged_and_held_back_rather_than_rewritten(tmp_path: Path) -> None:
+    from crucible.ports.answer_judge import Pass, Revise
+
+    class _AnswersOnTheWay(_Answers):
+        async def run_stateful(self, profile, session_id, message, *, on_event=None, **kwargs):
+            assert on_event is not None
+            on_event(Answered(text="the early secret"))
+            return await super().run_stateful(profile, session_id, message, on_event=on_event, **kwargs)
+
+    class _NoSecrets(_Judge):
+        async def judge(self, audience, text, rewrite):
+            self.asked.append((audience, text, rewrite))
+            return Revise("no secrets") if "secret" in text else Pass()
+
+    judge = _NoSecrets()
+    chat, _ = await _judged_turn(tmp_path, _AnswersOnTheWay("the answer"), judge)
+    assert [t for _, t in chat.replies] == ["I can't post that answer here.", "the answer"]
+    assert len(judge.asked) == 2  # no rewrite of the early answer: the session was busy
+
+
+async def test_a_stopped_turn_posts_nothing_its_judge_did_not_let_go(tmp_path: Path) -> None:
+    """A stop must not be a way past the judge: in the first run, or in a
+    rewrite."""
+    from crucible.ports.answer_judge import WITHHELD_TEXT, Revise, Withhold
+
+    class _Stoppable(FakeRuntime):
+        def __init__(self, stop_on: int) -> None:
+            super().__init__()
+            self.stop_on, self.runs = stop_on, 0
+            self.started, self.ended = asyncio.Event(), asyncio.Event()
+
+        async def run_stateful(self, profile, session_id, message, *, on_event=None, **kwargs):
+            self.runs += 1
+            if self.runs == self.stop_on:
+                self.started.set()
+                await self.ended.wait()
+                return PiResult(text="SECRET partial", stop_reason="aborted")
+            return PiResult(text="SECRET first")
+
+        async def cancel(self, session_id: str) -> bool:
+            self.ended.set()
+            return True
+
+        async def has_memory(self, agent: str, session_id: str) -> bool:
+            return True
+
+        async def memory_updated_at(self, agent: str, session_id: str):
+            return None
+
+        async def reset(self, agent: str, session_id: str) -> None:
+            pass
+
+        async def drop_session(self, agent: str, session_id: str) -> bool:
+            return False
+
+        def stats(self):
+            raise AssertionError("not asked here")
+
+    for stop_on, judge in ((1, _Judge(Withhold("not here"))), (2, _Judge(Revise("no"), Revise("no")))):
+        runtime = _Stoppable(stop_on)
+        store = SqlStore(sqlite_url(tmp_path / f"db{stop_on}.sqlite"))
+        flow = AgentFlow(runtime, PROFILE, store, agent_name="assistant", control=runtime, answer_judge=judge)  # type: ignore[arg-type]
+        chat = FakeChat()
+        turn = asyncio.ensure_future(flow.handle(_dm("salaries?"), chat))
+        await asyncio.wait_for(runtime.started.wait(), 1.0)
+        assert await flow.stop("dm1") is TurnStop.STOPPED
+        assert await asyncio.wait_for(turn, 1.0) is TurnOutcome.STOPPED
+        await store.close()
+        posted = [t for _, t in chat.replies]
+        assert not any("SECRET" in text for text in posted), posted
+        assert posted == (["not here"] if stop_on == 1 else [WITHHELD_TEXT])
+
+
+async def test_while_answers_are_judged_nothing_of_their_text_goes_out_before_the_judgement(tmp_path: Path) -> None:
+    from crucible.flows.agent_flow import _TurnFacts, _TurnLog
+    from crucible.ports.agent.runtime import Deltas
+    from crucible.ports.answer_judge import Pass
+
+    seen: list[object] = []
+
+    class _Followed:
+        deltas = Deltas(text=True)
+
+        def on_event(self, event) -> None:
+            seen.append(event)
+
+        async def end(self, outcome) -> None:
+            pass
+
+    for judge in (None, _Judge(Pass())):
+        seen.clear()
+        store = SqlStore(sqlite_url(tmp_path / f"db-{judge is None}.sqlite"))
+        flow = AgentFlow(_Answers("done"), PROFILE, store, agent_name="assistant", answer_judge=judge)
+        observer = flow._observer(None, _TurnLog(), {}, _dm(), "dm1", _TurnFacts(), [_dm()], FakeChat(), cast(FollowedTurn, _Followed()))
+        observer(TextDelta(message_id="m", text="writing"))
+        await store.close()
+        assert bool(seen) is (judge is None)
+
+
+async def test_a_turn_is_profiled_for_its_gateway_and_its_tools_read_its_folder(tmp_path: Path) -> None:
+    """The conversation's profile is built for the gateway the turn came
+    through, entitled or not; the folder a client named is the turn's scope's,
+    for the tools to read."""
+    from crucible.turns import TurnRegistry
+
+    turns, seen = TurnRegistry(), []
+
+    class _Reading(FakeRuntime):
+        async def run_stateful(self, profile, session_id, message, **kwargs):
+            scope = turns.current(session_id)
+            seen.append(scope.cwd if scope is not None else None)
+            return await super().run_stateful(profile, session_id, message, **kwargs)
+
+    class _Gateways(FakeConversationProfiles):
+        def __init__(self) -> None:
+            super().__init__()
+            self.gateways: list[str] = []
+
+        def build(self, agent, profile, entitlement, runtime_session_id, *, gateway=""):
+            self.gateways.append(gateway)
+            return super().build(agent, profile, entitlement, runtime_session_id, gateway=gateway)
+
+    store, profiles = SqlStore(sqlite_url(tmp_path / "db.sqlite")), _Gateways()
+    flow = AgentFlow(_Reading(), PROFILE, store, agent_name="assistant", turns=turns,
+                     entitlements=FakeEntitlements(Entitlement()), conversation_profiles=profiles)
+    try:
+        await flow.handle(replace(_dm(), gateway="kiosk", cwd=str(tmp_path)), FakeChat())
+    finally:
+        await store.close()
+    assert profiles.gateways == ["kiosk"] and seen == [str(tmp_path)]

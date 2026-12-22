@@ -1693,9 +1693,9 @@ async def test_a_persons_file_goes_under_their_name_and_arrives_as_the_persons_i
     kept = await store.get_delegation(task_id)
     assert kept is not None and json.loads(kept.files)[0]["name"] == "IMG_5152.png"
     # Another conversation's file, by its path: refused before anything starts.
-    with pytest.raises(DelegationError, match="not a file the person sent in this conversation"):
+    with pytest.raises(DelegationError, match="another conversation's"):
         await svc.delegate("assistant", record.runtime_session_id, "coder", "x", [elsewhere.path])
-    with pytest.raises(DelegationError, match="not a file the person sent in this conversation"):
+    with pytest.raises(DelegationError, match="another conversation's"):
         await svc.preview_files("assistant", record.runtime_session_id, [elsewhere.path])
     # The asker's own file, outside the attachments tree, goes by its name as before.
     own = tmp_path / "report.md"
@@ -1736,3 +1736,42 @@ async def test_a_trusted_agent_asked_from_a_turn_nobody_waits_in_raises_no_card_
         (message, _), = sink.submitted
         assert message.turn is not None and message.turn.nobody_waits is True
         await svc.await_answers("assistant", rsid, [task_id])
+
+
+async def test_a_file_the_asker_wrote_for_this_conversation_or_in_its_turns_folder_goes_with_a_task(store, tmp_path: Path) -> None:
+    """As send_file keeps it: what the agent wrote in this conversation's own
+    directory goes; another conversation's directory does not; the folder the
+    turn works in is a root for the length of the turn."""
+    from crucible.ports.turn import TurnScope
+    from crucible.turns import TurnRegistry
+
+    saver = AttachmentStore(tmp_path / "attachments", max_bytes=10_000)
+    turns = TurnRegistry()
+    profile = tmp_path / "agents" / "assistant"
+    profile.mkdir(parents=True)
+    svc = EngineDelegationService(
+        _presence(ScriptedSink()), store, AGENTS, store, FakeTurnDispatcher(), DelegationChatClient,
+        file_roots={"assistant": (profile.resolve(), saver.dir_for("assistant").resolve())}, saver=saver,
+        max_file_bytes=10_000, received_files_of=saver.received_files_of, attachments_dir=saver.dir_for,
+        conversation_dir=saver.conversation_dir, turns=turns,
+    )
+    record, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD)
+    mine = saver.conversation_dir("assistant", record.conversation_id)
+    mine.mkdir(parents=True, exist_ok=True)
+    (mine / "made.csv").write_text("a,b")
+    theirs = saver.conversation_dir("assistant", "other")
+    theirs.mkdir(parents=True, exist_ok=True)
+    (theirs / "made.csv").write_text("c,d")
+    folder = tmp_path / "project"
+    folder.mkdir()
+    (folder / "build.log").write_text("ok")
+
+    (preview,) = await svc.preview_files("assistant", record.runtime_session_id, [str(mine / "made.csv")])
+    assert preview.name == "made.csv"
+    with pytest.raises(DelegationError, match="another conversation's"):
+        await svc.preview_files("assistant", record.runtime_session_id, [str(theirs / "made.csv")])
+    with pytest.raises(DelegationError, match="outside the directories"):
+        await svc.preview_files("assistant", record.runtime_session_id, [str(folder / "build.log")])
+    async with turns.bind(record.runtime_session_id, TurnScope(turn_id="t1", cwd=str(folder))):
+        (in_folder,) = await svc.preview_files("assistant", record.runtime_session_id, [str(folder / "build.log")])
+    assert in_folder.name == "build.log"

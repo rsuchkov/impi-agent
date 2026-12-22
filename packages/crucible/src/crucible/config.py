@@ -25,9 +25,8 @@ from crucible.ports.agent.model_ref import check_model_ref, check_provider_has_m
 from crucible.ports.agent.runtime import Deltas
 from crucible.ports.chat.gateway import (
     DM_REPLIES,
-    GATEWAY_DELEGATION,
-    GATEWAY_KINDS,
-    GATEWAY_TRUSTED_DELEGATION,
+    check_app_gateway_kinds,
+    nameable_gateway_kinds,
 )
 from crucible.ports.traces import TRACE_AFTER
 from crucible.receiver_paths import RECEIVER_SECRET_RE, callback_path
@@ -53,7 +52,15 @@ def _detect_lan_ip() -> str:
         s.close()
 
 
-def _seconds_by_gateway(raw: str) -> dict[str, int]:
+def _app_gateway_kinds(raw: str) -> tuple[str, ...]:
+    """APP_GATEWAYS (CSV) as gateway kinds; ValueError naming the setting."""
+    try:
+        return check_app_gateway_kinds(kind.strip().lower() for kind in raw.split(",") if kind.strip())
+    except ValueError as exc:
+        raise ValueError(f"APP_GATEWAYS: {exc}") from exc
+
+
+def _seconds_by_gateway(raw: str, app_gateways: tuple[str, ...] = ()) -> dict[str, int]:
     """``TOOL_MAX_GRANT_S_BY_GATEWAY``: ``kind=seconds`` pairs, comma-separated."""
     out: dict[str, int] = {}
     for part in raw.split(","):
@@ -64,11 +71,10 @@ def _seconds_by_gateway(raw: str) -> dict[str, int]:
         if not sep or not kind.strip() or not seconds.strip().isdigit():
             raise ValueError(f"TOOL_MAX_GRANT_S_BY_GATEWAY: {part!r} is not <gateway>=<seconds>")
         name = kind.strip().lower()
-        if name not in (*GATEWAY_KINDS, GATEWAY_DELEGATION, GATEWAY_TRUSTED_DELEGATION):
+        if name not in nameable_gateway_kinds(app_gateways):
             # A ceiling on a misspelt gateway would quietly guard nothing.
             raise ValueError(
-                f"TOOL_MAX_GRANT_S_BY_GATEWAY: {name!r} is not a gateway "
-                f"(one of {', '.join((*GATEWAY_KINDS, GATEWAY_DELEGATION, GATEWAY_TRUSTED_DELEGATION))})"
+                f"TOOL_MAX_GRANT_S_BY_GATEWAY: {name!r} is not a gateway (one of {', '.join(nameable_gateway_kinds(app_gateways))})"
             )
         out[name] = int(seconds.strip())
     return out
@@ -553,6 +559,10 @@ class Settings(BaseSettings):
     # The ceiling by gateway, CSV of kind=seconds ("slack=900,mcp=0"); a
     # gateway not named keeps TOOL_MAX_GRANT_S.
     tool_max_grant_s_by_gateway: str = ""
+    # The gateways an application builds of its own beside the engine's (CSV
+    # of kinds, "kiosk"): what a profile's ``runtime.tools_by_gateway`` and
+    # TOOL_MAX_GRANT_S_BY_GATEWAY may name besides the engine's.
+    app_gateways: str = ""
     # Who may answer a tool's confirmation card (CSV of platform user ids).
     # Empty = the person whose message started the turn.
     tool_approvers: str = ""
@@ -605,6 +615,12 @@ class Settings(BaseSettings):
             return check_confinement_level(value)
         except ValueError as exc:
             raise ValueError(f"RUNTIME_CONFINEMENT: {exc}") from exc
+
+    @field_validator("app_gateways")
+    @classmethod
+    def _app_gateways_are_kinds(cls, value: str) -> str:
+        _app_gateway_kinds(value)
+        return value
 
     @field_validator("runtime_network_ports")
     @classmethod
@@ -1068,6 +1084,10 @@ class Settings(BaseSettings):
             return {}
         return {k: v for k, v in dotenv_values(self.dotenv_path).items() if v is not None}
 
+    def app_gateway_kinds(self) -> tuple[str, ...]:
+        """APP_GATEWAYS, as gateway kinds (checked when the settings load)."""
+        return _app_gateway_kinds(self.app_gateways)
+
     @property
     def tools(self) -> ToolSettings:
         return ToolSettings(
@@ -1075,7 +1095,7 @@ class Settings(BaseSettings):
             server_host=self.tool_server_host,
             server_port=self.tool_server_port,
             max_grant_s=self.tool_max_grant_s,
-            max_grant_s_by_gateway=_seconds_by_gateway(self.tool_max_grant_s_by_gateway),
+            max_grant_s_by_gateway=_seconds_by_gateway(self.tool_max_grant_s_by_gateway, self.app_gateway_kinds()),
             approvers=tuple(a.strip() for a in self.tool_approvers.split(",") if a.strip()),
             call_grant_ttl_s=self.tool_call_grant_ttl_s,
             public_url=self.tool_public_url,

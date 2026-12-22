@@ -44,6 +44,7 @@ from crucible.ports.chat.types import (
     AGENT_UNAVAILABLE_TEXT,
     BUTTONS_RETIRED_TEXT,
     CARD_OVER_TEXT,
+    CLICK_UNREACHABLE_TEXT,
     COMMAND_ACK_TEXT,
     KIND_CHANNEL,
     KIND_DM,
@@ -215,6 +216,8 @@ class SlackInteractions:
             elif outcome is ApprovalOutcome.RESOLVED and whispered and response_url:
                 _, words = verdict_of(decide(value, user_id))
                 await _replace_from_click(self._webhooks(response_url), words)
+            elif outcome is ApprovalOutcome.UNREACHABLE:
+                await self._whisper(body, CLICK_UNREACHABLE_TEXT)  # the card stays live
             elif outcome is ApprovalOutcome.NOT_ALLOWED:
                 # Told off privately; the card stays live for the person it is
                 # addressed to — the same answer the HTTP receiver gives.

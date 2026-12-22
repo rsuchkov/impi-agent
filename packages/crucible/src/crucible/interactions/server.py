@@ -44,6 +44,7 @@ from crucible.ports.chat.types import (
     AGENT_UNAVAILABLE_TEXT,
     BUTTONS_RETIRED_TEXT,
     CARD_OVER_TEXT,
+    CLICK_UNREACHABLE_TEXT,
     COMMAND_ACK_TEXT,
     KIND_CHANNEL,
     KIND_DM,
@@ -251,6 +252,8 @@ class InteractionsServer:
             )
             if outcome is ApprovalOutcome.NOT_ALLOWED:
                 return web.json_response(self._codec.reply_notice(NOT_AN_APPROVER_TEXT))
+            if outcome is ApprovalOutcome.UNREACHABLE:
+                return web.json_response(self._codec.reply_notice(CLICK_UNREACHABLE_TEXT))
             if outcome is ApprovalOutcome.RESOLVED:
                 if cb.whispered:
                     _, words = verdict_of(decide(cb.value, cb.user_id))

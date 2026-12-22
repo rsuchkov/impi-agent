@@ -559,11 +559,25 @@ In order:
    `tool … not advertised — gateway lacks …` (chat-admin without an admin
    client, widgets with `INTEGRATIONS_ENABLED=false`, `send_file` with
    attachments off, scheduling with the scheduler off, `connected_api_*` with
-   no provider configured).
+   no provider configured). An agent on several gateways: a conversation is
+   told only of the tools ITS gateway can carry out, so a widget tool absent
+   from a conversation on `http` and present on Slack is by design.
 3. Is the whole typed-tool server off (`TOOL_ENABLED=false`)?
 4. Skills need `read` + `bash` in the same list on `pi` and `claude`; on
    `antigravity` `read` alone, on `codex` neither (both are refused there): Codex hands the model the skill,
    and its scripts have no shell.
+
+`send_file` (or `delegate`, `ask_agent` with files) refused:
+
+- `outside the directories you may send from (…)` — the agent wrote the file
+  somewhere it may not send from: `/tmp` above all, which no agent sends from.
+  It writes to `$AGENT_FILES_DIR` instead (its conversation's directory at the
+  default confinement level), its profile directory, or the folder a client
+  named for the turn (`cwd`, http and ws).
+- `a file of another conversation's` — a path into another conversation's
+  attachment directory, or, at the `agent` and `off` confinement levels, into a
+  folder under `$AGENT_FILES_DIR`: there a file goes from directly in it.
+  Working as designed: one agent talks to many people (`docs/files.md`).
 
 A tool added to a profile applies on **reload**; a `403 forbidden` right after
 an edit means the change was not applied yet.
@@ -979,6 +993,12 @@ Two or more engines on one store — pods behind a balancer. What the log says:
   running here` — a due task no replica took for three ticks (the conversation's
   owner is gone or the ownership rule says no everywhere) ran where it was seen.
 
+A click on a tool's confirmation card answered "That click did not get through just now — press the button
+again" (log `click for replica <id> at <url> could not be forwarded`): the pod that holds
+the question is alive but did not answer the forwarded click in time. The card
+stays live, and pressing again usually lands; if it keeps failing, the pods
+cannot reach each other at `REPLICA_URL`.
+
 Symptoms: a card's buttons "no longer active" right after a click, on a
 deployment with several pods — the click reached a pod that does not hold the
 question and could not forward it (`REPLICA_*` unset, or the owner gone). An
@@ -1026,7 +1046,8 @@ the tools called, `usage` with tokens and pi's cost estimate), `model_called`
 `credential`: `platform`, the deployment's key, or `connection:<provider>`,
 the person's own account — whose spend it is), `tool_called`
 (with the outcome word — `ok`, `error`, `denied`, `not_allowed`, …),
-`card_answered`, `mcp_called`, `mcp_checked`, `task_ran`,
+`card_answered`, `answer_judged` (only from an application that judges
+answers before they are posted; impi emits none), `mcp_called`, `mcp_checked`, `task_ran`,
 `connection_changed`, `mcp_grant_changed` (only from an application running the
 library's MCP gateway; impi emits none), and `engine_state` every `TELEMETRY_STATE_S` seconds.
 The events of one turn share a `turn_id` (`grep '"turn_id": "<id>"'` lists a

@@ -233,11 +233,13 @@ class WsHub:
 
     async def send(
         self, agent: str, internal_conv: str, event: str, text: str, *, code: str = "", link: str = "", label: str = "",
+        for_user_id: str = "",
     ) -> None:
         """Deliver an agent's message to the service owning the conversation —
         over its live socket, else into its reconnect buffer. ``code`` names the
         kind of a notice, ``link`` (with its ``label``) a URL the notice carries
-        for the person; each key is present only when there is one."""
+        for the person, ``for_user_id`` the one person a notice is for alone;
+        each key is present only when there is one."""
         service, client_conv = split_conversation(internal_conv)
         frame = {
             "type": event,
@@ -250,6 +252,8 @@ class WsHub:
         if link:
             frame["link"] = link
             frame["label"] = label
+        if for_user_id:
+            frame["for_user_id"] = for_user_id
         await self._deliver(service, frame)
 
     async def send_file(

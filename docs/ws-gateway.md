@@ -117,7 +117,11 @@ produced nothing. Its `text` is a sentence for a person; its `code`, when
 present, is for a program: `timeout`, `busy`, `quota`, `credentials`, `context`,
 `model_unavailable`, `model_not_allowed` (the application entitled the conversation to a model the agent's profile does not list; nothing ran), `runtime_unavailable`, `agent_error`, `empty_answer`, `over_budget` (the turn spent more than its token budget and was stopped; what it did stands), `budget_spent` (the agent's or this person's budget for the day is spent: nothing ran, again after 00:00 UTC), `stalled` (the model
 stopped responding mid-turn), `truncated` (the answer hit the model's length limit), `stopped` (a person ended the turn — a `cancel` frame, a `/stop` in chat; not a failure), `not_admitted` (the application did not let the turn run — a sign-in is wanted; the frame then may carry `link`, a URL for this service's person alone, and `label`, the word for its button). Show
-the text, or word the code yourself; ignore codes you do not know.
+the text, or word the code yourself; ignore codes you do not know. A notice
+for one person alone — a sign-in link, an answer the application held back
+from the others and gave to the one who asked — carries `for_user_id`, the
+`user_id` of that person: in a conversation of several people (`kind: thread`
+or `channel`), show it to them only.
 
 ### The folder the agent works in
 
@@ -172,6 +176,12 @@ to answer, the answer as the model writes it — opens the connection with
 | `deltas.text` | the answer as the model writes it, as `delta` frames (kind `text`) |
 | `deltas.thoughts` | the model's reasoning as it thinks (kind `thought`) |
 | `tool_output` | what the runtime's built-in tools did, as `tool_output` frames |
+
+An application that judges answers before they are posted
+([building-an-app.md](building-an-app.md), `AnswerJudge`) sends no text or
+reasoning deltas at all: the answer arrives whole, as an event, once judged —
+the application's text instead, when it held the answer back. `impi` judges
+none.
 
 A delta is granted only beside `turns`, and only as far as
 `WS_SERVICE_DELTAS__<NAME>` allows the service; `tool_output` only beside
@@ -285,7 +295,8 @@ gone. The service answers a control with an `action` frame:
 
 `outcome` is `resolved`, `redrawn` (a screen; `private_note` beside it when
 the screen tells the clicker something alone), `not_mine` (answered elsewhere
-first) or `not_allowed` (this clicker may not answer it — a tool call's card
+first), `unreachable` (the replica the question waits on did not answer
+just now: the card stays live, try again) or `not_allowed` (this clicker may not answer it — a tool call's card
 is answered by the person whose message started the turn, or by
 `TOOL_APPROVERS`). A refusal is an `error` frame with a `code`: `not_found`
 (no such control — answered, retired, its turn over), `not_available` (a

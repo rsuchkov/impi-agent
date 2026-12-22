@@ -622,8 +622,9 @@ caller (`WS_SERVICE_ROOTS__<NAME>`, `HTTP_CALLER_ROOTS__<NAME>`; none by
 default, so none may be named). The folder must exist and is resolved, links
 included, before it is compared with the roots, so a link cannot lead out of
 them; a later message that names none is checked against the roots again.
-A confined process may write in the folder, so a root is a grant of write
-access to the agent — name one the agent is meant to change. On `codex` it
+A confined process may write in the folder, and for that turn `send_file`
+and a task's files may take a file out of it, so a root is a grant of write
+and send access to the agent — name one the agent is meant to change. On `codex` it
 is more: Codex also takes the skills a project keeps there (`.agents/skills/`,
 `.codex/skills/`) and has no switch to stop it, so the project's skill
 descriptions reach the model and a message naming one as `$<skill>` puts its

@@ -108,10 +108,9 @@ separate reasons, both of which look like the same bug when you get them wrong:
 - Plain `screenshot` writes into `.playwright-cli/` and prints a path RELATIVE
   to your working directory — `send_file` resolves a relative path against a
   different one and will not find it.
-- `$AGENT_FILES_DIR` is your own directory, and it is the one place that is
-  yours on both sides when your runtime has a container of its own. `/tmp` may
-  not be: the file would exist where you wrote it and nowhere the engine can
-  read, and `send_file` would refuse a path it is not allowed to reach.
+- `$AGENT_FILES_DIR` is your own directory, the one place `send_file` takes a
+  file you made from, wherever your runtime runs. It never sends from `/tmp`:
+  a file written there would exist and still be refused.
 
 Then pass that path to `send_file` — but only if `send_file` is in your
 allowlist. It is not part of this skill; if you do not have it, describe what

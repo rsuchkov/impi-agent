@@ -408,7 +408,8 @@ An agent on several gateways may be allowed less on one of them:
 `runtime.tools_by_gateway` maps a gateway kind (`mattermost`, `slack`, `ws`,
 `http`, `mcp` — the library's gateway, which `impi` does not run — or
 `delegation` and `trusted-delegation` for the turns on a task another
-agent handed on or asked of it) to
+agent handed on or asked of it, and a gateway an application on the library
+builds itself once `APP_GATEWAYS` names it) to
 the names of `tools` a conversation there may use — a subset,
 checked when the profile loads — or to `{except: [names]}`, every entry of
 `tools` but those (each named as `tools` writes it, `mcp__<server>__*`
@@ -497,8 +498,10 @@ Two rules to remember:
     agent handed on, it finds nothing, and what it returns
     is marked as other people's text. A program (`run_python`) may call it.
   - **`send_file`** posts a file back into the conversation. It reads only from
-    the agent's own profile directory, its attachment directory and `/tmp`, so
-    an agent that generates something must write it in one of those first.
+    the agent's own profile directory, its conversation's attachment directory
+    (`$AGENT_FILES_DIR`) and the folder the turn works in when a client named
+    one (`cwd`) — not `/tmp` — so an agent that generates something must write
+    it in one of those first.
   - **`delegate`** hands a task to another agent of the deployment, through
     the engine: see "Handing a task on" below. `delegation_status` asks
     after a task by its id, `cancel_delegation` calls one off — three tools,

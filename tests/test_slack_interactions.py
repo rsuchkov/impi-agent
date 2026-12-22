@@ -21,6 +21,7 @@ from crucible.interactions.results import ActionResult
 from crucible.interactions.screens import ScreenOpened
 from crucible.ports.chat.types import (
     AGENT_UNAVAILABLE_TEXT,
+    CLICK_UNREACHABLE_TEXT,
     COMMAND_ACK_TEXT,
     NOT_AN_APPROVER_TEXT,
     Form,
@@ -191,6 +192,15 @@ async def test_a_stranger_s_click_is_told_off_privately_and_the_card_stays_live(
     whispers = _recorder(it, "chat_postEphemeral")
     await it.handle_action(_APPROVAL_CLICK)
     assert whispers == [{"channel": "D1", "user": "U9", "text": NOT_AN_APPROVER_TEXT}]
+    assert updates == []
+
+
+async def test_a_click_the_replica_holding_the_question_did_not_take_is_said_and_the_card_stays_live() -> None:
+    it = _interactions(FakeDispatcher(approval=ApprovalOutcome.UNREACHABLE))
+    updates = _recorder(it, "chat_update")
+    whispers = _recorder(it, "chat_postEphemeral")
+    await it.handle_action(_APPROVAL_CLICK)
+    assert whispers == [{"channel": "D1", "user": "U9", "text": CLICK_UNREACHABLE_TEXT}]
     assert updates == []
 
 

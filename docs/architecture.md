@@ -76,7 +76,7 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
 
 - **Telemetry** (`ports/telemetry`): `Telemetry.record(event)` — the engine
   tells what it did as frozen events of flat fields (`TurnEnded`, `ModelCalled`,
-  `ToolCalled`, `CardAnswered`, `McpCalled`, `McpChecked`, `TaskRan`,
+  `ToolCalled`, `CardAnswered`, `AnswerJudged`, `McpCalled`, `McpChecked`, `TaskRan`,
   `ConnectionChanged`, `EngineState`), the events of one turn sharing its
   `turn_id`; where they go is the application's ([telemetry.md](telemetry.md)).
   `Telemetries` fans one event out to several receivers. `crucible.telemetry_otel`
@@ -182,6 +182,11 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   conversation's process gets it — `narrow_pi_profile` for the bundled
   driver). Without a source every conversation has the
   agent's whole profile.
+- **Answer judge** (`ports/answer_judge`): `AnswerJudge` (the application's
+  word on an answer before it is posted — `Pass`, `Revise(reason)` for the
+  model to write it again, `Withhold(text, private)`), asked by the flow of
+  every answer a turn posts; while one is set, no text delta goes out before
+  the judgement. None by default.
 - **Admission** (`ports/admission`): `TurnAdmission` (whether the person who
   wrote may have a turn now — answered from the message that opens it, once
   per author, every turn; `None` admits, `NotAdmitted(text, link, label)`
@@ -401,7 +406,8 @@ its server when run — the same registry, the same server, the same gate;
   **token**, injected into its `pi` subprocess env; each conversation's
   process additionally gets a **session proof**, a secret for that session
   alone (`SessionProofBook`, issued at spawn, revoked when the process goes).
-  A conversation entitled to less than its agent (`ports/entitlement`) gets a
+  A conversation entitled to less than its agent (`ports/entitlement`), or on
+  a gateway that cannot carry out all of the agent's tools, gets a
   manifest of its own, `<agent>/<runtime session id>.json` beside the
   agent's, and an entry in the server's per-session allowlist
   (`ToolWiring.session_env`) — both from the one `Entitlement`, so what the

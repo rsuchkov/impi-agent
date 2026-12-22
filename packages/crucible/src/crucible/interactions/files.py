@@ -5,23 +5,28 @@ It shares the resolution the widget service does (session record -> where to
 post, presence -> the agent's own client), which is why it lives beside it.
 
 The path policy is here: an agent may send from its own profile directory (its
-working directory), its own attachment directory (whatever people sent it), and
-the system temp directory (where a turn's scratch output naturally lands). A path
-is resolved before the check, so a symlink cannot lead out of those roots.
+working directory), the folder the turn works in when its caller named one
+(``TurnScope.cwd``), and its own attachment tree — there, from the directory of the
+conversation the call is in (what people sent in it, what the agent wrote for
+it) or the tree's own top (what an agent confined per agent writes), never from
+another conversation's: one agent talks to many people, and a path is what the
+model knows. Nothing from the system temp directory, which every process
+shares. A path is resolved before the check, so a symlink cannot lead out of
+those roots.
 """
 
 import asyncio
 import logging
 import mimetypes
-import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from crucible.interactions.presence import AgentPresence
 from crucible.interactions.service import turn_ref
 from crucible.ports.chat.files import FileError
 from crucible.ports.chat.types import OutgoingFile
-from crucible.ports.turn import TurnPlaces
+from crucible.ports.conversation import ConversationResolver
+from crucible.ports.turn import SessionTurns
 from crucible.store.base import SessionStore
 
 logger = logging.getLogger(__name__)
@@ -39,14 +44,23 @@ class ChatFileService:
         roots: Mapping[str, tuple[Path, ...]],
         *,
         max_bytes: int,
-        places: TurnPlaces | None = None,
+        turns: SessionTurns | None = None,
+        attachments_dir_of: Callable[[str], Path] | None = None,
+        conversations: ConversationResolver | None = None,
     ) -> None:
         self._presence = presence
         self._sessions = sessions
         self._roots = roots
         self._max_bytes = max_bytes
         # Where the turn answers, so the file goes there (None: the address).
-        self._places = places
+        self._turns = turns
+        # Each agent's attachment tree, and the conversation a call is in:
+        # inside the tree, only that conversation's directory (and the tree's
+        # top) is the call's to send from. Without ``attachments_dir_of`` the
+        # tree is not kept to the conversation; without ``conversations``,
+        # only its top is the call's.
+        self._attachments_dir_of = attachments_dir_of
+        self._conversations = conversations
 
     async def send(
         self, agent: str, runtime_session_id: str, paths: list[str], *, text: str = "", hop_depth: int = 0
@@ -62,21 +76,28 @@ class ChatFileService:
             logger.warning("send file: no session/poster for %s / %s", agent, runtime_session_id)
             raise FileError("this conversation could not be resolved — no file was sent")
 
-        files = [await asyncio.to_thread(self._read, agent, path) for path in paths]
-        place = self._places.place(runtime_session_id) if self._places is not None else None
+        conversation = await self._conversations(agent, runtime_session_id) if self._conversations is not None else None
+        files_dir = conversation.files_dir if conversation is not None else None
+        scope = self._turns.current(runtime_session_id) if self._turns is not None else None
+        folder = Path(scope.cwd).expanduser().resolve() if scope is not None and scope.cwd else None
+        files = [await asyncio.to_thread(self._read, agent, path, files_dir, folder) for path in paths]
+        place = self._turns.place(runtime_session_id) if self._turns is not None else None
         await poster.post_files(turn_ref(record, record.last_gateway, place), files, text=text, hop_depth=hop_depth)
         logger.info("agent %s sent %d file(s)", agent, len(files))
         return [file.name for file in files]
 
     # -- internals ----------------------------------------------------------
 
-    def _read(self, agent: str, path: str) -> OutgoingFile:
+    def _read(self, agent: str, path: str, files_dir: Path | None, folder: Path | None) -> OutgoingFile:
         resolved = Path(path).expanduser().resolve()
-        if not self._permitted(agent, resolved):
+        in_folder = folder is not None and resolved.is_relative_to(folder)
+        if not in_folder and not self._permitted(agent, resolved):
+            roots = [*self._roots.get(agent, ()), *([folder] if folder is not None else [])]
             raise FileError(
-                f"{path}: outside the directories you may send from "
-                f"({', '.join(str(r) for r in self._roots.get(agent, ()))})"
+                f"{path}: outside the directories you may send from ({', '.join(str(r) for r in roots)})"
             )
+        if not self._of_this_conversation(agent, resolved, files_dir):
+            raise FileError(f"{path}: a file of another conversation's; only this conversation's files can be sent")
         if not resolved.is_file():
             raise FileError(f"{path}: no such file")
         size = resolved.stat().st_size
@@ -95,22 +116,26 @@ class ChatFileService:
         roots = self._roots.get(agent, ())
         return any(resolved.is_relative_to(root) for root in roots)
 
+    def _of_this_conversation(self, agent: str, resolved: Path, files_dir: Path | None) -> bool:
+        """Whether a file under the agent's attachment tree is this
+        conversation's: in its directory, or at the tree's top. A file outside
+        the tree is not asked about here."""
+        if self._attachments_dir_of is None:
+            return True
+        tree = self._attachments_dir_of(agent).expanduser().resolve()
+        if not resolved.is_relative_to(tree):
+            return True
+        if resolved.parent == tree:
+            return True
+        return files_dir is not None and resolved.is_relative_to(files_dir.expanduser().resolve())
 
-def default_roots(
-    profile_dir: Path, attachments_dir: Path | None, *, include_temp: bool = True
-) -> tuple[Path, ...]:
+
+def default_roots(profile_dir: Path, attachments_dir: Path | None) -> tuple[Path, ...]:
     """The directories an agent may send files from (resolved, so the membership
-    test compares like with like).
-
-    ``include_temp`` is False when the agent's runtime does not share this
-    process's filesystem. The temp directory is then not one place but two, and
-    honouring a path into it would mean sending whatever THIS side happens to
-    have there — a different file, possibly another agent's. The agent's own
-    directory is shared on purpose and is where it should write instead.
+    test compares like with like): its profile directory and its attachment
+    tree — inside which a call keeps to its own conversation's
+    (``ChatFileService``). Not the system temp directory: every process shares
+    it, and an agent in a container of its own does not even share this one's.
     """
-    roots = [profile_dir]
-    if include_temp:
-        roots.append(Path(tempfile.gettempdir()))
-    if attachments_dir is not None:
-        roots.append(attachments_dir)
+    roots = [profile_dir, *([attachments_dir] if attachments_dir is not None else [])]
     return tuple(dict.fromkeys(root.expanduser().resolve() for root in roots))

@@ -67,6 +67,7 @@ def open_profile_stores(
         fallback_models_override=settings.fallback_models_for,
         library=library.path_if_present,
         app_secret_prefixes=settings.APP_SECRET_PREFIXES,
+        app_gateways=settings.app_gateway_kinds(),
     )
     engine_store = FsProfileStore(
         str(BUILTIN_AGENTS_PATH),
@@ -82,5 +83,6 @@ def open_profile_stores(
         fallback_models_override=settings.fallback_models_for,
         library=library.path_if_present,
         app_secret_prefixes=settings.APP_SECRET_PREFIXES,
+        app_gateways=settings.app_gateway_kinds(),
     )
     return user_store, engine_store

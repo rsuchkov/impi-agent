@@ -909,22 +909,20 @@ def build_app(settings: ImpiSettings) -> App:
     units_by_name.update({unit.spec.name: unit for unit in units})
 
     # Which directories each agent may send files from: its own profile (the
-    # runtime's working directory), its own attachments, and the system temp dir.
+    # runtime's working directory) and its own attachments — of the conversation
+    # the call is in.
     file_svc = None
     # The directories each agent may hand a file from — to the conversation
     # (send_file) or to another agent with a task (delegate): the same rule.
     file_roots = None
     if attachments is not None:
         file_roots = {
-            spec.name: default_roots(
-                spec.profile_dir,
-                attachments.dir_for(spec.name),
-                include_temp=not settings.agent_hosts_enabled,
-            )
+            spec.name: default_roots(spec.profile_dir, attachments.dir_for(spec.name))
             for spec in specs
         }
         file_svc = ChatFileService(
-            presence, sessions, file_roots, max_bytes=settings.attachment_max_bytes, places=turns,
+            presence, sessions, file_roots, max_bytes=settings.attachment_max_bytes, turns=turns,
+            attachments_dir_of=attachments.dir_for, conversations=conversation_lookup(attachments, sessions),
         )
     # What a trust hands a specialist of the person's accounts must be a
     # provider that exists here, and one the specialist may use.
@@ -958,6 +956,7 @@ def build_app(settings: ImpiSettings) -> App:
             file_roots=file_roots, saver=attachments, max_file_bytes=settings.attachment_max_bytes, turns=turns,
             received_files_of=attachments.received_files_of if attachments is not None else None,
             attachments_dir=attachments.dir_for if attachments is not None else None,
+            conversation_dir=attachments.conversation_dir if attachments is not None else None,
             trust_for=_trust_for, trusted_chat=lambda: TrustedDelegationChatClient(trusted), links=trusted,
             clock=runtime, session_for=_session_for,
             # Among replicas a task's record names the one running it, and a

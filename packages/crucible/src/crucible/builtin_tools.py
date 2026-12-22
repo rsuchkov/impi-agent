@@ -351,8 +351,9 @@ class SendFile(Tool):
     description: ClassVar[str] = (
         "Send a file from disk to the person you are talking to — a picture, a "
         "document, a report you just produced. Give the ABSOLUTE path of a file "
-        "you wrote in your own working directory, in your attachments directory, "
-        "or under /tmp; anything else is refused. The optional caption is posted "
+        "you wrote in your own working directory, in your attachments directory "
+        "($AGENT_FILES_DIR) or in the folder this turn works in — not /tmp; anything "
+        "else is refused. The optional caption is posted "
         "as the message the file arrives with."
     )
     parameters: ClassVar[dict[str, Any]] = {
@@ -400,7 +401,8 @@ class Delegate(Tool):
         "answer in this turn. Write the task so it stands on its own, and put nothing in it the other "
         "agent must not see: a person reads exactly what goes before it goes, and the task leaves this "
         "conversation for that agent's model. Give files by absolute path, from your own working "
-        "directory, your attachments directory or /tmp. delegation_status asks after a task; "
+        "directory, your attachments directory ($AGENT_FILES_DIR) or the folder this turn works in — "
+        "not /tmp. delegation_status asks after a task; "
         "cancel_delegation calls one off."
     )
     parameters: ClassVar[dict[str, Any]] = {
@@ -552,7 +554,8 @@ class AskAgent(Tool):
         "told to hand over, with no card — its own confirmed tools still ask the person, here in this "
         "conversation. The call waits and returns the agent's answer. To ask several agents in a row, "
         "or to let a task run while you answer, use ask_agent_later where it is available. Give files "
-        "by absolute path, from your own working directory, your attachments directory or /tmp. An "
+        "by absolute path, from your own working directory, your attachments directory "
+        "($AGENT_FILES_DIR) or the folder this turn works in — not /tmp. An "
         "agent you do not trust is handed a task with delegate, which asks first."
     )
     parameters: ClassVar[dict[str, Any]] = {

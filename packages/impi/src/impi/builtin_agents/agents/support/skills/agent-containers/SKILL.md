@@ -128,9 +128,10 @@ Say what it does and does not buy, rather than "it is isolated":
 - **A skill will not load** — it is outside the two mounted roots (the agent's
   own directory and the shared library). An absolute path to somewhere else
   cannot work here; install it into the library instead.
-- **A file the agent wrote will not send** — it wrote to `/tmp`, which is its
-  own container's and not the engine's. `$AGENT_FILES_DIR` is the shared one
-  (its conversation's directory, at the default confinement level).
+- **A file the agent wrote will not send** — it wrote to `/tmp`, which
+  `send_file` never sends from, in a container or not.
+  `$AGENT_FILES_DIR` is the one to write to (its conversation's directory, at
+  the default confinement level).
 - **`Permission denied` inside the container** — the process is confined. Paths
   declared with `runtime.confinement_read` / `confinement_write` do not apply in
   a container of its own; give the agent `runtime.confinement: agent` or `off`.

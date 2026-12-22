@@ -93,7 +93,7 @@ Then, one volume each and nobody else's:
 `AGENT_FILES_DIR` names the fourth one in the agent's environment — at the
 default confinement level, the conversation's own directory inside it. It is where
 an attachment arrives and where anything the agent means to send should be
-written; `/tmp` stops being a place the engine can read, and `send_file` refuses
+written; `send_file` never sends from `/tmp`, in a container or not, and refuses
 a path it cannot reach.
 
 **Inside the container, each process is confined too.** The container keeps

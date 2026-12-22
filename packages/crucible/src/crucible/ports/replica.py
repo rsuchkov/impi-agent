@@ -99,6 +99,7 @@ class ForwardedClick(Enum):
     RESOLVED = auto()
     NOT_ALLOWED = auto()  # a live request, but this person may not answer it
     NOT_MINE = auto()  # nothing waits for this token there either
+    UNREACHABLE = auto()  # it was passed on again, and the replica it names did not answer
 
 
 class ClickForwarder(Protocol):

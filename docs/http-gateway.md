@@ -192,7 +192,7 @@ what other people wrote.
 {"postId": "…", "actionId": "yes", "value": "Allow"}
 ```
 
-`200 {"outcome": "resolved" | "redrawn" | "not_mine" | "not_allowed"}` (a card the conversation holds outside a turn is answered by the conversation's `actions`, below), and on
+`200 {"outcome": "resolved" | "redrawn" | "not_mine" | "not_allowed" | "unreachable"}` (a card the conversation holds outside a turn is answered by the conversation's `actions`, below), and on
 a screen's control that tells the clicker something alone, `"privateNote"` with
 it — show it to this caller only; it is in no event. A
 button answers with its own value (the body's `value` is ignored for it); a menu
@@ -247,7 +247,7 @@ conversation that may be live elsewhere too.
 
 The answer to a pending card of the conversation — the same body as a turn's
 actions, put to the application's admission the same way (`403` when it
-refuses, the card left live). `200 {"outcome": "resolved" | "not_mine" | "not_allowed"}` with the
+refuses, the card left live). `200 {"outcome": "resolved" | "not_mine" | "not_allowed" | "unreachable"}` with the
 same meaning as there: who may answer is the person the card is addressed to,
 as the approvals judge the caller's `X-User-Id` on this gateway; `not_mine`
 means it was answered elsewhere first (the card is let go). `404` when the

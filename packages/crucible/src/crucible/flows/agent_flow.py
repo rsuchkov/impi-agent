@@ -7,6 +7,7 @@ can merge messages that arrived during a long turn into a single turn/reply.
 
 import asyncio
 import contextlib
+import copy
 import json
 import logging
 import secrets
@@ -53,12 +54,22 @@ from crucible.ports.agent.events import (
     ToolOutput,
     ToolStarted,
 )
-from crucible.ports.agent.runtime import NO_DELTAS, TokenUsage
+from crucible.ports.agent.runtime import NO_DELTAS, Deltas, TokenUsage
 from crucible.ports.agent.session_control import (
     MODE_REFUSED_OFF,
     ModeRefused,
     SessionModes,
     reads_as_command,
+)
+from crucible.ports.answer_judge import (
+    DEFAULT_MAX_REWRITES,
+    WITHHELD_TEXT,
+    AnswerAudience,
+    AnswerJudge,
+    Judgement,
+    Pass,
+    Revise,
+    Withhold,
 )
 from crucible.ports.attachments import FileKeeper, ReceivedFiles
 from crucible.ports.chat.client import ChatClient, ConversationView, WhisperedNotices
@@ -89,6 +100,7 @@ from crucible.ports.telemetry import (
     CONTENT_LEVELS,
     CONTENT_NONE,
     CONTENT_TEXT,
+    AnswerJudged,
     ModelCalled,
     Telemetry,
     TurnEnded,
@@ -195,6 +207,22 @@ def _format_time(dt: datetime) -> str:
     """Render a message time for the prompt envelope. UTC keeps it unambiguous; the
     newest message is ~now, so the agent can reason about when things were said."""
     return dt.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _changed(result: AgentResult, **changes: Any) -> AgentResult:
+    """A copy of a runtime's result with these fields changed — whatever the
+    runtime's own type, the original left as it came."""
+    changed = copy.copy(result)
+    for name, value in changes.items():
+        setattr(changed, name, value)
+    return changed
+
+
+def _joined_runs(first: AgentResult, then: AgentResult) -> AgentResult:
+    """A turn that ran twice in its session (a rewrite): the second run's
+    answer, with what both spent and every call both made."""
+    usage = then.usage if first.usage is None else first.usage if then.usage is None else first.usage + then.usage
+    return _changed(then, usage=usage, tool_calls=[*first.tool_calls, *then.tool_calls])
 
 
 class _TurnFacts:
@@ -399,7 +427,11 @@ class AgentFlow:
         telemetry_content: str = CONTENT_NONE,
         ledger: UsageStore | None = None,
         envelope_tag: Callable[[], str] = _new_envelope_tag,
+        answer_judge: AnswerJudge | None = None,
+        max_rewrites: int = DEFAULT_MAX_REWRITES,
     ) -> None:
+        if max_rewrites < 0:
+            raise ValueError(f"max_rewrites must be 0 or more, not {max_rewrites}")
         if telemetry_content not in CONTENT_LEVELS:
             raise ValueError(f"telemetry_content must be one of {', '.join(CONTENT_LEVELS)}, not {telemetry_content!r}")
         if history_max_chars <= 0 or history_message_max_chars <= 0:
@@ -436,6 +468,12 @@ class AgentFlow:
         self._received_files_of = received_files_of
         # Where a turn's telemetry goes (None = nobody listens).
         self._telemetry = telemetry
+        # What the application says of an answer before it is posted, and how
+        # many times the model may write it again (``ports.answer_judge``).
+        # While one is set, nothing of an answer's text goes out before its
+        # judgement — the text as it is written included.
+        self._answer_judge = answer_judge
+        self._max_rewrites = max_rewrites
         # Where a message's TurnScope is bound for the length of its turn, so the
         # tools the turn calls can read it. None = messages here carry none.
         self._turns = turns
@@ -531,14 +569,15 @@ class AgentFlow:
         ]
         return answers[0] if len(answers) == 1 else shared_entitlement(answers)
 
-    def _turn_profile(self, entitlement: Entitlement | None, record: SessionRecord) -> ConversationProfile:
+    def _turn_profile(self, entitlement: Entitlement | None, record: SessionRecord, gateway: str) -> ConversationProfile:
         """The profile this turn runs with: the agent's, or the conversation's
-        own when the application entitles it to less or tells it more — and
-        which model it runs on, called with what. Raises ``ModelNotAllowed``."""
-        if entitlement is None or self._conversation_profiles is None:
+        own when the application entitles it to less or tells it more, or its
+        ``gateway`` cannot carry out all the agent's tools — and which model it
+        runs on, called with what. Raises ``ModelNotAllowed``."""
+        if self._conversation_profiles is None:
             return ConversationProfile(self._profile)
         return self._conversation_profiles.build(
-            self._agent_name, self._profile, entitlement, record.runtime_session_id
+            self._agent_name, self._profile, entitlement or Entitlement(), record.runtime_session_id, gateway=gateway,
         )
 
     async def handle(self, msg: IncomingMessage, chat: ChatClient) -> TurnOutcome:
@@ -594,6 +633,10 @@ class AgentFlow:
                 record = replace(record, gateways=with_gateway_address(record, anchor.gateway, address))
         started = time.monotonic()
         facts = _TurnFacts(record.runtime_session_id, scope=anchor.turn, user_id=anchor.user_id)
+        if anchor.cwd:
+            # The turn's folder is the tools' to read too: a file the turn
+            # wrote there may be sent from it (``ChatFileService``).
+            facts.scope = replace(facts.scope, cwd=anchor.cwd)
         if self._keying.one_persons(self._agent_name, anchor) and ONE_PERSONS_ATTRIBUTE not in facts.scope.attributes:
             # The conversation is one person's own — a direct message, one kept
             # per author — which the tools that act as the person go by.
@@ -748,6 +791,119 @@ class AgentFlow:
         facts.joined.append((rendered, joined))
         logger.info("a message joined the running turn in %s/%s", self._agent_name, key)
         return joined
+
+    def _audience(self, anchor: IncomingMessage) -> AnswerAudience:
+        return AnswerAudience(
+            agent=self._agent_name, gateway=anchor.gateway, ref=anchor.ref, kind=anchor.kind, direct=anchor.direct,
+            user_id=anchor.user_id,
+        )
+
+    async def _judgement(self, anchor: IncomingMessage, text: str, rewrite: int) -> Judgement:
+        """The application's judgement on one writing of an answer. One it
+        could not give (an exception, an answer that is no judgement) holds
+        the answer back."""
+        assert self._answer_judge is not None
+        try:
+            judgement = await self._answer_judge.judge(self._audience(anchor), text, rewrite)
+        except Exception:  # noqa: BLE001 - an answer nobody could judge does not go
+            logger.exception("agent %s: the answer judge failed; the answer is held back", self._agent_name)
+            return Withhold(WITHHELD_TEXT)
+        if not isinstance(judgement, (Pass, Revise, Withhold)):
+            logger.error("agent %s: the answer judge gave %r, not a judgement; the answer is held back",
+                         self._agent_name, type(judgement).__name__)
+            return Withhold(WITHHELD_TEXT)
+        return judgement
+
+    def _tell_judged(self, outcome: str, rewrite: int, facts: _TurnFacts) -> None:
+        logger.info("agent %s: its answer (rewrite %d) was %s", self._agent_name, rewrite, outcome)
+        if self._telemetry is not None:
+            self._telemetry.record(AnswerJudged(
+                agent=self._agent_name, outcome=outcome, rewrite=rewrite, turn_id=facts.scope.turn_id,
+            ))
+
+    async def _judged(
+        self, profile: AgentProfile, runtime_session_id: str, anchor: IncomingMessage, result: AgentResult,
+        facts: _TurnFacts, observer: EventCallback, deltas: Deltas,
+    ) -> tuple[AgentResult, Withhold | None]:
+        """The turn's answer as the application lets it go: as it is, written
+        again in the same session for the reason it gives (up to
+        ``max_rewrites`` times), or held back — its ``Withhold``, or
+        ``WITHHELD_TEXT`` once the rewrites ran out or a rewrite said nothing.
+        The usage and the calls of every run add up to the turn's."""
+        rewrite = 0
+        while True:
+            judgement = await self._judgement(anchor, result.text, rewrite)
+            if isinstance(judgement, Pass):
+                self._tell_judged("passed", rewrite, facts)
+                return result, None
+            if isinstance(judgement, Withhold):
+                self._tell_judged("withheld", rewrite, facts)
+                return result, judgement
+            if rewrite == self._max_rewrites:
+                self._tell_judged("withheld", rewrite, facts)  # out of rewrites
+                return result, Withhold(WITHHELD_TEXT)
+            self._tell_judged("revised", rewrite, facts)
+            again = await self._runtime.run_stateful(
+                profile, runtime_session_id, self._revise_prompt(judgement.reason),
+                on_event=observer, cwd=anchor.cwd or None, deltas=deltas,
+            )
+            result = _joined_runs(result, again)
+            rewrite += 1
+            if not again.text or facts.stopped:
+                self._tell_judged("withheld", rewrite, facts)  # nothing to judge
+                return result, Withhold(WITHHELD_TEXT)
+
+    async def _stopped_text(
+        self, anchor: IncomingMessage, text: str, withheld: Withhold | None, facts: _TurnFacts,
+    ) -> str:
+        """What a stopped turn posts of what the model had written: as it is
+        without a judge; with one, only what the judge lets go — a stop must
+        not be a way past it."""
+        if self._answer_judge is None or not text:
+            return text
+        if withheld is not None:
+            return withheld.text
+        judgement = await self._judgement(anchor, text, 0)
+        if isinstance(judgement, Pass):
+            self._tell_judged("passed", 0, facts)
+            return text
+        self._tell_judged("withheld", 0, facts)
+        return judgement.text if isinstance(judgement, Withhold) else WITHHELD_TEXT
+
+    async def _post_answered(
+        self, chat: ChatClient, anchor: IncomingMessage, text: str, hop: int, facts: _TurnFacts,
+    ) -> None:
+        """An answer the model gave mid-turn (``Answered``), past the
+        application's judge: the session is busy with the rest of the turn,
+        so an answer it would have written again is held back instead."""
+        if self._answer_judge is None:
+            await chat.post_reply(anchor.ref, text, hop_depth=hop)
+            return
+        judgement = await self._judgement(anchor, text, 0)
+        if isinstance(judgement, Pass):
+            self._tell_judged("passed", 0, facts)
+            await chat.post_reply(anchor.ref, text, hop_depth=hop)
+            return
+        self._tell_judged("withheld", 0, facts)
+        await self._post_withheld(chat, anchor, judgement if isinstance(judgement, Withhold) else Withhold(WITHHELD_TEXT), hop)
+
+    async def _post_withheld(self, chat: ChatClient, anchor: IncomingMessage, withheld: Withhold, hop: int) -> None:
+        """What goes where an answer was held back, and the answer the
+        application had for the person alone, where the gateway can reach one."""
+        await chat.post_reply(anchor.ref, withheld.text, hop_depth=hop)
+        if withheld.private and anchor.user_id and isinstance(chat, WhisperedNotices):
+            await chat.whisper_notice(anchor.ref, anchor.user_id, withheld.private)
+        elif withheld.private:
+            logger.info("agent %s: the answer for the person alone was not sent: this gateway reaches nobody alone", self._agent_name)
+
+    def _revise_prompt(self, reason: str) -> str:
+        """The note that has the model write its answer again: the
+        application's words, never a person's."""
+        return (
+            "Your last answer was not posted — the application that runs you held it back: "
+            f"{one_line(reason, limit=500)}. Write the answer again for this conversation, keeping that in mind. "
+            "Do not mention this note."
+        )
 
     def _reshape_prompt(self, schema: Mapping[str, Any], missed: str) -> str:
         """The one more prompt when the answer missed its schema: the schema as
@@ -983,7 +1139,7 @@ class AgentFlow:
         # — decides what the prompt may point it at.
         entitlement = await self._turn_entitlement(fresh)
         try:
-            built = self._turn_profile(entitlement, record)
+            built = self._turn_profile(entitlement, record, anchor.gateway)
         except ModelNotAllowed as exc:
             # The application's answer and the agent's profile disagree: the
             # deployment's to settle, and nothing runs meanwhile.
@@ -1048,6 +1204,7 @@ class AgentFlow:
             if self._tracer is not None else None
         )
         interrupted = True  # until the runtime hands back a result
+        withheld: Withhold | None = None  # the answer held back, and what goes instead
         log = _TurnLog()
         names = await self._file_names(record.conversation_id)
         observer = self._observer(trace, log, names, anchor, record.conversation_id, facts, fresh, chat, followed)
@@ -1083,10 +1240,14 @@ class AgentFlow:
                     except OffSchema as miss:
                         logger.info("agent turn for %s answered off its schema (%s); asking once more",
                                     record.runtime_session_id, miss.why)
-                        result = await self._runtime.run_stateful(
+                        result = _joined_runs(result, await self._runtime.run_stateful(
                             profile, record.runtime_session_id, self._reshape_prompt(anchor.output_schema, miss.why),
                             on_event=observer, cwd=anchor.cwd or None, deltas=deltas,
-                        )
+                        ))
+                if self._answer_judge is not None and result.text and not facts.stopped:
+                    result, withheld = await self._judged(
+                        profile, record.runtime_session_id, anchor, result, facts, observer, deltas,
+                    )
             interrupted = False
             facts.result = result
         except AgentBusy as exc:
@@ -1144,8 +1305,16 @@ class AgentFlow:
             self._agent_name, record.conversation_id, engine_turn=anchor.engine_started,
         )
         if facts.stopped:
-            return await self._end_stopped(anchor, chat, facts, result.text)
+            return await self._end_stopped(anchor, chat, facts, await self._stopped_text(anchor, result.text, withheld, facts))
         truncated = result.truncated
+        if withheld is not None:
+            # The application's text in the answer's place — also when the
+            # model, asked to write it again, wrote nothing.
+            await self._post_withheld(chat, anchor, withheld, max(m.hop_depth for m in fresh) + 1)
+            # What the turn answered, to whoever reads it after (the
+            # telemetry, the application's after-turn hook): what was posted.
+            facts.result = _changed(result, text=withheld.text)
+            return TurnOutcome.REPLIED
         if result.text:
             # One hop past the deepest message in the batch, so any agent we
             # mention accounts for the cascade (see LoopGuard).
@@ -1225,7 +1394,8 @@ class AgentFlow:
 
         def on_event(event: AgentEvent) -> None:
             if isinstance(event, (TextDelta, ThoughtDelta, ToolOutput)):
-                if followed is not None:
+                held = self._answer_judge is not None and isinstance(event, (TextDelta, ThoughtDelta))
+                if followed is not None and not held:
                     followed.on_event(event)
                 return
             if isinstance(event, ModelCallEnded) and telemetry is not None:
@@ -1237,7 +1407,7 @@ class AgentFlow:
                 # read: posted now, where the turn answers; the turn goes on.
                 # The post is awaited before the turn's own reply (``_turn``).
                 hop = max(m.hop_depth for m in fresh) + 1
-                facts.posts.append(asyncio.ensure_future(chat.post_reply(anchor.ref, event.text, hop_depth=hop)))
+                facts.posts.append(asyncio.ensure_future(self._post_answered(chat, anchor, event.text, hop, facts)))
             if captions is not None and isinstance(event, ToolStarted) and not event.caption:
                 event = replace(event, caption=captions.caption(event.tool, _named(event.args, names)))
             log.record(event)

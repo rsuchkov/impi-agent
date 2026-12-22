@@ -83,13 +83,17 @@ class WsChatClient:
     async def whisper_notice(
         self, ref: ConversationRef, user_id: str, text: str, *, code: str = "", link: str = "", label: str = "",
     ) -> None:
-        # A service's frames reach that service alone, so a notice is private
-        # as it is; the link rides beside the text, for the service to show.
+        # A service's frames reach that service alone, but a conversation there
+        # may be a room of several people: the person it is for rides in the
+        # frame (``for_user_id``), for the service to show it to them alone. The
+        # link rides beside the text, for the service to show.
         if self._follows(ref):
             self._hub.emit(self._agent, ref.conversation_id, EV_NOTICE, code=code, text=text,
-                           **({"link": link, "label": label} if link else {}))
+                           **({"link": link, "label": label} if link else {}),
+                           **({"for_user_id": user_id} if user_id else {}))
             return
-        await self._hub.send(self._agent, ref.conversation_id, "notice", text, code=code, link=link, label=label)
+        await self._hub.send(self._agent, ref.conversation_id, "notice", text, code=code, link=link, label=label,
+                             for_user_id=user_id)
 
     async def post_files(
         self, ref: ConversationRef, files: list[OutgoingFile], *, text: str = "", hop_depth: int = 0

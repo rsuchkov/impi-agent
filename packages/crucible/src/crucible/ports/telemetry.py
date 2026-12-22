@@ -153,6 +153,19 @@ class CardAnswered:
 
 
 @dataclass(frozen=True)
+class AnswerJudged:
+    """An answer the application judged before it was posted
+    (``ports.answer_judge``), one per writing: passed, revised, withheld —
+    ``withheld`` too on the writing after which the rewrites ran out, one that
+    said nothing, and one the judge failed on."""
+
+    agent: str
+    outcome: str
+    rewrite: int  # which writing of the answer it was, 0 for the first
+    turn_id: str = ""
+
+
+@dataclass(frozen=True)
 class McpCalled:
     """One call of an MCP server's tool by the engine."""
 
@@ -230,7 +243,7 @@ class EngineState:
 
 
 TelemetryEvent = (
-    TurnEnded | ToolCalled | ModelCalled | CardAnswered | McpCalled | McpChecked | TaskRan | ConnectionChanged | BudgetHit
+    TurnEnded | ToolCalled | ModelCalled | CardAnswered | AnswerJudged | McpCalled | McpChecked | TaskRan | ConnectionChanged | BudgetHit
     | EngineState | McpGrantChanged
 )
 

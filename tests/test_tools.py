@@ -1653,6 +1653,37 @@ def test_session_env_writes_the_conversations_manifest_within_the_agents(tmp_pat
         wiring.session_env("assistant", "../escape", ("list_agents",))
 
 
+def test_a_conversation_is_not_told_of_tools_its_gateway_cannot_carry_out(tmp_path: Path) -> None:
+    """A gateway with no cards (``CAP_CONFIRMATION`` denied) beside one with
+    them: the agent advertises a widget tool, and a conversation on the first
+    is not told of it — the runner would refuse it there anyway."""
+    from crucible.config import ToolSettings
+    from crucible.ports.agent import AgentSpec
+    from crucible.tool_manifests import MANIFEST_ENV
+    from crucible.tools import ToolWiring
+    from crucible.tools.base import CAP_WIDGETS
+
+    wiring = ToolWiring(
+        ToolSettings(enabled=True, server_host="127.0.0.1", server_port=8422, max_grant_s=900),
+        registry=engine_tool_registry(), data_dir=str(tmp_path), interactivity_on=True,
+    )
+    spec = AgentSpec(
+        name="assistant", display_name="A", role="r", description="d", profile_dir=tmp_path,
+        tools=("list_agents", "ask_user_buttons"),
+    )
+    wiring.enroll(spec, None, gateway="slack")
+    wiring.enroll(spec, None, gateway="kiosk", denied_caps=frozenset({CAP_WIDGETS}))
+    agent_env = wiring.profile_env(spec)
+    assert wiring.allowlists["assistant"] == frozenset({"list_agents", "ask_user_buttons"})
+
+    assert wiring.session_env("assistant", "assistant--slack", None, gateway="slack") == agent_env
+    env = wiring.session_env("assistant", "assistant--kiosk", None, gateway="kiosk")
+    assert env is not None and wiring.session_allowlists["assistant--kiosk"] == frozenset({"list_agents"})
+    assert [entry["name"] for entry in json.loads(Path(env[MANIFEST_ENV]).read_text())] == ["list_agents"]
+    named = wiring.session_env("assistant", "assistant--kiosk", ("ask_user_buttons",), gateway="kiosk")
+    assert named is not None and wiring.session_allowlists["assistant--kiosk"] == frozenset()
+
+
 async def test_the_servers_session_door_is_the_mapping_it_was_built_with_even_when_empty() -> None:
     # The wiring's mapping is empty when the server is built and filled as
     # conversations start; a server that copied it would never see an entry.

@@ -9,7 +9,8 @@ started with (:mod:`environment`), what it may touch (:mod:`scope`), the child
 process itself with its stderr kept for the error that reports its death
 (:mod:`process`), a per-agent home for a runtime's own files (:mod:`homes`),
 what a folder a turn is given says to whoever works on it
-(:mod:`project_instructions`) and the installed package a program comes from (:mod:`packages`).
+(:mod:`project_instructions`), what of a profile's tools a conversation keeps
+(:mod:`narrowing`) and the installed package a program comes from (:mod:`packages`).
 It lives here so a second driver takes it as it is, and so the neutral layers
 above (the cleanup of memory, the settings) depend on nothing of any one
 runtime. Nothing in this package names a runtime.

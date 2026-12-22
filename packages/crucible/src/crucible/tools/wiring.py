@@ -363,7 +363,7 @@ class ToolWiring:
         return model_proxy_env(self._tools.server_url, connection, provider)
 
     def session_env(
-        self, agent: str, runtime_session_id: str, tools: Collection[str] | None
+        self, agent: str, runtime_session_id: str, tools: Collection[str] | None, *, gateway: str = "",
     ) -> dict[str, str] | None:
         """The tool env of one conversation's process: ``tools`` is what the
         conversation is entitled to, out of what its agent advertises (a name
@@ -372,17 +372,25 @@ class ToolWiring:
         in a profile). The conversation gets a manifest of its own and an entry in
         ``session_allowlists`` that the server enforces from now on. None
         means the agent's own: the entry goes, and the env points at the
-        agent's manifest. Called before every turn, so the entry always says
-        what the conversation's current turn may do."""
+        agent's manifest — unless the conversation's ``gateway`` cannot carry
+        out all of it (a capability a tool requires, a card to confirm it):
+        the tools it cannot are left out of what the conversation is told of,
+        by the rule the agent's own list is built by. Called before every turn,
+        so the entry always says what the conversation's current turn may do."""
         if self.registry is None:
             extra = self.envs.get(agent)
             return dict(extra) if extra else None
-        if tools is None:
+        ceiling = self.allowlists.get(agent, frozenset())
+        caps = self.gateway_caps.get(agent, {}).get(gateway)
+        if caps is not None and caps != self.caps.get(agent):
+            # Only what this gateway can serve, of what the agent advertises.
+            ceiling = frozenset(_gate_tools(self.registry, tuple(ceiling), caps, self.withdrawn)[0])
+        if tools is None and ceiling == self.allowlists.get(agent, frozenset()):
             self.session_allowlists.pop(runtime_session_id, None)
             return {**self.envs[agent], MANIFEST_ENV: str(manifest_path(self.manifests_dir, agent))}
-        ceiling = self.allowlists.get(agent, frozenset())
         # A conversation's set may name a server's tools whole, as a profile does.
-        allowed = tuple(name for name in declared(self.registry, tuple(tools)) if name in ceiling)
+        named = tuple(ceiling) if tools is None else tuple(tools)
+        allowed = tuple(name for name in declared(self.registry, named) if name in ceiling)
         self.session_allowlists[runtime_session_id] = frozenset(allowed)
         path = self.registry.write_session_manifest(
             self.manifests_dir, agent, runtime_session_id, allowed

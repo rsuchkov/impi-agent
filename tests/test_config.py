@@ -435,6 +435,15 @@ def test_the_grant_ceiling_by_gateway_is_read_as_pairs(tmp_path) -> None:
     with pytest.raises(ValueError, match="not a gateway"):
         _seconds_by_gateway("slak=0")  # a ceiling on a misspelt gateway would guard nothing
     assert _seconds_by_gateway("delegation=0") == {"delegation": 0}
+    assert _seconds_by_gateway("kiosk=60", ("kiosk",)) == {"kiosk": 60}
+
+
+def test_an_applications_own_gateways_are_kinds_of_its_own_checked_as_the_settings_load() -> None:
+    assert _settings(app_gateways=" Kiosk, chat-2 ,kiosk").app_gateway_kinds() == ("kiosk", "chat-2")
+    assert _settings().app_gateway_kinds() == ()
+    for bad, said in (("slack", "the engine's own already"), ("two words", "not a gateway kind"), ("2kiosk", "not a gateway kind"), ("delegation", "own already")):
+        with pytest.raises(ValueError, match=f"APP_GATEWAYS: .*{said}"):
+            _settings(app_gateways=bad)
 
 
 def test_the_model_proxys_upstreams_are_read_per_connections_provider(monkeypatch) -> None:

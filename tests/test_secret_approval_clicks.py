@@ -201,6 +201,26 @@ async def test_a_click_on_another_replicas_question_is_handed_to_that_replica(tm
         await store.close()
 
 
+async def test_a_click_the_other_replica_did_not_take_leaves_the_question_waiting(tmp_path: Path) -> None:
+    """The replica the token names is known and did not answer: not ``NOT_MINE``
+    — that would retire the card while the question still waits there."""
+    class _Down(_Clicks):
+        async def forward_click(self, url, kind, token, value, user_id, gateway, *, origin=None):
+            raise ConnectionError("pod-b is restarting")
+
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    dispatcher = _dispatcher(
+        store, PendingApprovals(),
+        replica=Replica("a1", "http://pod-a:8428"),
+        replicas=_Replicas({"a1": "http://pod-a:8428", "b2": "http://pod-b:8428"}), clicks=_Down(ForwardedClick.RESOLVED),
+    )
+    try:
+        assert await dispatcher.resolve_approval("b2.tok", ANSWER_ONCE, APPROVER, origin=ClickOrigin(user_id=APPROVER)) is ApprovalOutcome.UNREACHABLE
+        assert await dispatcher.resolve_pending("b2.tok2", "yes", origin=ClickOrigin()) is False
+    finally:
+        await store.close()
+
+
 async def test_without_a_broker_an_approval_click_is_nobody_s(tmp_path: Path) -> None:
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
     try:

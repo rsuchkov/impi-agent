@@ -404,8 +404,9 @@ async def test_a_cancel_frame_stops_the_conversations_turn_and_says_whether_one_
         await hub.stop()
 
 
-async def test_a_private_notice_is_a_notice_frame_with_its_link() -> None:
-    # A service's frames reach that service alone; the link rides beside the text.
+async def test_a_private_notice_is_a_notice_frame_with_its_link_and_the_person_it_is_for() -> None:
+    # A service's frames reach that service alone, but a conversation there
+    # may be a room: the person it is for rides in the frame, the link beside the text.
     hub = _hub({"one": ("tok-1", None)})
     chat = WsChatClient(hub, "helper")
     hub.register_agent("helper", FakeSink(), chat)
@@ -418,10 +419,12 @@ async def test_a_private_notice_is_a_notice_frame_with_its_link() -> None:
             await chat.whisper_notice(ref, "user-7", "Not now.", code="not_admitted")
             assert await ws.receive_json(timeout=2) == {
                 "type": "notice", "agent": "helper", "conversation_id": "user-7", "text": "Sign in first.",
-                "code": "not_admitted", "link": "https://idp.example/s", "label": "Sign in",
+                "code": "not_admitted", "link": "https://idp.example/s", "label": "Sign in", "for_user_id": "user-7",
             }
             frame = await ws.receive_json(timeout=2)
-            assert "link" not in frame and "label" not in frame
+            assert "link" not in frame and "label" not in frame and frame["for_user_id"] == "user-7"
+            await chat.post_notice(ref, "Timed out.", code="timeout")
+            assert "for_user_id" not in await ws.receive_json(timeout=2)  # everyone's
             await ws.close()
     finally:
         await hub.stop()

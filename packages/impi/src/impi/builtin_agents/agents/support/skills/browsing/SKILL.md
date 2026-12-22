@@ -109,7 +109,7 @@ suggest pasting a password for an agent to type.
   inside its own directory (`playwright-cli screenshot
   --filename="$AGENT_FILES_DIR/page.png"`) and the agent needs `send_file`. The
   bundled skill says so; an agent writing to `/tmp` has an old copy, and that
-  one stops working entirely once the agents have containers of their own.
+  one does not work: `send_file` never sends from `/tmp`.
 
 ## What it costs
 

@@ -38,11 +38,7 @@ from crucible.ports.agent.spec import (
     ModelOption,
     TrustedAgent,
 )
-from crucible.ports.chat.gateway import (
-    GATEWAY_DELEGATION,
-    GATEWAY_KINDS,
-    GATEWAY_TRUSTED_DELEGATION,
-)
+from crucible.ports.chat.gateway import nameable_gateway_kinds
 from crucible.ports.turn import (
     CREDENTIAL_CONNECTION,
     CREDENTIAL_PLATFORM,
@@ -152,6 +148,7 @@ class FsProfileStore:
         # so with library=None, out loud, where the decision is made.
         library: Callable[[str], Path | None] | None,
         app_secret_prefixes: tuple[str, ...] = (),
+        app_gateways: tuple[str, ...] = (),
     ) -> None:
         # Absolute, so every path a profile hands a runtime is one: a child runs
         # in the profile's directory and reads a relative path from there, not
@@ -161,6 +158,9 @@ class FsProfileStore:
         self._root = Path(profiles_path).absolute()
         # The application's own secret families, never inherited by pattern.
         self._app_secret_prefixes = app_secret_prefixes
+        # The gateways the application builds of its own, which a profile may
+        # name beside the engine's (``Settings.app_gateway_kinds``).
+        self._app_gateways = app_gateways
         self._default_timeout = default_timeout
         self._default_provider = default_provider
         self._default_model = default_model
@@ -272,7 +272,7 @@ class FsProfileStore:
                     "(but `mcp__<server>__*`), no +/- edits of the runtime's defaults"
                 )
         confirm = _confirm(manifest, runtime.get("confirm"), tuple(tools))
-        tools_by_gateway = _tools_by_gateway(manifest, runtime.get("tools_by_gateway"), tuple(tools))
+        tools_by_gateway = _tools_by_gateway(manifest, runtime.get("tools_by_gateway"), tuple(tools), self._app_gateways)
         tools_by_credential = _tools_by_credential(manifest, runtime.get("tools_by_credential"), tuple(tools))
         models = _models(manifest, runtime.get("models"))
         tools_in_channels = (
@@ -675,7 +675,7 @@ def _models(manifest: Path, raw: object) -> tuple[ModelOption, ...]:
 
 
 def _tools_by_gateway(
-    manifest: Path, raw: object, tools: tuple[str, ...],
+    manifest: Path, raw: object, tools: tuple[str, ...], app_gateways: tuple[str, ...] = (),
 ) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """``runtime.tools_by_gateway``: a mapping of gateway kind to the tools a
     conversation there may use — a list of names from ``runtime.tools`` (or of
@@ -690,10 +690,10 @@ def _tools_by_gateway(
         raise ProfileError(f"{manifest}: runtime.tools_by_gateway must be a mapping of gateway to a list of tools")
     out: list[tuple[str, tuple[str, ...]]] = []
     for gateway, names in raw.items():
-        if gateway not in (*GATEWAY_KINDS, GATEWAY_DELEGATION, GATEWAY_TRUSTED_DELEGATION):
+        if gateway not in nameable_gateway_kinds(app_gateways):
             raise ProfileError(
                 f"{manifest}: runtime.tools_by_gateway names {gateway!r}; a gateway is one of "
-                f"{', '.join((*GATEWAY_KINDS, GATEWAY_DELEGATION, GATEWAY_TRUSTED_DELEGATION))}"
+                f"{', '.join(nameable_gateway_kinds(app_gateways))}"
             )
         out.append((gateway, _narrowing_list(manifest, f"runtime.tools_by_gateway.{gateway}", names, tools)))
     return tuple(out)

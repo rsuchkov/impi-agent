@@ -170,11 +170,13 @@ class ConversationProfiles(Protocol):
     """Builds the profile a conversation's process runs with: the agent's
     profile, narrowed and extended by an entitlement, for one runtime session.
     The same inputs give the same profile, so a runtime can tell by comparing
-    profiles whether the process it holds is the one this turn needs. Raises
+    profiles whether the process it holds is the one this turn needs.
+    ``gateway`` is the gateway the conversation is on ("" when unknown): the
+    tools it cannot carry out are not offered there. Raises
     ``ModelNotAllowed`` for a model the profile does not allow."""
 
     def build(
-        self, agent: str, profile: AgentProfile, entitlement: Entitlement, runtime_session_id: str
+        self, agent: str, profile: AgentProfile, entitlement: Entitlement, runtime_session_id: str, *, gateway: str = "",
     ) -> ConversationProfile: ...
 
 

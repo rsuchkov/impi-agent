@@ -15,6 +15,7 @@ from pathlib import Path
 from crucible.ports.agent import AgentProfile, AgentSpec
 from crucible.ports.agent.runtime import MODEL_PROXY_ENV
 from crucible.ports.agent.spec import DEFAULT_IDLE_TIMEOUT_S, SYSTEM_PROMPT_OVERRIDE
+from crucible.runtimes.common.narrowing import kept_tools
 from crucible.runtimes.pi.builtins import is_builtin
 from crucible.runtimes.pi.protocol import proxied_ref
 from crucible.tool_manifests import DEFERRED_ENV, MANIFEST_ENV, MCP_SERVER_TOOLS
@@ -204,8 +205,10 @@ def narrow_pi_profile(
 ) -> PiProfile:
     """This driver's ``ProfileNarrowing`` (``crucible.ports.entitlement``): the
     agent's profile as one conversation's process gets it. ``--tools`` keeps
-    only the names allowed — built-ins included, since it is one list — so a
-    tool the conversation was not given is not offered to the model either;
+    only the names allowed — built-ins included, since it is one list, and a
+    server's tools the profile declares as ``mcp__<server>__*`` as the names
+    of them the conversation was given — so a tool the conversation was not
+    given is not offered to the model either;
     the instructions follow the profile's own appended prompt; the env is the
     conversation's (its manifest among it).
 
@@ -228,8 +231,7 @@ def narrow_pi_profile(
     if fallback_models is not None:
         base = dataclasses.replace(base, fallback_models=tuple(fallback_models))
     if tools is not None:
-        allowed = set(tools)
-        base = dataclasses.replace(base, tools=tuple(t for t in base.tools if t in allowed))
+        base = dataclasses.replace(base, tools=kept_tools(base.tools, tuple(tools)))
     held = _held_tools(base.tools, tuple(deferred or ()))
     if held:
         if TOOL_SEARCH not in base.tools:

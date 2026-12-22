@@ -77,6 +77,10 @@ logger = logging.getLogger(__name__)
 _FORM_SUBMITTED_MESSAGE = "✅ Submitted."
 
 
+class _ForwardFailed(Exception):
+    """The replica a click belongs to is known and did not answer."""
+
+
 @dataclass(frozen=True)
 class AgentSink:
     """Where a resolved click is routed for one agent: its message sink (the
@@ -193,7 +197,10 @@ class InteractionDispatcher:
             await self._admit_click(principal, CLICK_APPROVAL, origin, text=value)
         outcome = self._approvals.resolve(token, value, person)
         if outcome is ApprovalOutcome.NOT_MINE:
-            forwarded = await self._forward(ClickKind.APPROVAL, token, value, origin)
+            try:
+                forwarded = await self._forward(ClickKind.APPROVAL, token, value, origin)
+            except _ForwardFailed:
+                return ApprovalOutcome.UNREACHABLE
             if forwarded is not None:
                 return ApprovalOutcome[forwarded.name]
         return outcome
@@ -235,7 +242,10 @@ class InteractionDispatcher:
             await self._admit_click(agent, CLICK_PENDING, origin, text=value)
         if self._pending.resolve(token, value):
             return True
-        forwarded = await self._forward(ClickKind.PENDING, token, value, origin)
+        try:
+            forwarded = await self._forward(ClickKind.PENDING, token, value, origin)
+        except _ForwardFailed:
+            return False
         return forwarded is ForwardedClick.RESOLVED
 
     async def _admit_click(
@@ -264,7 +274,8 @@ class InteractionDispatcher:
     ) -> ForwardedClick | None:
         """What the replica that asked did with the click — None when the token
         is nobody else's (untagged, our own, or its replica is gone). Raises
-        ``ClickNotAdmitted`` when that replica's admission did not admit it."""
+        ``ClickNotAdmitted`` when that replica's admission did not admit it,
+        and ``_ForwardFailed`` when that replica is there and did not answer."""
         if self._replica is None or self._replicas is None or self._clicks is None:
             return None
         minted_by = replica_of(token)
@@ -279,7 +290,7 @@ class InteractionDispatcher:
             )
         except Exception:
             logger.warning("click for replica %s at %s could not be forwarded", minted_by, url, exc_info=True)
-            return None
+            raise _ForwardFailed from None
         if isinstance(answer, NotAdmitted):
             raise ClickNotAdmitted(answer)
         return answer

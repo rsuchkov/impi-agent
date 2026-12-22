@@ -480,3 +480,20 @@ def test_the_deferred_note_says_to_load_a_tool_by_its_exact_name_before_calling_
     note = DEFERRED_NOTE % "open_form, mcp__docs__search"
     assert note.startswith("Some tools are not declared until you load them: open_form, mcp__docs__search.")
     assert "Before calling one of them, load it: call tool_search with its exact name" in note
+
+
+def test_a_server_the_profile_names_by_pattern_keeps_the_tools_the_conversation_was_given() -> None:
+    """``mcp__<server>__*`` against a conversation given some of the server's
+    tools by name: pi gets those names — before, it got none of them."""
+    from pathlib import Path
+
+    from crucible.runtimes.pi import PiProfile
+
+    profile = PiProfile(name="a", config_dir=Path("/agents/a"), timeout=5.0, tools=("read", "mcp__omni__*", "mcp__apps__*"))
+    given = ("read", "mcp__omni__trino_query", "mcp__omni__trino_tables", "mcp__other__x")
+    narrowed = narrow_pi_profile(profile, tools=given, instructions="", env=None)
+    assert narrowed.tools == ("read", "mcp__omni__trino_query", "mcp__omni__trino_tables")
+    whole = narrow_pi_profile(profile, tools=("mcp__omni__*",), instructions="", env=None)
+    assert whole.tools == ("mcp__omni__*",)
+    deferred = narrow_pi_profile(profile, tools=given, instructions="", env=None, deferred=("mcp__omni__trino_tables",))
+    assert "tool_search" in deferred.tools and "mcp__omni__trino_tables" in deferred.tools
