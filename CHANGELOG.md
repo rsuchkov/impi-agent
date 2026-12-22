@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.75.0 — 2026-12-22
+
 **Breaks:**
 
 - **`send_file` and a task's files no longer go from `/tmp`, nor from another
