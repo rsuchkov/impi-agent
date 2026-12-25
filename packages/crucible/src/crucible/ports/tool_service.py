@@ -31,6 +31,7 @@ OUTCOME_NOT_THROUGH_GATEWAY = "not_through_gateway"  # the conversation's gatewa
 OUTCOME_UNCONFIRMABLE = "unconfirmable"  # a confirmed tool with no gate to ask
 OUTCOME_CANNOT_RUN = "cannot_run"  # the tool's own word: impossible as asked
 OUTCOME_NOT_ASKED = "not_asked"  # the gate's refusal: nobody was asked
+OUTCOME_ANSWERS_REFUSED = "answers_refused"  # the application's no to what a person chose on the card
 OUTCOME_DENIED = "denied"  # a person said no
 OUTCOME_UNANSWERED = "unanswered"  # nobody answered the card in time
 OUTCOME_NO_APPROVER = "no_approver"  # nobody to ask

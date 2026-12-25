@@ -131,4 +131,5 @@ def _element(field: FormField) -> dict[str, Any]:
 
 
 def _options(field: FormField) -> list[dict[str, str]]:
-    return [{"text": o, "value": o} for o in field.options]
+    # Mattermost has no headings in a list: a group goes in front of the label.
+    return [{"text": f"{c.group} · {c.label}" if c.group else c.label, "value": c.value} for c in field.option_choices()]

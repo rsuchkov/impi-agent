@@ -582,7 +582,7 @@ In order:
 A tool added to a profile applies on **reload**; a `403 forbidden` right after
 an edit means the change was not applied yet.
 
-Ten other 403s say what happened in the body (and, only in a turn an
+Eleven other 403s say what happened in the body (and, only in a turn an
 application runs as a step nobody waits in, `needs a person's confirmation,
 and nobody can be asked in this turn` from the gate and `nobody can answer a
 question in this turn` from an `ask_user_*` tool — no card was raised, the
@@ -613,6 +613,10 @@ model says what it needs). From the confirmation gate:
 - `abandoned by the caller` — the card was answered Allow, but the turn that
   asked had already been cancelled or had hung up. Nothing ran; the ledger
   says `abandoned`. Normal after an operator interrupted a turn.
+- `refused with what the person chose on the card: <reason>. Tell the user` —
+  the person said yes, and the application would not run the call with what
+  they chose on the card's fields (telemetry `answers_refused`); the reason
+  and the fix are the application's.
 - `not asked: <reason>. Tell the user, and do not retry` — an application's
   own gate decided not to put the question at all and said why (a budget of
   questions for the turn, a policy). Not seen with the engine's gate, which
@@ -623,6 +627,23 @@ model says what it needs). From the confirmation gate:
   account is not connected, the path is no file of the person's). No card was
   drawn and nothing ran; telemetry says `cannot_run`. The fix is in what the
   model was given, not in the engine.
+
+A confirmation card with fields beside yes or no (an application on the
+library adds them; `impi` adds none) logs
+`tool <name>: the card's fields could not be prepared` (the application's
+fields raised, named a type a card cannot ask with, or do not start at
+answers they take — the call is not asked, the model hears `not asked`),
+`approval <token>: answers refused` (a "Change…" form or a program's answer a
+field does not take), `tool <name>: the application refused the card's
+answers: <reason>` or `… could not apply the card's answers` (both the
+outcome `answers_refused`), `the window's answers are not among this call's
+options; asking again`, `card <token>: failed to open its form`, `card form
+for <token> at <url> could not be asked` (another replica holds the card)
+and `tool gate: could not redraw <post>`. A person pressing "Change…" is told
+"There is nothing on that card for you to change any more." once the card is
+over (or not theirs), and "That is not an answer the card takes." for an
+answer it refuses; "Change…" needs what forms need — on Mattermost the
+interactions server reachable, on Slack a live click.
 
 **A built-in asked about (`runtime.confirm`).** A runtime's own tool the
 profile lists in `runtime.confirm` puts the same card up before each call the

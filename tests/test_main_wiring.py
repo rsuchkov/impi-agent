@@ -561,7 +561,12 @@ async def test_a_replica_owns_its_conversations_and_carries_the_internal_routes(
     for the replicas' own routes, every flow is served through ownership, the
     tokens the gate mints name this replica, and a heartbeat says it is alive."""
     from crucible.flows.owned import OwnedFlow
-    from crucible.gateways.http.internal import CLICKS_PATH, MAY_ANSWER_PATH, TURNS_PATH
+    from crucible.gateways.http.internal import (
+        CARD_FORM_PATH,
+        CLICKS_PATH,
+        MAY_ANSWER_PATH,
+        TURNS_PATH,
+    )
     from crucible.ports.replica import REPLICA_LEASE_PREFIX
 
     settings = _settings(tmp_path).model_copy(
@@ -571,7 +576,7 @@ async def test_a_replica_owns_its_conversations_and_carries_the_internal_routes(
     try:
         assert app.heartbeat is not None and app.forwarder is not None
         assert app.http_hub is not None and app.ws_hub is None
-        assert {r.path for r in app.http_hub._routes} == {TURNS_PATH, CLICKS_PATH, MAY_ANSWER_PATH}
+        assert {r.path for r in app.http_hub._routes} == {TURNS_PATH, CLICKS_PATH, MAY_ANSWER_PATH, CARD_FORM_PATH}
         unit = app.units[0]
         coalescer = app.sinks_by_agent["assistant"].sink
         assert isinstance(coalescer, MessageCoalescer)

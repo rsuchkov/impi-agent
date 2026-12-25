@@ -22,6 +22,7 @@ its id in front, so whichever replica the click reaches knows where the
 question is.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Protocol
@@ -32,6 +33,7 @@ from crucible.ports.admission import (
     ClickOrigin,
     NotAdmitted,
 )
+from crucible.ports.card_inputs import CardForm
 from crucible.ports.chat.flow import TurnOutcome
 from crucible.ports.chat.types import IncomingMessage
 
@@ -100,18 +102,28 @@ class ForwardedClick(Enum):
     NOT_ALLOWED = auto()  # a live request, but this person may not answer it
     NOT_MINE = auto()  # nothing waits for this token there either
     UNREACHABLE = auto()  # it was passed on again, and the replica it names did not answer
+    INVALID = auto()  # answers to the card's fields that they do not take
+    CHANGED = auto()  # what the card's fields hold was changed; nothing decided
 
 
 class ClickForwarder(Protocol):
     async def forward_click(
         self, url: str, kind: ClickKind, token: str, value: str, user_id: str, gateway: str,
-        *, origin: ClickOrigin | None = None,
+        *, origin: ClickOrigin | None = None, answers: Mapping[str, object] | None = None,
     ) -> ForwardedClick | NotAdmitted:
         """What the replica at ``url``, which asked the question the token
         names, did with the click — or, when its admission did not admit the
         clicker (judged there, where the agent the question is for is known),
         what to tell them. ``origin`` is who clicked and where, for that
-        judgement."""
+        judgement; ``answers``, answers to the card's fields that came with
+        it (``CHANGE_INPUTS_VALUE`` as the value: those answers alone, nothing
+        decided)."""
+        ...
+
+    async def ask_card_form(self, url: str, token: str, user_id: str, gateway: str) -> CardForm | None:
+        """The fields of the card the replica at ``url`` asked, holding what is
+        chosen now, for this person to change — None when there is no such
+        card there, it has no fields, or the person may not answer it."""
         ...
 
     async def ask_may_answer(self, url: str, token: str, user_id: str, gateway: str) -> bool:

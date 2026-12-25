@@ -5,10 +5,12 @@ approval without importing the store or the chat clients that producing one
 needs.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from crucible.ports.agent.confirmation import ConfirmOutcome
+from crucible.ports.card_inputs import Refuse
 from crucible.ports.chat.types import CallPreview
 
 
@@ -24,13 +26,25 @@ class NotAsked:
     reason: str
 
 
+@dataclass(frozen=True)
+class AllowedWith:
+    """A yes, with the arguments the call runs with: the person answered the
+    card's fields and the application applied the answers
+    (``ports.card_inputs``). ``ALLOWED`` is a yes with the model's own."""
+
+    args: Mapping[str, Any]
+
+
 class ToolApproving(Protocol):
     """Ask a human whether a tool call may go ahead.
 
     The tool server holds one of these and consults it before executing a tool
-    that declares ``requires_confirmation``. Anything but ``ALLOWED`` means the
-    call does not happen, and says why: a refusal, a silence, nobody available
-    to ask — or ``NotAsked``, when the gate never asked and says why. ``preview``
+    that declares ``requires_confirmation``. Anything but a yes (``ALLOWED`` or
+    ``AllowedWith``) means the call does not happen, and says why: a refusal, a silence, nobody available
+    to ask — or ``NotAsked``, when the gate never asked and says why. A yes
+    is ``ALLOWED``, or ``AllowedWith`` the arguments to run with instead of
+    the model's; ``Refuse`` is the application's no to the answers a person
+    gave on the card's fields. ``preview``
     is what the tool itself says the call would do (``Tool.describe``), for the
     card; None means the person is shown the arguments. ``display_name`` is the
     tool's name for a person (``Tool.display_name``), "" when it declares none.
@@ -46,4 +60,4 @@ class ToolApproving(Protocol):
         preview: CallPreview | None = None,
         display_name: str = "",
         grantable: bool = True,
-    ) -> ConfirmOutcome | NotAsked: ...
+    ) -> ConfirmOutcome | NotAsked | AllowedWith | Refuse: ...

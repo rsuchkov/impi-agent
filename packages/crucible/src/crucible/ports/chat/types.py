@@ -81,6 +81,10 @@ class Choice:
 
     label: str
     value: str
+    # The heading the option sits under in a long list ("Built-in", "Custom");
+    # "" when the list has none. Where a platform's control has no headings
+    # (a radio; any list on Mattermost) the group goes in front of the label.
+    group: str = ""
 
     @staticmethod
     def of(*labels: str) -> tuple["Choice", ...]:
@@ -257,6 +261,27 @@ class ApprovalCard:
     # Signs the card beside the tool: the person reading it in their chat did
     # not type the request they are asked to approve.
     asked_through: str = ""
+    # What the application asks the person to choose on the card, beside yes
+    # or no (``ports.card_inputs``), and what is chosen now — the field's
+    # name and value, in the form's order. A chat shows the choice and a
+    # button that opens the form; a program answers it with the click.
+    inputs: "Form | None" = None
+    answers: tuple[tuple[str, str], ...] = ()
+
+
+# The value of the control that opens a card's form (``ApprovalCard.inputs``)
+# rather than answering the card: a gateway opens the form on it and never
+# hands it on as an answer.
+CHANGE_INPUTS_VALUE = "change-inputs"
+CHANGE_INPUTS_LABEL = "Change…"
+# The prefix of the form state a card's form travels with, before the card's
+# token — what tells its submission from an application's form.
+CARD_INPUTS_STATE_PREFIX = "card-inputs:"
+# Said to the person who would change a card's fields when there is nothing
+# for them to change any more (answered, withdrawn, not theirs), and when an
+# answer is not one the card takes.
+CARD_INPUTS_GONE_TEXT = "There is nothing on that card for you to change any more."
+CARD_INPUTS_INVALID_TEXT = "That is not an answer the card takes."
 
 
 STEP_RUNNING = "running"
@@ -312,6 +337,14 @@ class FormField:
     # current value looks pre-filled and reads as something to add to, while the
     # submit gets an empty field and the caller has to guess what that meant.
     value: str = ""
+    # The options of a select or radio as label, value and group — for when
+    # what a person reads is not what comes back (an id), or the options have
+    # headings. When given, ``options`` is not read.
+    choices: tuple[Choice, ...] = ()
+
+    def option_choices(self) -> tuple[Choice, ...]:
+        """The field's options, whichever way they were given."""
+        return self.choices or Choice.of(*self.options)
 
 
 @dataclass(frozen=True)

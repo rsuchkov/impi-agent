@@ -5,13 +5,26 @@ from pathlib import Path
 
 import aiohttp
 
+from crucible.approvals import APPROVAL_KEY, PendingApprovals
+from crucible.approvals.controls import answers_said
 from crucible.gateways.mattermost import MattermostCallbackCodec
 from crucible.interactions import InteractionDispatcher, InteractionsServer
+from crucible.interactions.callbacks import WHISPERED_KEY, CardFormState
 from crucible.interactions.pending_ui import PendingUiRequests
 from crucible.interactions.ports import FormHandlers
 from crucible.interactions.service import InteractionService
 from crucible.ports.chat.interactions import form_from_json, form_to_json
-from crucible.ports.chat.types import KIND_DM, Action, ConversationRef, Form, FormField
+from crucible.ports.chat.types import (
+    CARD_INPUTS_GONE_TEXT,
+    CARD_INPUTS_INVALID_TEXT,
+    CHANGE_INPUTS_VALUE,
+    KIND_DM,
+    Action,
+    Choice,
+    ConversationRef,
+    Form,
+    FormField,
+)
 from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.fake_chat import FakeChat
 from tests.fakes.presence import presence_of
@@ -445,4 +458,201 @@ async def test_a_form_opened_in_a_direct_message_answered_in_a_thread_puts_its_b
         finally:
             await server.stop()
     finally:
+        await store.close()
+
+
+# --- fields on a confirmation card (K187) --------------------------------------
+
+
+def _deploy_form() -> Form:
+    return Form(title="Deploy", fields=(
+        FormField(name="env", label="Environment", type="select", choices=(
+            Choice("Staging", "stg", "Built-in"), Choice("Production", "prod", "Custom"),
+        )),
+    ))
+
+
+class WhisperingPoster(FakePoster):
+    """Opens dialogs and says a word to one person in a conversation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.whispers: list[tuple[ConversationRef, str, str]] = []
+
+    async def whisper_notice(self, ref, user_id, text, *, code="", link="", label="") -> None:
+        self.whispers.append((ref, user_id, text))
+
+
+async def _card_server(store, poster, approvals: PendingApprovals) -> InteractionsServer:
+    dispatcher = InteractionDispatcher(store, presence_of(poster), PendingUiRequests(), store, approvals=approvals)
+    server = InteractionsServer(
+        dispatcher, MattermostCallbackCodec(), presence_of(poster),
+        host="127.0.0.1", port=0, dialog_submit_url="http://x/dialog",
+    )
+    await server.start()
+    return server
+
+
+def _register_card(approvals: PendingApprovals, token: str = "tok-1") -> list[dict]:
+    """A card about a deploy with one field, answerable by u9; what each change told the card."""
+    told: list[dict] = []
+    approvals.register(
+        token, kind="tool", principal="assistant", scopes=("deploy",), approvers=frozenset({"u9"}),
+        form=_deploy_form(), answers={"env": "stg"}, on_answers=lambda a: told.append(dict(a)),
+    )
+    return told
+
+
+async def _post_json(port: int, path: str, body: dict) -> dict:
+    async with aiohttp.ClientSession() as s:
+        async with s.post(f"http://127.0.0.1:{port}{path}", json=body) as resp:
+            assert resp.status == 200
+            return await resp.json()
+
+
+def _change(token: str = "tok-1", user_id: str = "u9", **context) -> dict:
+    return {"user_id": user_id, "channel_id": "C9", "trigger_id": "trg-1",
+            "context": {APPROVAL_KEY: token, "value": CHANGE_INPUTS_VALUE, **context}}
+
+
+def _card_dialog(card: CardFormState, submission: dict, *, user_id: str = "u9", cancelled: bool = False) -> dict:
+    return {"type": "dialog_submission", "state": card.encode(), "cancelled": cancelled,
+            "user_id": user_id, "submission": submission}
+
+
+async def test_the_change_button_opens_the_cards_fields_as_a_dialog_and_answers_nothing(tmp_path: Path) -> None:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    poster, approvals = WhisperingPoster(), PendingApprovals()
+    server = await _card_server(store, poster, approvals)
+    try:
+        _register_card(approvals)
+        assert await _post_json(server.port, "/interact", _change()) == {}  # no message change; the dialog is up
+        [(trigger, form, submit_url, state)] = poster.dialogs
+        assert (trigger, submit_url) == ("trg-1", "http://x/dialog")
+        assert form.fields[0].name == "env" and form.fields[0].value == "stg"  # what is chosen now
+        assert CardFormState.decode(state) == CardFormState("tok-1", "assistant", whispered=False, channel_id="C9")
+        assert approvals.pending("tok-1")  # nothing decided
+        # A whispered card's dialog remembers it, for telling the person what they chose.
+        assert await _post_json(server.port, "/interact", _change(**{WHISPERED_KEY: "1"})) == {}
+        card = CardFormState.decode(poster.dialogs[-1][3])
+        assert card is not None and card.whispered is True
+    finally:
+        await server.stop()
+        await store.close()
+
+
+async def test_a_change_with_nothing_to_change_is_said_to_the_clicker(tmp_path: Path) -> None:
+    """A card nobody waits on any more, and one the clicker may not answer:
+    no dialog, a line they alone see."""
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    poster, approvals = WhisperingPoster(), PendingApprovals()
+    server = await _card_server(store, poster, approvals)
+    try:
+        _register_card(approvals)
+        gone = {"ephemeral_text": CARD_INPUTS_GONE_TEXT}
+        assert await _post_json(server.port, "/interact", _change("long-gone")) == gone
+        assert await _post_json(server.port, "/interact", _change(user_id="u8")) == gone
+        assert poster.dialogs == []
+    finally:
+        await server.stop()
+        await store.close()
+
+
+async def test_a_submitted_card_dialog_changes_the_answers_and_tells_a_whispered_cards_reader(tmp_path: Path) -> None:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    poster, approvals = WhisperingPoster(), PendingApprovals()
+    server = await _card_server(store, poster, approvals)
+    try:
+        told = _register_card(approvals)
+        card = CardFormState("tok-1", "assistant", whispered=True, channel_id="C9")
+        assert await _post_json(server.port, "/dialog", _card_dialog(card, {"env": "prod"})) == {}
+        assert told == [{"env": "prod"}]
+        form = approvals.form_of("tok-1")
+        assert form is not None and form.fields[0].value == "prod" and approvals.pending("tok-1")
+        [(ref, user, text)] = poster.whispers
+        assert (ref.channel_id, user) == ("C9", "u9")
+        assert text == answers_said(form, ["env"]) and "prod" in text.lower()  # the card as it now holds the answer
+        assert poster.retracted == []  # nothing an application's form would strike off
+    finally:
+        await server.stop()
+        await store.close()
+
+
+async def test_a_submitted_card_dialog_of_a_card_in_the_open_leaves_the_telling_to_the_card(tmp_path: Path) -> None:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    poster, approvals = WhisperingPoster(), PendingApprovals()
+    server = await _card_server(store, poster, approvals)
+    try:
+        told = _register_card(approvals)
+        card = CardFormState("tok-1", "assistant", channel_id="C9")
+        assert await _post_json(server.port, "/dialog", _card_dialog(card, {"env": "prod"})) == {}
+        assert told == [{"env": "prod"}] and poster.whispers == []
+    finally:
+        await server.stop()
+        await store.close()
+
+
+async def test_an_answer_the_card_does_not_take_keeps_the_dialog_open_saying_why(tmp_path: Path) -> None:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    poster, approvals = WhisperingPoster(), PendingApprovals()
+    server = await _card_server(store, poster, approvals)
+    try:
+        told = _register_card(approvals)
+        card = CardFormState("tok-1", "assistant", whispered=True, channel_id="C9")
+        answer = await _post_json(server.port, "/dialog", _card_dialog(card, {"env": "nope"}))
+        assert answer == {"error": CARD_INPUTS_INVALID_TEXT}
+        form = approvals.form_of("tok-1")
+        assert told == [] and form is not None and form.fields[0].value == "stg" and poster.whispers == []
+    finally:
+        await server.stop()
+        await store.close()
+
+
+async def test_a_cancelled_card_dialog_changes_nothing(tmp_path: Path) -> None:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    poster, approvals = WhisperingPoster(), PendingApprovals()
+    server = await _card_server(store, poster, approvals)
+    try:
+        told = _register_card(approvals)
+        card = CardFormState("tok-1", "assistant", whispered=True, channel_id="C9")
+        assert await _post_json(server.port, "/dialog", _card_dialog(card, {}, cancelled=True)) == {}
+        form = approvals.form_of("tok-1")
+        assert told == [] and form is not None and form.fields[0].value == "stg"
+        assert poster.whispers == [] and approvals.pending("tok-1")
+    finally:
+        await server.stop()
+        await store.close()
+
+
+async def test_a_card_dialog_submitted_after_the_card_was_answered_says_so(tmp_path: Path) -> None:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    poster, approvals = WhisperingPoster(), PendingApprovals()
+    server = await _card_server(store, poster, approvals)
+    try:
+        card = CardFormState("gone-tok", "assistant", channel_id="C9")
+        assert await _post_json(server.port, "/dialog", _card_dialog(card, {"env": "prod"})) == {}
+        assert [(ref.channel_id, user, text) for ref, user, text in poster.whispers] == [("C9", "u9", CARD_INPUTS_GONE_TEXT)]
+    finally:
+        await server.stop()
+        await store.close()
+
+
+async def test_a_ticked_box_on_a_whispered_card_is_told_back_as_yes(tmp_path: Path) -> None:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    poster, approvals = WhisperingPoster(), PendingApprovals()
+    server = await _card_server(store, poster, approvals)
+    try:
+        approvals.register(
+            "tok-1", kind="tool", principal="assistant", scopes=("deploy",), approvers=frozenset({"u9"}),
+            form=Form(title="Deploy", fields=(FormField(name="force", label="Force", type="bool", optional=True),)),
+            answers={"force": "false"},
+        )
+        card = CardFormState("tok-1", "assistant", whispered=True, channel_id="C9")
+        assert await _post_json(server.port, "/dialog", _card_dialog(card, {"force": True})) == {}
+        form = approvals.form_of("tok-1")
+        assert form is not None and form.fields[0].value == "true"  # the answer itself was taken
+        [(_, _, text)] = poster.whispers
+        assert "Force: yes" in text
+    finally:
+        await server.stop()
         await store.close()

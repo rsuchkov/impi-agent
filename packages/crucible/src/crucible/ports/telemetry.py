@@ -150,6 +150,10 @@ class CardAnswered:
     grant_s: int  # the window opened, when one was
     turn_id: str = ""  # the turn whose call was asked about
     parent_turn_id: str = ""  # the asker's turn, when the turn is a task's
+    # The names of the card's inputs (``ports.card_inputs``) on a yes — every
+    # field the card asked with, changed or not; empty otherwise. Never what
+    # was chosen.
+    input_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

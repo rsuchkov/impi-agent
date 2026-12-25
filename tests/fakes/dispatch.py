@@ -27,6 +27,8 @@ class FakeDispatcher:
         opened=ScreenOpened(owned=False),
         command_result=None,
         redrawn=Redrawn(),
+        card_form=None,
+        card_answers=ApprovalOutcome.CHANGED,
     ) -> None:
         self.calls: list = []
         self.quoted: list = []  # what each invoked command pointed at
@@ -40,6 +42,9 @@ class FakeDispatcher:
         self._opened = opened
         self._command_result = command_result
         self._redrawn = redrawn
+        self.answers: list = []  # the card answers each resolve_approval carried (None for none)
+        self._card_form = card_form  # what card_form answers: a CardForm, or None for nothing to change
+        self._card_answers = card_answers  # the outcome set_card_answers answers with
         self.stop_command = ""  # a test that maps a reaction to stopping sets it
         self.stopped: list[tuple[str, str]] = []  # (agent, conversation) each stop asked
         self.stop_gateways: list[str] = []
@@ -54,10 +59,19 @@ class FakeDispatcher:
         self.stoppers.append(user_id)
         return self.stop_result if self.stop_result is not None else TurnStop.STOPPED
 
-    async def resolve_approval(self, token, value, user_id, *, gateway="", origin):
+    async def resolve_approval(self, token, value, user_id, *, gateway="", origin, answers=None):
         self.calls.append(("resolve_approval", token, value, user_id))
         self.gateways.append(gateway)
+        self.answers.append(answers)
         return self._approval
+
+    async def card_form(self, token, user_id, *, gateway=""):
+        self.calls.append(("card_form", token, user_id, gateway))
+        return self._card_form
+
+    async def set_card_answers(self, token, answers, user_id, *, gateway="", origin):
+        self.calls.append(("set_card_answers", token, dict(answers), user_id, gateway))
+        return self._card_answers
 
     async def may_answer(self, token, user_id, *, gateway=""):
         return True

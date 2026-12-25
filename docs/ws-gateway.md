@@ -286,12 +286,24 @@ waits on), `cards` (a screen; the same `postId` again redraws it), then
 gone. The service answers a control with an `action` frame:
 
 ```jsonc
-{"type": "action", "conversation_id": "user-42", "post_id": "…", "action_id": "yes",
+{"type": "action", "conversation_id": "user-42", "post_id": "…", "action_id": "yes", "answers": {"profile": "payments-ro"},
  "value": "…",            // a menu's pick; a button answers with its own value
  "user_id": "u42", "username": "alice"}   // optional: who clicked
 // → engine
 {"type": "outcome", "conversation_id": "user-42", "post_id": "…", "outcome": "resolved"}
 ```
+
+A confirmation card's event carries `inputs` — fields the application asks the
+person to choose beside yes or no (`name`, `label`, `type` — `select`,
+`radio`, `bool`, `text`, `textarea`, `number` — `optional`, `helpText`,
+`options` with `value`, `label`, `group`, and `value`, where it starts) — and
+`answers`, what each holds now, as strings (a `bool` `"true"` or `"false"`);
+empty on most cards. `answers` in the `action` answers them by name (only the
+ones changed are needed); an answer a field does not take, `answers` that is
+not an object or `answers` on a control that is not a confirmation's is an
+`error` frame `validation`, and nothing is decided. A `confirmation.updated`
+with live controls and new `answers` is the card after a person changed its
+fields elsewhere: keep it clickable.
 
 `outcome` is `resolved`, `redrawn` (a screen; `private_note` beside it when
 the screen tells the clicker something alone), `not_mine` (answered elsewhere

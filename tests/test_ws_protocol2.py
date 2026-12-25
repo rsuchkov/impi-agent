@@ -75,13 +75,16 @@ class _Dispatcher:
 
     def __init__(self, refuse: str = "") -> None:
         self.approvals: list[tuple] = []
+        self.answers: list = []  # the card answers each click carried (None for none)
+        self.outcome = ApprovalOutcome.RESOLVED
         self._refuse = refuse
 
-    async def resolve_approval(self, token, value, user_id, *, gateway="", origin):
+    async def resolve_approval(self, token, value, user_id, *, gateway="", origin, answers=None):
         if user_id == self._refuse:
             raise ClickNotAdmitted(NotAdmitted(text="sign in first", code="not_admitted", link="https://x/in"))
         self.approvals.append((token, value, user_id, gateway, origin.channel_id))
-        return ApprovalOutcome.RESOLVED
+        self.answers.append(answers)
+        return self.outcome
 
     async def resolve_pending(self, token, value, *, origin):
         return False
@@ -372,6 +375,34 @@ async def test_a_click_not_admitted_is_an_error_and_the_card_stays_live(tmp_path
         await ws.close()
 
 
+async def test_a_cards_fields_are_answered_with_the_action_frame(tmp_path: Path) -> None:
+    """``answers`` in an action answer the card's fields with the click; what is
+    not an object, or answers the fields do not take, are an error frame and
+    the card stays live."""
+    dispatcher = _Dispatcher()
+    async with _Stack(tmp_path, dispatcher=dispatcher) as stack:
+        ws = await stack.connect()
+        await _hello(ws, "turns")
+        post_id, _ = await _card_up(stack, ws)
+        click = {"type": "action", "conversation_id": "c1", "post_id": post_id, "action_id": "yes", "user_id": "u7"}
+        await ws.send_json({**click, "answers": "prod"})
+        refused = await ws.receive_json(timeout=2)
+        assert refused["type"] == "error" and refused["code"] == "validation" and dispatcher.approvals == []
+        dispatcher.outcome = ApprovalOutcome.INVALID
+        await ws.send_json({**click, "answers": {"env": "nope"}})
+        refused = await ws.receive_json(timeout=2)
+        assert refused["type"] == "error" and refused["code"] == "validation"
+        await _no_frame(ws, 0.1)  # nothing retired
+        dispatcher.outcome = ApprovalOutcome.RESOLVED
+        await ws.send_json({**click, "answers": {"env": "prod"}})
+        assert (await ws.receive_json(timeout=2))["outcome"] == "resolved"
+        assert dispatcher.answers == [{"env": "nope"}, {"env": "prod"}]
+        assert dispatcher.approvals[-1] == ("tok-1", "approve", "u7", "ws", "svc:c1")
+        await ws.send_json(click)
+        assert (await ws.receive_json(timeout=2))["outcome"] == "resolved" and dispatcher.answers[-1] is None
+        await ws.close()
+
+
 class _NotesThenRefuses(_Dispatcher):
     """Says something in the conversation, then refuses the click: what was
     said first must be read first."""
@@ -380,7 +411,7 @@ class _NotesThenRefuses(_Dispatcher):
         super().__init__()
         self._stack_ref = stack_ref
 
-    async def resolve_approval(self, token, value, user_id, *, gateway="", origin):
+    async def resolve_approval(self, token, value, user_id, *, gateway="", origin, answers=None):
         self._stack_ref[0].hub.emit("helper", "svc:c1", "notice", code="note", text="said before the refusal")
         raise ClickNotAdmitted(NotAdmitted(text="sign in first", code="not_admitted"))
 

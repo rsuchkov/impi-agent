@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from crucible.approvals.ports import NotAsked, ToolApproving
+from crucible.approvals.ports import AllowedWith, NotAsked, ToolApproving
 from crucible.ports.agent.confirmation import (
     BuiltinCall,
     BuiltinConfirmation,
@@ -30,6 +30,7 @@ from crucible.ports.agent.confirmation import (
 )
 from crucible.ports.agent.runtime import TurnClock
 from crucible.ports.attachments import ReceivedFiles
+from crucible.ports.card_inputs import Refuse
 from crucible.ports.chat.admin import ChatAdmin
 from crucible.ports.chat.directory import AgentDirectory, EntitledDirectory
 from crucible.ports.chat.files import FileService
@@ -51,6 +52,7 @@ from crucible.ports.telemetry import (
 )
 from crucible.ports.tool_service import (
     OUTCOME_ABANDONED,
+    OUTCOME_ANSWERS_REFUSED,
     OUTCOME_CANNOT_RUN,
     OUTCOME_CRASHED,
     OUTCOME_DENIED,
@@ -118,6 +120,7 @@ _REFUSALS = {
 # The gate's own refusal, with its reason: nobody was asked, so there is no
 # person to come back to — the model tells the user and stops.
 NOT_ASKED_ERROR = "not asked: {reason}. Tell the user, and do not retry"
+ANSWERS_REFUSED_ERROR = "refused with what the person chose on the card: {reason}. Tell the user"
 # The tool itself found the call impossible as asked (``Describing`` answered
 # ``CannotRun``): nobody was shown a card; the model hears what is missing.
 CANNOT_RUN_ERROR = "cannot run: {reason}. Tell the user what is missing; do not retry the same call"
@@ -511,7 +514,13 @@ class ToolRunner:
                 )
             if isinstance(outcome, NotAsked):
                 return _refused(OUTCOME_NOT_ASKED, NOT_ASKED_ERROR.format(reason=outcome.reason))
-            if outcome is not ConfirmOutcome.ALLOWED:
+            if isinstance(outcome, Refuse):
+                return _refused(OUTCOME_ANSWERS_REFUSED, ANSWERS_REFUSED_ERROR.format(reason=outcome.reason))
+            if isinstance(outcome, AllowedWith):
+                # The person's answers on the card, applied by the application:
+                # the call runs with these, not with what the model proposed.
+                args = dict(outcome.args)
+            elif outcome is not ConfirmOutcome.ALLOWED:
                 word, error = _REFUSALS[outcome]
                 return _refused(word, error)
             if abandoned is not None and abandoned():

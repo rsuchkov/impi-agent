@@ -648,6 +648,10 @@ class ApprovalGrant:
     granted_at: str
     expires_at: str
     revoked_at: str = ""
+    # What the person chose on the card's fields when they opened the window
+    # (JSON, name to value; "" for a card without fields): a call under the
+    # window runs with these (``ports.card_inputs``).
+    answers: str = ""
 
 
 @dataclass(frozen=True)

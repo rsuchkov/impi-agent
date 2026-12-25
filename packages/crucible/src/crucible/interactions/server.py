@@ -29,10 +29,12 @@ from aiohttp import web
 from aiohttp.abc import AbstractAccessLogger
 
 from crucible.approvals import ApprovalOutcome, decide, verdict_of
+from crucible.approvals.controls import answers_said
 from crucible.constant_time import matches_any
 from crucible.interactions.callbacks import (
     ActionCallback,
     CallbackCodec,
+    CardFormState,
     CommandCallback,
 )
 from crucible.interactions.dispatcher import InteractionDispatcher
@@ -43,13 +45,17 @@ from crucible.ports.chat.client import WhisperedNotices
 from crucible.ports.chat.types import (
     AGENT_UNAVAILABLE_TEXT,
     BUTTONS_RETIRED_TEXT,
+    CARD_INPUTS_GONE_TEXT,
+    CARD_INPUTS_INVALID_TEXT,
     CARD_OVER_TEXT,
+    CHANGE_INPUTS_VALUE,
     CLICK_UNREACHABLE_TEXT,
     COMMAND_ACK_TEXT,
     KIND_CHANNEL,
     KIND_DM,
     KIND_THREAD,
     NOT_AN_APPROVER_TEXT,
+    ConversationRef,
 )
 from crucible.receiver_paths import callback_path
 from crucible.server_port import bound_port
@@ -246,6 +252,10 @@ class InteractionsServer:
         # card once it has the answer, so nothing is replaced from here — except
         # a card shown to the clicker alone, which the platform cannot rewrite:
         # the reply says what the click decided, or that the question is over.
+        if cb.approval and cb.value == CHANGE_INPUTS_VALUE:
+            # Not an answer: the person would change what the card's fields
+            # hold — the form opens now, while the click's trigger lives.
+            return await self._open_card_form(cb)
         if cb.approval:
             outcome = await self._dispatcher.resolve_approval(
                 cb.approval, cb.value, cb.user_id, gateway=self._codec.gateway, origin=origin,
@@ -254,6 +264,10 @@ class InteractionsServer:
                 return web.json_response(self._codec.reply_notice(NOT_AN_APPROVER_TEXT))
             if outcome is ApprovalOutcome.UNREACHABLE:
                 return web.json_response(self._codec.reply_notice(CLICK_UNREACHABLE_TEXT))
+            if outcome is ApprovalOutcome.INVALID:
+                # The card's fields do not hold answers it takes: nothing was
+                # decided, and the card stays as it is, Change… and all.
+                return web.json_response(self._codec.reply_notice(CARD_INPUTS_INVALID_TEXT))
             if outcome is ApprovalOutcome.RESOLVED:
                 if cb.whispered:
                     _, words = verdict_of(decide(cb.value, cb.user_id))
@@ -318,12 +332,64 @@ class InteractionsServer:
         logger.info("form %s: dialog opened", cb.form_token[:8])
         return web.json_response(self._codec.reply_none())  # no message change; modal is up
 
+    async def _open_card_form(self, cb: ActionCallback) -> web.Response:
+        opened = await self._dispatcher.card_form(cb.approval, cb.user_id, gateway=self._codec.gateway)
+        if opened is None:
+            return web.json_response(self._codec.reply_notice(CARD_INPUTS_GONE_TEXT))
+        poster = self._presence.poster(opened.agent, self._codec.gateway)
+        if poster is None or not cb.trigger:
+            return web.json_response(self._codec.reply_notice(AGENT_UNAVAILABLE_TEXT))
+        state = CardFormState(
+            cb.approval, opened.agent, whispered=cb.whispered, channel_id=cb.channel_id,
+            thread_root_id=cb.thread_root_id,
+        )
+        try:
+            await poster.open_dialog(cb.trigger, opened.form, submit_url=self._dialog_submit_url, state=state.encode())
+        except Exception:
+            logger.exception("card %s: failed to open its form", cb.approval[:8])
+            return web.json_response(self._codec.reply_notice(AGENT_UNAVAILABLE_TEXT))
+        return web.json_response(self._codec.reply_none())
+
+    async def _card_form_submitted(self, card: CardFormState, submission: dict, user_id: str) -> web.Response:
+        """A card's form came back: what is chosen changes, nothing is decided.
+        The card is drawn again by whoever asked it; one shown to this person
+        alone cannot be, so they are told what they chose."""
+        try:
+            outcome = await self._dispatcher.set_card_answers(
+                card.token, submission, user_id, gateway=self._codec.gateway,
+                origin=ClickOrigin(user_id=user_id, gateway=self._codec.gateway, channel_id=card.channel_id),
+            )
+        except ClickNotAdmitted as refused:
+            await self._tell_not_admitted(refused, user_id)
+            return web.json_response(self._codec.reply_none())
+        if outcome is ApprovalOutcome.INVALID:
+            return web.json_response({"error": CARD_INPUTS_INVALID_TEXT})  # the dialog stays open, saying why
+        text = ""
+        if outcome is not ApprovalOutcome.CHANGED:
+            text = CARD_INPUTS_GONE_TEXT
+        elif card.whispered:
+            opened = await self._dispatcher.card_form(card.token, user_id, gateway=self._codec.gateway)
+            text = answers_said(opened.form, submission) if opened is not None else ""  # as the card now holds them
+        poster = self._presence.poster(card.agent, self._codec.gateway) if card.agent else None
+        if text and card.channel_id and isinstance(poster, WhisperedNotices):
+            ref = ConversationRef(card.channel_id, card.thread_root_id or card.channel_id, "", card.thread_root_id)
+            try:
+                await poster.whisper_notice(ref, user_id, text)
+            except Exception:
+                logger.warning("card %s: could not tell %s what they chose", card.token[:8], user_id, exc_info=True)
+        return web.json_response(self._codec.reply_none())
+
     async def _dialog(self, request: web.Request) -> web.Response:
         try:
             body = await request.json()
         except Exception:
             return web.json_response({"error": "bad request"}, status=400)
         cb = self._codec.parse_dialog(body)
+        card = CardFormState.decode(cb.state)
+        if card is not None:
+            if cb.cancelled:
+                return web.json_response(self._codec.reply_none())
+            return await self._card_form_submitted(card, cb.submission, cb.user_id)
         try:
             await self._dispatcher.submit_form(
                 cb.state, cb.submission, cb.cancelled, cb.user_id,

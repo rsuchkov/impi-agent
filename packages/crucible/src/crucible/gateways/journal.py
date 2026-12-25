@@ -35,7 +35,7 @@ from crucible.ports.agent.session_control import (
     CommandsAvailable,
     SessionModes,
 )
-from crucible.ports.chat.types import Action, ApprovalCard
+from crucible.ports.chat.types import Action, ApprovalCard, FormField
 from crucible.ports.traces import TurnCalls
 
 STATUS_RUNNING = "running"
@@ -241,6 +241,25 @@ def wire_card(card: ApprovalCard) -> dict:
         "expiresAt": card.expires_at,
         "verdict": card.verdict,
         "grantS": card.grant_s,
+        # What the application asks the person to choose, and what is chosen
+        # now: answered with the click (``answers`` in an action, by name).
+        "inputs": [wire_card_field(f) for f in card.inputs.fields] if card.inputs is not None else [],
+        "answers": dict(card.answers),
+    }
+
+
+def wire_card_field(field: FormField) -> dict:
+    """One of a card's fields as the contract carries it: its name, what a
+    person reads, its type, its options (value, label, group) and what it
+    starts at."""
+    return {
+        "name": field.name,
+        "label": field.label,
+        "type": field.type,
+        "optional": field.optional,
+        "helpText": field.help_text,
+        "options": [{"value": c.value, "label": c.label, "group": c.group} for c in field.option_choices()],
+        "value": field.value,
     }
 
 

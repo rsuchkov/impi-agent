@@ -14,7 +14,7 @@ JSON string; only this layer knows the shape).
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
 from crucible.ports.chat.types import (
@@ -75,30 +75,38 @@ class InteractionService(Protocol):
 
 
 def form_to_json(form: Form) -> str:
-    return json.dumps(
-        {
-            "title": form.title,
-            "intro": form.intro,
-            "submit_label": form.submit_label,
-            "open_label": form.open_label,
-            "fields": [
-                {
-                    "name": f.name,
-                    "label": f.label,
-                    "type": f.type,
-                    "options": list(f.options),
-                    "optional": f.optional,
-                    "placeholder": f.placeholder,
-                    "help_text": f.help_text,
-                }
-                for f in form.fields
-            ],
-        }
-    )
+    return json.dumps(form_to_dict(form))
 
 
 def form_from_json(spec: str) -> Form:
-    d = json.loads(spec)
+    return form_from_dict(json.loads(spec))
+
+
+def form_to_dict(form: Form) -> dict[str, Any]:
+    """A form as plain data: what a store keeps and a card carries."""
+    return {
+        "title": form.title,
+        "intro": form.intro,
+        "submit_label": form.submit_label,
+        "open_label": form.open_label,
+        "fields": [
+            {
+                "name": f.name,
+                "label": f.label,
+                "type": f.type,
+                "options": list(f.options),
+                "optional": f.optional,
+                "placeholder": f.placeholder,
+                "help_text": f.help_text,
+                "value": f.value,
+                "choices": [{"label": c.label, "value": c.value, "group": c.group} for c in f.choices],
+            }
+            for f in form.fields
+        ],
+    }
+
+
+def form_from_dict(d: Mapping[str, Any]) -> Form:
     return Form(
         title=d["title"],
         intro=d.get("intro", ""),
@@ -113,6 +121,10 @@ def form_from_json(spec: str) -> Form:
                 optional=f.get("optional", False),
                 placeholder=f.get("placeholder", ""),
                 help_text=f.get("help_text", ""),
+                value=f.get("value", ""),
+                choices=tuple(
+                    Choice(label=c["label"], value=c["value"], group=c.get("group", "")) for c in f.get("choices", ())
+                ),
             )
             for f in d["fields"]
         ),
@@ -153,6 +165,8 @@ def approval_card_to_json(card: ApprovalCard) -> str:
         "block_label": card.block_label, "block": card.block, "block_language": card.block_language,
         "danger": card.danger, "expires_at": card.expires_at, "verdict": card.verdict, "grant_s": card.grant_s,
         "asked_through": card.asked_through,
+        "inputs": form_to_dict(card.inputs) if card.inputs is not None else None,
+        "answers": [list(pair) for pair in card.answers],
     })
 
 
@@ -169,4 +183,6 @@ def approval_card_from_json(spec: str) -> ApprovalCard:
         danger=d.get("danger", False),
         expires_at=d.get("expires_at", ""), verdict=d.get("verdict", ""), grant_s=d.get("grant_s", 0),
         asked_through=d.get("asked_through", ""),
+        inputs=form_from_dict(d["inputs"]) if d.get("inputs") else None,
+        answers=tuple((str(name), str(value)) for name, value in d.get("answers", ())),
     )

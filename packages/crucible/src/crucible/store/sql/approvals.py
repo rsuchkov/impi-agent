@@ -32,6 +32,7 @@ approval_grants = Table(
     Column("granted_at", LONG_TEXT, nullable=False),
     Column("expires_at", ISO, nullable=False),
     Column("revoked_at", LONG_TEXT, nullable=False, server_default=text("('')")),
+    Column("answers", LONG_TEXT, nullable=False, server_default=text("('')")),
     Index("idx_grants_live", "kind", "principal", "scope", "expires_at"),
 )
 

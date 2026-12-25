@@ -6,8 +6,11 @@ translates that shape to and from these neutral records, so the HTTP receiver an
 the InteractionDispatcher never speak a platform's payload/response format.
 """
 
+import json
 from dataclasses import dataclass, field
 from typing import Protocol
+
+from crucible.ports.chat.types import CARD_INPUTS_STATE_PREFIX
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,7 @@ class ActionCallback:
     # the conversation and leaves nothing behind, while these are answered with
     # a duration and may open a window.
     approval: str = ""
+    thread_root_id: str = ""  # the thread the card sits in, where its controls say it (``THREAD_KEY``)
     # Set when the card clicked was shown to the clicker alone and its platform
     # cannot rewrite it by its id (``WHISPERED_KEY`` in the action's context, put
     # there at post time): nothing retires the card, so the click's own reply
@@ -48,6 +52,10 @@ class ActionCallback:
 # The context key a client marks a whispered card's actions with — Mattermost,
 # whose click says nothing else about the post it came from.
 WHISPERED_KEY = "whispered"
+# The thread a card shown to one person sits in, on its controls: a platform
+# whose click names no thread says it this way, for what the engine tells that
+# person afterwards to land beside the card.
+THREAD_KEY = "thread"
 
 
 @dataclass(frozen=True)
@@ -109,3 +117,38 @@ class CallbackCodec(Protocol):
     def reply_notice(self, text: str, *, link: str = "", label: str = "") -> dict: ...
     def reply_none(self) -> dict: ...
     def reply_ack(self, text: str, *, link: str = "", label: str = "") -> dict: ...
+
+
+@dataclass(frozen=True)
+class CardFormState:
+    """What a card's form travels with, out to the platform and back with its
+    submission: the card's token, the agent whose client opened it, and —
+    for telling the person what they chose where the card cannot be drawn
+    again (one shown to them alone) — whether it was whispered and where.
+    The token is what is checked: the rest only says where to speak."""
+
+    token: str
+    agent: str
+    whispered: bool = False
+    channel_id: str = ""
+    thread_root_id: str = ""
+
+    def encode(self) -> str:
+        return CARD_INPUTS_STATE_PREFIX + json.dumps(
+            {"t": self.token, "a": self.agent, "w": self.whispered, "c": self.channel_id, "r": self.thread_root_id},
+            separators=(",", ":"),
+        )
+
+    @staticmethod
+    def decode(state: str) -> "CardFormState | None":
+        """The state of a card's form, or None for any other form's."""
+        if not state.startswith(CARD_INPUTS_STATE_PREFIX):
+            return None
+        try:
+            d = json.loads(state[len(CARD_INPUTS_STATE_PREFIX):])
+            return CardFormState(
+                token=str(d["t"]), agent=str(d.get("a", "")), whispered=bool(d.get("w")),
+                channel_id=str(d.get("c", "")), thread_root_id=str(d.get("r", "")),
+            )
+        except (ValueError, KeyError, TypeError):
+            return None

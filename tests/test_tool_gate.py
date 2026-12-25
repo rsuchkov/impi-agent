@@ -22,6 +22,7 @@ from crucible.approvals import (
     ANSWER_DENY,
     ANSWER_ONCE,
     APPROVAL_KEY,
+    ApprovalOutcome,
     PendingApprovals,
     card_markdown,
 )
@@ -29,13 +30,18 @@ from crucible.approvals.card import card_rows
 from crucible.config import ToolSettings
 from crucible.interactions import toolgate
 from crucible.interactions.toolgate import ToolGate, tool_scope
+from crucible.ports.agent.confirmation import ConfirmOutcome
+from crucible.ports.card_inputs import GatedCall, Refuse
 from crucible.ports.chat.directory import AgentInfo
 from crucible.ports.chat.types import (
     ACTION_SELECT,
     KIND_DM,
     ApprovalCard,
     CallPreview,
+    Choice,
     ConversationRef,
+    Form,
+    FormField,
     PreviewRow,
 )
 from crucible.store.base import KIND_TOOL
@@ -64,6 +70,7 @@ class Dangerous(Tool):
         self.ran = 0
         self.preview: CallPreview | None = None
         self.described: list[ToolContext] = []
+        self.ran_with: list[dict[str, Any]] = []
 
     async def describe(self, ctx: ToolContext, args: dict[str, Any]) -> CallPreview | None:
         self.described.append(ctx)
@@ -71,6 +78,7 @@ class Dangerous(Tool):
 
     async def execute(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
         self.ran += 1
+        self.ran_with.append(dict(args))
         return {"ok": True}
 
 
@@ -213,6 +221,7 @@ async def _rig(tmp_path: Path, *, gated: bool = True, **over) -> Rig:
         events=over.pop("events", None),
         turns=over.pop("turns", None),
         call_grant_ttl_s=over.pop("call_grant_ttl_s", 86400),
+        card_inputs=over.pop("card_inputs", None),
         **({"clock": over.pop("gate_clock")} if "gate_clock" in over else {}),
     )
     dangerous, plain = Dangerous(), Harmless()
@@ -241,12 +250,12 @@ async def _call(rig: Rig, name: str, *, conversation: str = "") -> int:
     return status
 
 
-async def _call_told(rig: Rig, name: str, *, conversation: str = "") -> tuple[int, str]:
+async def _call_told(rig: Rig, name: str, *, conversation: str = "", args: dict | None = None) -> tuple[int, str]:
     """The status and what the model is told — the error text, or ""."""
     async with aiohttp.ClientSession() as session:
         async with session.post(
             f"http://127.0.0.1:{rig.port}/tool/{name}",
-            json={},
+            json=args or {},
             headers={**TOKEN, "X-Runtime-Session": conversation or rig.session},
         ) as response:
             body = await response.json()
@@ -1446,3 +1455,162 @@ def test_the_arguments_digest_is_the_canonical_json() -> None:
     assert toolgate.arguments_digest({"b": 1, "a": "é"}) == toolgate.arguments_digest({"a": "é", "b": 1})
     assert toolgate.arguments_digest({"a": 1}) != toolgate.arguments_digest({"a": "1"})
     assert toolgate.call_scope("t", "s", {}).startswith("t@s#")
+
+
+# -- fields the application adds to the card (ports.card_inputs) ------------------
+
+
+class _Profiles:
+    """An application that asks which access profile a call runs with."""
+
+    def __init__(self, offered: tuple[str, ...] = ("ro", "pay")) -> None:
+        self.offered = offered
+        self.asked: list[GatedCall] = []
+        self.applied: list[dict[str, str]] = []
+        self.fail = False
+
+    async def inputs(self, call: GatedCall) -> Form | None:
+        if self.fail:
+            raise RuntimeError("the profile service is down")
+        self.asked.append(call)
+        return Form(title="Profile", fields=(FormField(
+            name="profile", label="Access profile", type="select", value=self.offered[0],
+            choices=tuple(Choice(value.upper(), value, "Built-in") for value in self.offered),
+        ),))
+
+    async def apply(self, call: GatedCall, answers):
+        self.applied.append(dict(answers))
+        if answers["profile"] == "pay" and "refuse" in call.args:
+            return Refuse("payments are closed today")
+        return {**call.args, "profile": answers["profile"]}
+
+
+async def _change(rig: Rig, answers: dict[str, str]) -> None:
+    for _ in range(400):
+        for card in reversed(rig.poster.posts):
+            token = str(card.actions[0].context.get(APPROVAL_KEY, ""))
+            if token and rig.approvals.pending(token):
+                assert rig.approvals.set_answers(token, answers, CLICKER) is ApprovalOutcome.CHANGED
+                return
+        await asyncio.sleep(0.005)
+    raise AssertionError("nobody was asked")
+
+
+async def test_the_card_asks_the_applications_fields_and_the_call_runs_with_the_persons_answers(tmp_path: Path) -> None:
+    profiles, telemetry = _Profiles(), _Telemetry()
+    rig = await _rig(tmp_path, card_inputs=profiles, telemetry=telemetry)
+    try:
+        pending = asyncio.create_task(_call_told(rig, "dangerous", args={"target": "prod"}))
+        await _change(rig, {"profile": "pay"})
+        posted = rig.poster.posts[-1]
+        assert posted.card is not None and posted.card.inputs is not None and dict(posted.card.answers) == {"profile": "ro"}
+        assert "Access profile" in posted.text and "RO (Built-in)" in posted.text
+        for _ in range(400):  # the redraw runs beside the wait: until it has landed
+            if rig.poster.updated:
+                break
+            await asyncio.sleep(0.005)
+        redrawn = rig.poster.updated[-1]
+        assert dict(redrawn.card.answers) == {"profile": "pay"} and redrawn.actions  # drawn again, buttons and all
+        await _answer(rig, ANSWER_ONCE)
+        assert await pending == (200, "")
+        assert rig.tool.ran_with == [{"target": "prod", "profile": "pay"}]  # the person's choice, not the model's
+        assert profiles.asked[0].args == {"target": "prod"} and profiles.asked[0].tool == "dangerous"
+        closed = rig.poster.updated[-1].card
+        assert closed.verdict == "allowed_once" and dict(closed.answers) == {"profile": "pay"}
+        (audit,) = [a for a in await rig.store.list_audit(principal="assistant") if a.decision != "requested"][-1:]
+        assert '"profile": "pay"' in audit.detail  # what ran
+        (answered,) = [e for e in telemetry.events if e.outcome == "allowed_once"]
+        assert answered.input_names == ("profile",)
+    finally:
+        await _close(rig)
+
+
+async def test_the_application_may_refuse_what_the_person_chose(tmp_path: Path) -> None:
+    rig = await _rig(tmp_path, card_inputs=_Profiles())
+    try:
+        pending = asyncio.create_task(_call_told(rig, "dangerous", args={"refuse": True}))
+        await _change(rig, {"profile": "pay"})
+        await _answer(rig, ANSWER_ONCE)
+        status, told = await pending
+        assert status != 200 and "payments are closed today" in told
+        assert rig.tool.ran == 0
+    finally:
+        await _close(rig)
+
+
+async def test_a_window_keeps_the_persons_answers_and_asks_again_when_they_are_not_offered(tmp_path: Path) -> None:
+    profiles = _Profiles()
+    rig = await _rig(tmp_path, card_inputs=profiles)
+    try:
+        first = asyncio.create_task(_call_told(rig, "dangerous", args={"n": 1}))
+        await _change(rig, {"profile": "pay"})
+        await _answer(rig, "grant:900")
+        assert (await first)[0] == 200
+        # Under the window: no card, and the person's answer, whatever the model proposes.
+        assert (await _call_told(rig, "dangerous", args={"n": 2, "profile": "ro"}))[0] == 200
+        assert len(rig.poster.posts) == 1
+        assert rig.tool.ran_with[-1] == {"n": 2, "profile": "pay"}
+        # A call whose options no longer hold the answer is asked about afresh.
+        profiles.offered = ("ro",)
+        third = asyncio.create_task(_call_told(rig, "dangerous", args={"n": 3}))
+        await _answer(rig, ANSWER_ONCE)
+        assert (await third)[0] == 200
+        assert len(rig.poster.posts) == 2 and rig.tool.ran_with[-1] == {"n": 3, "profile": "ro"}
+    finally:
+        await _close(rig)
+
+
+async def test_fields_the_application_could_not_prepare_ask_nobody_and_run_nothing(tmp_path: Path) -> None:
+    profiles = _Profiles()
+    profiles.fail = True
+    rig = await _rig(tmp_path, card_inputs=profiles)
+    try:
+        status, told = await _call_told(rig, "dangerous")
+        assert status != 200 and "not asked" in told
+        assert rig.tool.ran == 0 and not rig.poster.posts
+    finally:
+        await _close(rig)
+
+
+async def test_a_card_about_a_runtimes_own_call_asks_no_fields(tmp_path: Path) -> None:
+    profiles = _Profiles()
+    rig = await _rig(tmp_path, card_inputs=profiles)
+    try:
+        gate = _gate_of(rig)
+        asking = asyncio.create_task(gate.confirm("assistant", "bash", {"command": "ls"},
+                                                  runtime_session_id=rig.session, asks_inputs=False))
+        await _answer(rig, ANSWER_ONCE)
+        assert await asking is ConfirmOutcome.ALLOWED
+        assert rig.poster.posts[-1].card is not None and rig.poster.posts[-1].card.inputs is None
+        assert not profiles.asked
+    finally:
+        await _close(rig)
+
+
+async def test_a_call_granted_ahead_runs_with_the_fields_starting_answers(tmp_path: Path) -> None:
+    """A program's yes (grant_call) read the call, not the card's fields: they
+    hold what the application starts them at."""
+    profiles = _Profiles()
+    rig = await _rig(tmp_path, card_inputs=profiles)
+    try:
+        record = await rig.store.get_by_runtime_session(rig.session)
+        assert record is not None
+        await _gate_of(rig).grant_call("assistant", record.conversation_id, "dangerous", {"n": 1}, granted_by="u1")
+        assert (await _call_told(rig, "dangerous", args={"n": 1}))[0] == 200
+        assert not rig.poster.posts and rig.tool.ran_with == [{"n": 1, "profile": "ro"}]
+    finally:
+        await _close(rig)
+
+
+async def test_a_refused_answer_opens_no_window(tmp_path: Path) -> None:
+    rig = await _rig(tmp_path, card_inputs=_Profiles())
+    try:
+        first = asyncio.create_task(_call_told(rig, "dangerous", args={"refuse": True}))
+        await _change(rig, {"profile": "pay"})
+        await _answer(rig, "grant:900")
+        assert (await first)[0] != 200
+        second = asyncio.create_task(_call_told(rig, "dangerous", args={"n": 2}))
+        await _answer(rig, ANSWER_ONCE)  # asked again: no window was left behind
+        assert (await second)[0] == 200 and len(rig.poster.posts) == 2
+    finally:
+        await _close(rig)

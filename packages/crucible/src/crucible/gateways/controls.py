@@ -67,14 +67,20 @@ def control_value(action: Action, given: str) -> str:
 async def answer_control(
     dispatcher: GatewayDispatcher, action: Action, value: str, *,
     post_id: str, user_id: str, gateway: str, origin: ClickOrigin,
+    answers: Mapping[str, object] | None = None,
 ) -> ControlAnswered:
     """Answer ``action`` of the card ``post_id`` with ``value`` for ``user_id``
-    on ``gateway``. Raises ``ControlRefused`` and ``ClickNotAdmitted``."""
+    on ``gateway``; ``answers``, answers to a confirmation card's fields given
+    with it. Raises ``ControlRefused`` and ``ClickNotAdmitted``."""
     context: Mapping[str, Any] = action.context
+    if answers is not None and not context.get(APPROVAL_KEY):
+        raise ControlRefused(REFUSED_VALIDATION, "`answers` answer a confirmation card's fields; this control has none")
     if context.get(APPROVAL_KEY):
         outcome = await dispatcher.resolve_approval(
-            str(context[APPROVAL_KEY]), value, user_id, gateway=gateway, origin=origin,
+            str(context[APPROVAL_KEY]), value, user_id, gateway=gateway, origin=origin, answers=answers,
         )
+        if outcome is ApprovalOutcome.INVALID:
+            raise ControlRefused(REFUSED_VALIDATION, "`answers` are not answers the card's fields take")
         return ControlAnswered(
             outcome.name.lower(), retire=NO_LONGER_ACTIVE if outcome is ApprovalOutcome.NOT_MINE else None,
         )

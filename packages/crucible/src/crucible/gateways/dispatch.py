@@ -13,11 +13,13 @@ is the click as the gateway saw it: who, where, which control — required, so
 no click reaches the dispatcher without somebody for the admission to judge.
 """
 
+from collections.abc import Mapping
 from typing import Protocol
 
 from crucible.approvals import ApprovalOutcome
 from crucible.interactions.screens import Redrawn, ScreenOpened
 from crucible.ports.admission import ClickOrigin
+from crucible.ports.card_inputs import CardForm
 from crucible.ports.chat.flow import TurnStop
 from crucible.ports.chat.types import Form, QuotedMessage
 
@@ -32,13 +34,28 @@ class FormOpen(Protocol):
 class GatewayDispatcher(Protocol):
     async def resolve_approval(
         self, token: str, value: str, user_id: str, *, gateway: str = "", origin: ClickOrigin,
+        answers: Mapping[str, object] | None = None,
     ) -> ApprovalOutcome:
         """Answer a request for authorization. Unlike every other click, this
         one may be addressed to particular people, so the result says whether
         the click was allowed to decide as well as whether it was recognized;
         ``gateway`` is the one the click came through, which is what tells who
         ``user_id`` is. A coroutine: the question may be waiting in another
-        replica."""
+        replica. ``answers``: answers to the card's fields given with the
+        click (``ApprovalCard.answers``)."""
+        ...
+
+    async def card_form(self, token: str, user_id: str, *, gateway: str = "") -> CardForm | None:
+        """The fields of a waiting card, holding what is chosen now, for this
+        person to change (the form a gateway opens on ``CHANGE_INPUTS_VALUE``);
+        None when there is nothing for them to change."""
+        ...
+
+    async def set_card_answers(
+        self, token: str, answers: Mapping[str, object], user_id: str, *, gateway: str = "", origin: ClickOrigin,
+    ) -> ApprovalOutcome:
+        """Change what is chosen on a waiting card's fields; nothing is decided.
+        ``INVALID`` when the fields do not take the answers."""
         ...
 
     async def may_answer(self, token: str, user_id: str, *, gateway: str = "") -> bool:

@@ -155,6 +155,17 @@ def _conversation_key(caller: Caller, conversation_id: str) -> str:
     return f"{caller.realm}{_SEP}{conversation_id}"
 
 
+def _card_answers(body: dict) -> dict[str, object] | None:
+    """The answers to a confirmation card's fields an action carries
+    (``answers``, field name to answer), None when it carries none."""
+    answers = body.get("answers")
+    if answers is None:
+        return None
+    if not isinstance(answers, dict):
+        raise Refusal(422, "validation", "`answers` must be an object of field names to answers")
+    return answers
+
+
 def _click_origin(caller: Caller, conversation: str, action_id: str) -> ClickOrigin:
     """The caller's click as the admission is asked about it: the caller, the
     conversation (its engine-side key) and the control."""
@@ -866,9 +877,12 @@ class HttpHub:
         try:
             outcome = await self._dispatcher.resolve_approval(
                 token, value, caller.user_id, gateway=GATEWAY_HTTP, origin=_click_origin(caller, key, action.id),
+                answers=_card_answers(body),
             )
         except ClickNotAdmitted as refused:
             raise _not_admitted_refusal(refused) from None
+        if outcome is ApprovalOutcome.INVALID:
+            raise Refusal(422, "validation", "`answers` are not answers the card's fields take")
         if outcome is ApprovalOutcome.NOT_MINE:
             await self.turns.release(post_id)
         return web.json_response({"outcome": outcome.name.lower()})
@@ -933,6 +947,7 @@ class HttpHub:
             answered = await answer_control(
                 self._dispatcher, action, value, post_id=post_id, user_id=caller.user_id,
                 gateway=GATEWAY_HTTP, origin=_click_origin(caller, turn.conversation, action.id),
+                answers=_card_answers(body),
             )
         except ClickNotAdmitted as refused:
             # Nothing was answered: the card stays up in the journal, to be

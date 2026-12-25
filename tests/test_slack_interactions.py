@@ -8,6 +8,7 @@ and a word for whoever clicks a request that is not theirs to answer.
 """
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -15,15 +16,23 @@ from slack_bolt.async_app import AsyncApp
 from slack_sdk.errors import SlackApiError
 
 from crucible.approvals import ApprovalOutcome
+from crucible.approvals.controls import answers_said
 from crucible.gateways.slack.interactions import SlackInteractions
 from crucible.gateways.slack.rendering import FORM_CALLBACK
+from crucible.interactions.callbacks import CardFormState
 from crucible.interactions.results import ActionResult
 from crucible.interactions.screens import ScreenOpened
+from crucible.ports.card_inputs import CardForm
 from crucible.ports.chat.types import (
     AGENT_UNAVAILABLE_TEXT,
+    CARD_INPUTS_GONE_TEXT,
+    CARD_INPUTS_INVALID_TEXT,
+    CHANGE_INPUTS_VALUE,
     CLICK_UNREACHABLE_TEXT,
     COMMAND_ACK_TEXT,
     NOT_AN_APPROVER_TEXT,
+    Choice,
+    ConversationRef,
     Form,
     FormField,
 )
@@ -222,6 +231,148 @@ async def test_a_click_on_a_request_that_is_gone_retires_the_buttons() -> None:
     updates = _recorder(it, "chat_update")
     await it.handle_action(_APPROVAL_CLICK)
     assert updates and updates[0]["blocks"] == [] and "no longer active" in updates[0]["text"]
+
+
+# --- fields on a confirmation card (K187) --------------------------------------------
+
+_DEPLOY_FORM = Form(title="Deploy", fields=(
+    FormField(name="env", label="Environment", type="select", value="stg", choices=(
+        Choice("Staging", "stg", "Built-in"), Choice("Production", "prod", "Custom"),
+    )),
+))
+
+
+class _WhisperingPoster(FakePoster):
+    """Opens modals and says a word to one person in a conversation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.whispers: list[tuple[ConversationRef, str, str]] = []
+
+    async def whisper_notice(self, ref, user_id, text, *, code="", link="", label="") -> None:
+        self.whispers.append((ref, user_id, text))
+
+
+def _change_click(*, whispered: bool = False, trigger: str = "TRIG") -> dict:
+    value = json.dumps({"token": "", "form": "", "value": CHANGE_INPUTS_VALUE, "approval": "APR"})
+    body: dict = {
+        "user": {"id": "U9"}, "channel": {"id": "C9"},
+        "actions": [{"type": "button", "action_id": "cruxw0", "value": value}],
+    }
+    if trigger:
+        body["trigger_id"] = trigger
+    if whispered:
+        body["container"] = {"type": "message", "message_ts": "1700.9", "channel_id": "C9", "thread_ts": "1700.1", "is_ephemeral": True}
+    else:
+        body["message"] = {"ts": "1700.5", "thread_ts": "1700.1"}
+    return body
+
+
+async def test_the_change_button_opens_the_cards_fields_as_a_modal_and_answers_nothing() -> None:
+    dispatcher = FakeDispatcher(card_form=CardForm("assistant", _DEPLOY_FORM))
+    poster = _WhisperingPoster()
+    it = _interactions(dispatcher, poster)
+    updates = _recorder(it, "chat_update")
+    whispers = _recorder(it, "chat_postEphemeral")
+    await it.handle_action(_change_click())
+    assert ("card_form", "APR", "U9", "slack") in dispatcher.calls
+    assert not any(c[0] in ("resolve_approval", "resolve_pending", "consume_action") for c in dispatcher.calls)
+    [(trigger, form, state)] = poster.opened
+    assert trigger == "TRIG" and form == _DEPLOY_FORM
+    assert CardFormState.decode(state) == CardFormState("APR", "assistant", whispered=False, channel_id="C9", thread_root_id="1700.1")
+    assert updates == [] and whispers == []  # the card stays as it is, buttons and all
+
+
+async def test_the_modal_of_a_whispered_card_remembers_it_was_whispered() -> None:
+    poster = _WhisperingPoster()
+    it = _interactions(FakeDispatcher(card_form=CardForm("assistant", _DEPLOY_FORM)), poster)
+    await it.handle_action(_change_click(whispered=True))
+    card = CardFormState.decode(poster.opened[0][2])
+    assert card is not None and card.whispered is True
+    assert (card.token, card.channel_id, card.thread_root_id) == ("APR", "C9", "1700.1")
+
+
+async def test_a_change_with_nothing_left_to_change_is_said_to_the_clicker_alone() -> None:
+    poster = _WhisperingPoster()
+    it = _interactions(FakeDispatcher(card_form=None), poster)
+    whispers = _recorder(it, "chat_postEphemeral")
+    await it.handle_action(_change_click())
+    assert poster.opened == []
+    assert whispers == [{"channel": "C9", "user": "U9", "text": CARD_INPUTS_GONE_TEXT}]
+
+
+async def test_a_change_click_without_a_trigger_cannot_open_the_modal_and_says_so() -> None:
+    poster = _WhisperingPoster()
+    it = _interactions(FakeDispatcher(card_form=CardForm("assistant", _DEPLOY_FORM)), poster)
+    whispers = _recorder(it, "chat_postEphemeral")
+    await it.handle_action(_change_click(trigger=""))
+    assert poster.opened == []
+    assert whispers == [{"channel": "C9", "user": "U9", "text": AGENT_UNAVAILABLE_TEXT}]
+
+
+def _card_view(card: CardFormState, env: str = "prod") -> dict:
+    return {
+        "user": {"id": "U9", "username": "alice"},
+        "view": {
+            "callback_id": FORM_CALLBACK,
+            "private_metadata": card.encode(),
+            "state": {"values": {"env": {"env": {"type": "static_select", "selected_option": {"value": env}}}}},
+        },
+    }
+
+
+async def test_a_submitted_card_modal_changes_the_answers_and_tells_a_whispered_cards_reader_what_they_chose() -> None:
+    # The card as it holds the answers once they changed: what the person is told.
+    changed = replace(_DEPLOY_FORM, fields=tuple(replace(f, value="prod") if f.name == "env" else f for f in _DEPLOY_FORM.fields))
+    dispatcher = FakeDispatcher(card_form=CardForm("assistant", changed), card_answers=ApprovalOutcome.CHANGED)
+    poster = _WhisperingPoster()
+    it = _interactions(dispatcher, poster)
+    card = CardFormState("APR", "assistant", whispered=True, channel_id="C9", thread_root_id="1700.1")
+    await it.handle_view(_card_view(card))
+    assert ("set_card_answers", "APR", {"env": "prod"}, "U9", "slack") in dispatcher.calls
+    assert not any(c[0] == "submit_form" for c in dispatcher.calls)  # never an application's form
+    [(ref, user, text)] = poster.whispers
+    assert (ref.channel_id, ref.thread_root_id, user) == ("C9", "1700.1", "U9")
+    assert text == answers_said(changed, ["env"]) and "Production (Custom)" in text
+
+
+async def test_a_submitted_card_modal_of_a_card_in_the_open_leaves_the_telling_to_the_card() -> None:
+    dispatcher = FakeDispatcher(card_form=CardForm("assistant", _DEPLOY_FORM), card_answers=ApprovalOutcome.CHANGED)
+    poster = _WhisperingPoster()
+    it = _interactions(dispatcher, poster)
+    await it.handle_view(_card_view(CardFormState("APR", "assistant", channel_id="C9", thread_root_id="1700.1")))
+    assert ("set_card_answers", "APR", {"env": "prod"}, "U9", "slack") in dispatcher.calls
+    assert poster.whispers == []  # the card is drawn again by whoever asked it
+
+
+async def test_an_answer_the_card_does_not_take_is_whispered_back() -> None:
+    poster = _WhisperingPoster()
+    it = _interactions(FakeDispatcher(card_answers=ApprovalOutcome.INVALID), poster)
+    await it.handle_view(_card_view(CardFormState("APR", "assistant", channel_id="C9"), env="nope"))
+    assert [(ref.channel_id, user, text) for ref, user, text in poster.whispers] == [("C9", "U9", CARD_INPUTS_INVALID_TEXT)]
+
+
+async def test_a_card_modal_submitted_after_the_card_is_gone_says_so() -> None:
+    poster = _WhisperingPoster()
+    it = _interactions(FakeDispatcher(card_answers=ApprovalOutcome.NOT_MINE), poster)
+    await it.handle_view(_card_view(CardFormState("APR", "assistant", channel_id="C9")))
+    assert [text for _, _, text in poster.whispers] == [CARD_INPUTS_GONE_TEXT]
+
+
+async def test_a_ticked_box_on_a_whispered_card_is_told_back_as_yes() -> None:
+    # What the owner holds once the change is taken: the checked answer, "true".
+    held = Form(title="Deploy", fields=(FormField(name="force", label="Force", type="bool", optional=True, value="true"),))
+    poster = _WhisperingPoster()
+    it = _interactions(FakeDispatcher(card_form=CardForm("assistant", held)), poster)
+    card = CardFormState("APR", "assistant", whispered=True, channel_id="C9")
+    await it.handle_view({
+        "user": {"id": "U9"},
+        "view": {"callback_id": FORM_CALLBACK, "private_metadata": card.encode(), "state": {"values": {
+            "force": {"force": {"type": "checkboxes", "selected_options": [{"value": "yes"}]}},
+        }}},
+    })
+    [(_, _, text)] = poster.whispers
+    assert "Force: yes" in text
 
 
 # --- message shortcuts (the thread-aware command entry) --------------------------------

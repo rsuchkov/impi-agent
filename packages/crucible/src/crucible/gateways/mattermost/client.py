@@ -13,6 +13,7 @@ from mattermostautodriver.exceptions import (
 )
 
 from crucible.approvals.card import card_markdown
+from crucible.approvals.controls import card_controls
 from crucible.charts import replace_charts
 from crucible.gateways.mattermost.dialogs import build_dialog
 from crucible.gateways.mattermost.events import (
@@ -21,7 +22,7 @@ from crucible.gateways.mattermost.events import (
     post_text,
     post_time,
 )
-from crucible.interactions.callbacks import WHISPERED_KEY
+from crucible.interactions.callbacks import THREAD_KEY, WHISPERED_KEY
 from crucible.ports.chat.admin import ChannelMember
 from crucible.ports.chat.client import WHISPER_LINK_LABEL
 from crucible.ports.chat.types import (
@@ -296,7 +297,7 @@ class MattermostChatClient:
     ) -> str:
         # Mattermost draws Markdown natively: the card's text form, with the
         # answers as the message's attachment buttons.
-        return await self.post_actions(ref, card_markdown(card), actions, callback_url=callback_url)
+        return await self.post_actions(ref, card_markdown(card), card_controls(card, actions), callback_url=callback_url)
 
     async def whisper_confirmation(
         self, ref: ConversationRef, user_id: str, card: ApprovalCard, actions: list[Action], *, callback_url: str
@@ -306,7 +307,10 @@ class MattermostChatClient:
         # kept by nobody: each action is marked whispered, so the click's reply
         # says what it decided, and the id comes back marked so a rewrite
         # leaves it as it is.
-        marked = [replace(a, context={**a.context, WHISPERED_KEY: "1"}) for a in actions]
+        # The thread rides along too: a click names no thread, and what the
+        # person is told after changing the card's fields lands beside it.
+        thread = {THREAD_KEY: ref.thread_root_id} if ref.thread_root_id else {}
+        marked = [replace(a, context={**a.context, WHISPERED_KEY: "1", **thread}) for a in card_controls(card, actions)]
         post: dict[str, Any] = {
             "channel_id": ref.channel_id,
             "message": card_markdown(card),
@@ -328,7 +332,7 @@ class MattermostChatClient:
         if post_id.startswith(_WHISPERED_PREFIX):
             return  # seen by one person, kept by nobody: nothing to rewrite
         attachments = (
-            [{"actions": _attachment_actions(list(actions), callback_url)}] if actions else []
+            [{"actions": _attachment_actions(card_controls(card, list(actions)), callback_url)}] if actions else []
         )
         await self._driver.posts.patch_post(
             post_id,

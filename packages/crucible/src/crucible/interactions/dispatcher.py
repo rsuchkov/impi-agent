@@ -43,11 +43,13 @@ from crucible.ports.admission import (
     TurnAdmission,
     click_message,
 )
+from crucible.ports.card_inputs import CardForm
 from crucible.ports.chat.client import ChatClient
 from crucible.ports.chat.flow import MessageSink, StoppableSink, TurnStop
 from crucible.ports.chat.interactions import form_from_json
 from crucible.ports.chat.keying import PersonKey, PlatformPerson
 from crucible.ports.chat.types import (
+    CHANGE_INPUTS_VALUE,
     KIND_THREAD,
     STATIC_FIELD_TYPES,
     Click,
@@ -174,6 +176,7 @@ class InteractionDispatcher:
 
     async def resolve_approval(
         self, token: str, value: str, user_id: str, *, gateway: str = "", origin: ClickOrigin,
+        answers: Mapping[str, object] | None = None,
     ) -> ApprovalOutcome:
         """A click answering a request for authorization — a credential, a
         gated tool call.
@@ -186,7 +189,9 @@ class InteractionDispatcher:
         A click from somebody it IS addressed to is then asked of the
         admission, for the agent the request is for, here or on the replica
         that holds it; ``origin`` is the click as the gateway saw it.
-        Raises ``ClickNotAdmitted``, the request left waiting.
+        Raises ``ClickNotAdmitted``, the request left waiting. ``answers``:
+        answers to the card's fields given with the click (a program's
+        one-step answer); ``INVALID`` when the fields do not take them.
         """
         if not token or self._approvals is None:
             return ApprovalOutcome.NOT_MINE
@@ -195,15 +200,66 @@ class InteractionDispatcher:
         principal = self._approvals.principal(token)
         if principal is not None and self._approvals.may_answer(token, person):
             await self._admit_click(principal, CLICK_APPROVAL, origin, text=value)
-        outcome = self._approvals.resolve(token, value, person)
+        outcome = self._approvals.resolve(token, value, person, answers=answers)
         if outcome is ApprovalOutcome.NOT_MINE:
             try:
-                forwarded = await self._forward(ClickKind.APPROVAL, token, value, origin)
+                forwarded = await self._forward(ClickKind.APPROVAL, token, value, origin, answers=answers)
             except _ForwardFailed:
                 return ApprovalOutcome.UNREACHABLE
             if forwarded is not None:
                 return ApprovalOutcome[forwarded.name]
         return outcome
+
+    async def card_form(self, token: str, user_id: str, *, gateway: str = "") -> CardForm | None:
+        """The fields of a waiting card, holding what is chosen now, for this
+        person to change — None when no such card waits (here or on the
+        replica that asked it), it has no fields, or they may not answer it."""
+        if not token or self._approvals is None:
+            return None
+        person = self._people.key(gateway, user_id)
+        principal = self._approvals.principal(token)
+        if principal is not None:
+            form = self._approvals.form_of(token) if self._approvals.may_answer(token, person) else None
+            return CardForm(principal, form) if form is not None else None
+        url = await self._owner_url(token)
+        if not url or self._clicks is None:
+            return None
+        try:
+            return await self._clicks.ask_card_form(url, token, user_id, gateway)
+        except Exception:
+            logger.warning("card form for %s at %s could not be asked", token[:8], url, exc_info=True)
+            return None
+
+    async def set_card_answers(
+        self, token: str, answers: Mapping[str, object], user_id: str, *, gateway: str = "", origin: ClickOrigin,
+    ) -> ApprovalOutcome:
+        """Change what is chosen on a waiting card's fields — admitted as a
+        click on the card, here or on the replica that asked it; nothing is
+        decided. Raises ``ClickNotAdmitted``."""
+        if not token or self._approvals is None:
+            return ApprovalOutcome.NOT_MINE
+        person = self._people.key(gateway, user_id)
+        principal = self._approvals.principal(token)
+        if principal is not None and self._approvals.may_answer(token, person):
+            await self._admit_click(principal, CLICK_APPROVAL, origin, text=CHANGE_INPUTS_VALUE)
+        outcome = self._approvals.set_answers(token, answers, person)
+        if outcome is ApprovalOutcome.NOT_MINE and principal is None:
+            try:
+                forwarded = await self._forward(ClickKind.APPROVAL, token, CHANGE_INPUTS_VALUE, origin, answers=answers)
+            except _ForwardFailed:
+                return ApprovalOutcome.UNREACHABLE
+            if forwarded is not None:
+                return ApprovalOutcome[forwarded.name]
+        return outcome
+
+    async def _owner_url(self, token: str) -> str:
+        """The address of the replica that minted ``token``, when it is another's."""
+        if self._replica is None or self._replicas is None:
+            return ""
+        minted_by = replica_of(token)
+        if not minted_by or minted_by == self._replica.id:
+            return ""
+        return await self._replicas.replica_url(minted_by) or ""
 
     async def may_answer(self, token: str, user_id: str, *, gateway: str = "") -> bool:
         """Whether this person, as the gateway knows them, may answer the
@@ -215,18 +271,13 @@ class InteractionDispatcher:
             return True
         # Not here (or here and not theirs — a token of our own is never
         # forwarded): the replica whose token it is answers for it.
-        if self._replica is None or self._replicas is None or self._clicks is None:
-            return False
-        minted_by = replica_of(token)
-        if not minted_by or minted_by == self._replica.id:
-            return False
-        url = await self._replicas.replica_url(minted_by)
-        if not url:
+        url = await self._owner_url(token)
+        if not url or self._clicks is None:
             return False
         try:
             return await self._clicks.ask_may_answer(url, token, user_id, gateway)
         except Exception:
-            logger.warning("may-answer for replica %s at %s could not be asked", minted_by, url, exc_info=True)
+            logger.warning("may-answer for replica %s at %s could not be asked", replica_of(token), url, exc_info=True)
             return False
 
     async def resolve_pending(self, token: str, value: str, *, origin: ClickOrigin) -> bool:
@@ -270,23 +321,20 @@ class InteractionDispatcher:
         raise ClickNotAdmitted(verdict, agent=agent, ref=ref)
 
     async def _forward(
-        self, kind: ClickKind, token: str, value: str, origin: ClickOrigin
+        self, kind: ClickKind, token: str, value: str, origin: ClickOrigin,
+        *, answers: Mapping[str, object] | None = None,
     ) -> ForwardedClick | None:
         """What the replica that asked did with the click — None when the token
         is nobody else's (untagged, our own, or its replica is gone). Raises
         ``ClickNotAdmitted`` when that replica's admission did not admit it,
         and ``_ForwardFailed`` when that replica is there and did not answer."""
-        if self._replica is None or self._replicas is None or self._clicks is None:
+        url = await self._owner_url(token)
+        if not url or self._clicks is None:
             return None
         minted_by = replica_of(token)
-        if not minted_by or minted_by == self._replica.id:
-            return None
-        url = await self._replicas.replica_url(minted_by)
-        if not url:
-            return None
         try:
             answer = await self._clicks.forward_click(
-                url, kind, token, value, origin.user_id, origin.gateway, origin=origin,
+                url, kind, token, value, origin.user_id, origin.gateway, origin=origin, answers=answers,
             )
         except Exception:
             logger.warning("click for replica %s at %s could not be forwarded", minted_by, url, exc_info=True)

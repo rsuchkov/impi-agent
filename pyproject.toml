@@ -279,6 +279,7 @@ source_modules = [
     "crucible.ports.connections",
     "crucible.ports.admission",
     "crucible.ports.answer_judge",
+    "crucible.ports.card_inputs",
     "crucible.ports.delegation",
     "crucible.ports.entitlement",
     "crucible.ports.engine_turn",

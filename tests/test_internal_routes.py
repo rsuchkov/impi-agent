@@ -13,6 +13,7 @@ from crucible.approvals import ApprovalOutcome
 from crucible.attachments import AttachmentStore
 from crucible.gateways.http import HttpHub, HubForwarder, InternalRoutes, TokenCallers
 from crucible.gateways.http.internal import (
+    CARD_FORM_PATH,
     CLICKS_PATH,
     TURNS_PATH,
     ForwardFailed,
@@ -25,13 +26,18 @@ from crucible.gateways.http.internal import (
 from crucible.interactions import AgentSink
 from crucible.interactions.presence import MappingPresence
 from crucible.ports.admission import CLICK_APPROVAL, CLICK_PENDING
+from crucible.ports.card_inputs import CardForm
 from crucible.ports.chat.flow import TurnOutcome
 from crucible.ports.chat.types import (
+    CHANGE_INPUTS_VALUE,
     KIND_THREAD,
     ApprovalCard,
     Attachment,
+    Choice,
     ConversationRef,
     EventReport,
+    Form,
+    FormField,
     IncomingMessage,
     PreviewRow,
     QuotedMessage,
@@ -274,6 +280,94 @@ async def test_a_forwarded_file_is_saved_under_the_conversation_as_the_owner_key
         got = sink.submitted[-1]
         store = AttachmentStore(tmp_path / "files", max_bytes=1024)
         assert Path(got.attachments[0].path).parent == store.conversation_dir("helper", "task-7")
+    finally:
+        await forwarder.aclose()
+        await hub.stop()
+
+
+# -- fields on a confirmation card (K187) -------------------------------------------
+
+_DEPLOY_FORM = Form(title="Deploy", fields=(
+    FormField(name="env", label="Environment", type="select", value="prod", choices=(
+        Choice("Staging", "stg", "Built-in"), Choice("Production", "prod", "Custom"),
+    )),
+    FormField(name="note", label="Note", type="text", optional=True),
+))
+
+
+async def test_a_forwarded_change_of_a_cards_fields_changes_them_on_the_owner_and_decides_nothing(tmp_path: Path) -> None:
+    hub, _, dispatcher, _ = await _hub(tmp_path)
+    forwarder = HubForwarder("shared")
+    url = f"http://127.0.0.1:{hub.port}"
+    try:
+        answer = await forwarder.forward_click(
+            url, ClickKind.APPROVAL, "a1.tok", CHANGE_INPUTS_VALUE, "U9", "slack", answers={"env": "prod"},
+        )
+        assert answer is ForwardedClick.CHANGED
+        assert dispatcher.card_answers == [("a1.tok", {"env": "prod"}, "U9", "slack")]
+        assert dispatcher.approvals == []  # nothing answered
+        dispatcher.card_answers_outcome = ApprovalOutcome.INVALID
+        assert await forwarder.forward_click(
+            url, ClickKind.APPROVAL, "a1.tok", CHANGE_INPUTS_VALUE, "U9", "slack", answers={"env": "nope"},
+        ) is ForwardedClick.INVALID
+        dispatcher.card_answers_outcome = ApprovalOutcome.NOT_ALLOWED
+        assert await forwarder.forward_click(
+            url, ClickKind.APPROVAL, "a1.tok", CHANGE_INPUTS_VALUE, "U8", "slack", answers={"env": "prod"},
+        ) is ForwardedClick.NOT_ALLOWED
+    finally:
+        await forwarder.aclose()
+        await hub.stop()
+
+
+async def test_a_forwarded_answer_carries_the_answers_to_the_cards_fields(tmp_path: Path) -> None:
+    hub, _, dispatcher, _ = await _hub(tmp_path)
+    forwarder = HubForwarder("shared")
+    url = f"http://127.0.0.1:{hub.port}"
+    try:
+        assert await forwarder.forward_click(
+            url, ClickKind.APPROVAL, "a1.tok", "once", "U9", "slack", answers={"env": "stg"},
+        ) is ForwardedClick.RESOLVED
+        assert dispatcher.approvals == [("a1.tok", "once", "U9", "slack")] and dispatcher.answers == [{"env": "stg"}]
+        assert dispatcher.card_answers == []
+        dispatcher.approval_outcome = ApprovalOutcome.INVALID
+        assert await forwarder.forward_click(
+            url, ClickKind.APPROVAL, "a1.tok", "once", "U9", "slack", answers={"env": "nope"},
+        ) is ForwardedClick.INVALID
+        # Without answers the click carries none; answers that are not an object are refused.
+        dispatcher.approval_outcome = ApprovalOutcome.RESOLVED
+        assert await forwarder.forward_click(url, ClickKind.APPROVAL, "a1.tok", "once", "U9", "slack") is ForwardedClick.RESOLVED
+        assert dispatcher.answers[-1] is None
+        async with aiohttp.ClientSession() as s:
+            async with s.post(f"{url}{CLICKS_PATH}", json={"kind": "APPROVAL", "token": "a1.tok", "value": "once", "answers": "prod"},
+                              headers={"Authorization": "Bearer shared"}) as r:
+                assert r.status == 422
+        assert len(dispatcher.approvals) == 3
+    finally:
+        await forwarder.aclose()
+        await hub.stop()
+
+
+async def test_a_cards_fields_are_asked_of_the_replica_that_holds_it(tmp_path: Path) -> None:
+    hub, _, dispatcher, _ = await _hub(tmp_path)
+    forwarder = HubForwarder("shared")
+    url = f"http://127.0.0.1:{hub.port}"
+    try:
+        assert await forwarder.ask_card_form(url, "a1.tok", "U9", "slack") is None
+        dispatcher.opened_card = CardForm("helper", _DEPLOY_FORM)
+        assert await forwarder.ask_card_form(url, "a1.tok", "U9", "slack") == CardForm("helper", _DEPLOY_FORM)
+        assert dispatcher.card_forms == [("a1.tok", "U9", "slack")] * 2
+        async with aiohttp.ClientSession() as s:
+            async with s.post(f"{url}{CARD_FORM_PATH}", json={"token": "a1.tok", "user_id": "U9", "gateway": "slack"},
+                              headers={"Authorization": "Bearer shared"}) as r:
+                body = await r.json()
+                assert r.status == 200 and body["agent"] == "helper" and body["form"]["title"] == "Deploy"
+            dispatcher.opened_card = None
+            async with s.post(f"{url}{CARD_FORM_PATH}", json={"token": "a1.tok", "user_id": "U9", "gateway": "slack"},
+                              headers={"Authorization": "Bearer shared"}) as r:
+                assert r.status == 200 and await r.json() == {"form": None}
+            async with s.post(f"{url}{CARD_FORM_PATH}", json={"token": "a1.tok"},
+                              headers={"Authorization": "Bearer not-the-secret"}) as r:
+                assert r.status == 401
     finally:
         await forwarder.aclose()
         await hub.stop()

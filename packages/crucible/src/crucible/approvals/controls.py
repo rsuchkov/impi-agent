@@ -5,6 +5,9 @@ whoever is asking — a policy's ceiling, a deployment's ceiling — so a card n
 offers a duration that would be refused when clicked.
 """
 
+from collections.abc import Iterable
+
+from crucible.approvals.card_answers import answer_label
 from crucible.approvals.pending import (
     ANSWER_DENY,
     ANSWER_GRANT_PREFIX,
@@ -14,11 +17,15 @@ from crucible.approvals.pending import (
 )
 from crucible.ports.chat.types import (
     ACTION_SELECT,
+    CHANGE_INPUTS_LABEL,
+    CHANGE_INPUTS_VALUE,
     VERDICT_ALLOWED_FOR,
     VERDICT_ALLOWED_ONCE,
     VERDICT_DENIED,
     Action,
+    ApprovalCard,
     Choice,
+    Form,
 )
 
 # An hour is the coarsest useful answer and a minute the finest: below that the
@@ -75,6 +82,29 @@ def approval_actions(token: str, *, offers: tuple[int, ...] = ()) -> list[Action
         Action(id="deny", label=_DENY_LABEL, value=ANSWER_DENY, style="danger", context=context)
     )
     return actions
+
+
+def card_controls(card: ApprovalCard, actions: list[Action]) -> list[Action]:
+    """A confirmation's controls as a chat draws them: with the button that
+    opens the card's fields while there are fields to change — a chat opens
+    them as a form; a program answers them with the click instead."""
+    token = next((a.context.get(APPROVAL_KEY) for a in actions if a.context.get(APPROVAL_KEY)), "")
+    if card.inputs is None or card.verdict or not token:
+        return list(actions)
+    change = Action(id=CHANGE_INPUTS_VALUE, label=CHANGE_INPUTS_LABEL, value=CHANGE_INPUTS_VALUE, context={APPROVAL_KEY: token})
+    return [change, *actions]
+
+
+def answers_said(form: Form, changed: Iterable[str]) -> str:
+    """What a person who changed a card's fields is told, where the card
+    cannot show it: what the ``changed`` fields hold now (``form`` as the card
+    holds it — the answers checked, a ticked box as a yes), and what to do next."""
+    names = set(changed)
+    chosen = ", ".join(
+        f"{field.label or field.name}: {answer_label(field, field.value)}"
+        for field in form.fields if field.name in names
+    )
+    return f"Chosen — {chosen}. Press Allow on the card to run with it."
 
 
 def verdict_of(answer: Approval) -> tuple[str, str]:

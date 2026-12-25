@@ -18,8 +18,12 @@ process restarts under it.
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from enum import Enum, auto
+
+from crucible.approvals.card_answers import CardAnswerError, checked_answers
+from crucible.ports.chat.types import CHANGE_INPUTS_VALUE, Form
 
 logger = logging.getLogger(__name__)
 
@@ -37,12 +41,18 @@ ANSWER_GRANT_PREFIX = "grant:"
 
 @dataclass(frozen=True)
 class Approval:
-    """What a human decided, or what their silence decided for them."""
+    """What a human decided, or what their silence decided for them — the
+    card's answer, a yes or a no. ``answers`` are something else: what was
+    chosen in the card's fields (``ApprovalCard.inputs``)."""
 
     allowed: bool
     grant_s: int = 0  # 0 = this call only, no window left behind
     approver: str = ""  # the user id that decided; "" when nobody did
     timed_out: bool = False
+    # What the person chose on the card's fields (``ApprovalCard.answers``),
+    # checked against them — the field's name and value; empty on a card
+    # without fields.
+    answers: Mapping[str, str] = field(default_factory=dict)
 
 
 class ApprovalOutcome(Enum):
@@ -52,6 +62,12 @@ class ApprovalOutcome(Enum):
     # The replica that holds the request did not answer when the click was
     # passed on to it: the request may still wait, so its card stays live.
     UNREACHABLE = auto()
+    # An answer to the card's fields that they do not take (an option the
+    # field does not have): nothing was decided, the card stays live.
+    INVALID = auto()
+    # What the card's fields hold was changed (``set_answers``): nothing was
+    # decided, the card stays live.
+    CHANGED = auto()
 
 
 @dataclass
@@ -61,6 +77,11 @@ class _Pending:
     principal: str
     scopes: tuple[str, ...]
     approvers: frozenset[str]  # empty = whoever is in the conversation
+    # The card's fields and what is chosen now; told to ``on_answers`` each
+    # time it changes, for the card to be drawn again.
+    form: Form | None = None
+    answers: dict[str, str] = field(default_factory=dict)
+    on_answers: Callable[[Mapping[str, str]], None] | None = None
 
 
 class PendingApprovals:
@@ -77,12 +98,18 @@ class PendingApprovals:
         principal: str,
         scopes: tuple[str, ...],
         approvers: frozenset[str] = frozenset(),
+        form: Form | None = None,
+        answers: Mapping[str, str] | None = None,
+        on_answers: Callable[[Mapping[str, str]], None] | None = None,
     ) -> "asyncio.Future[Approval]":
         """Start waiting. The approver set is captured per request rather than
         read at resolve time, so editing the configuration mid-flight cannot
-        widen a question that was already asked."""
+        widen a question that was already asked. ``form``: the fields the card
+        asks with, starting at ``answers``."""
         future: asyncio.Future[Approval] = asyncio.get_running_loop().create_future()
-        self._by_token[token] = _Pending(future, kind, principal, scopes, approvers)
+        self._by_token[token] = _Pending(
+            future, kind, principal, scopes, approvers, form=form, answers=dict(answers or {}), on_answers=on_answers,
+        )
         return future
 
     def discard(self, token: str) -> None:
@@ -106,23 +133,76 @@ class PendingApprovals:
         entry = self._by_token.get(token)
         return entry is not None and (not entry.approvers or user_id in entry.approvers)
 
-    def resolve(self, token: str, value: str, user_id: str) -> ApprovalOutcome:
-        """Answer a waiting request from a click."""
+    def form_of(self, token: str) -> Form | None:
+        """The waiting card's fields, each holding what is chosen now — what a
+        gateway opens when the person asks to change them; None when nothing
+        waits for ``token`` or its card has no fields."""
         entry = self._by_token.get(token)
+        if entry is None or entry.form is None:
+            return None
+        return replace(entry.form, fields=tuple(
+            replace(f, value=entry.answers.get(f.name, f.value)) for f in entry.form.fields
+        ))
+
+    def set_answers(self, token: str, answers: Mapping[str, object], user_id: str) -> ApprovalOutcome:
+        """Change what is chosen on a waiting card's fields — a person who
+        may answer it, with answers its fields take; nothing is decided."""
+        entry = self._by_token.get(token)
+        if entry is None or entry.form is None or entry.future.done():
+            return ApprovalOutcome.NOT_MINE
+        if not self._may(entry, token, user_id):
+            return ApprovalOutcome.NOT_ALLOWED
+        try:
+            entry.answers = checked_answers(entry.form, answers, start=entry.answers)
+        except CardAnswerError as exc:
+            logger.info("approval %s: answers refused: %s", token[:8], exc)
+            return ApprovalOutcome.INVALID
+        logger.info("approval %s: %s changed %s", token[:8], user_id or "somebody", ", ".join(sorted(answers)))
+        if entry.on_answers is not None:
+            entry.on_answers(dict(entry.answers))
+        return ApprovalOutcome.CHANGED
+
+    def resolve(
+        self, token: str, value: str, user_id: str, *, answers: Mapping[str, object] | None = None,
+    ) -> ApprovalOutcome:
+        """Answer a waiting request from a click; ``answers``, answers to its
+        card's fields given with it (a program's one-step answer)."""
+        entry = self._by_token.get(token)
+        if value == CHANGE_INPUTS_VALUE and entry is not None:
+            # The control that opens a card's form is not an answer (a gateway
+            # opens the form on it): nothing is decided.
+            return ApprovalOutcome.INVALID
         if entry is None:
             return ApprovalOutcome.NOT_MINE
+        if not self._may(entry, token, user_id):
+            return ApprovalOutcome.NOT_ALLOWED
+        answer = decide(value, user_id)
+        if answer.allowed and entry.form is not None:
+            # Every field answered as it takes, the ones changed with the
+            # click over what was chosen before it.
+            try:
+                chosen = checked_answers(entry.form, answers or {}, start=entry.answers)
+                checked_answers(entry.form, chosen, start={})
+            except CardAnswerError as exc:
+                logger.info("approval %s: answers refused: %s", token[:8], exc)
+                return ApprovalOutcome.INVALID
+            answer = replace(answer, answers=chosen)
+        self._by_token.pop(token, None)
+        if entry.future.done():
+            return ApprovalOutcome.NOT_MINE
+        entry.future.set_result(answer)
+        return ApprovalOutcome.RESOLVED
+
+    @staticmethod
+    def _may(entry: _Pending, token: str, user_id: str) -> bool:
         if entry.approvers and user_id not in entry.approvers:
             logger.warning(
                 "approval %s (%s): %s may not answer for %s (%s)",
                 token[:8], entry.kind, user_id or "an anonymous click", entry.principal,
                 ", ".join(entry.scopes),
             )
-            return ApprovalOutcome.NOT_ALLOWED
-        self._by_token.pop(token, None)
-        if entry.future.done():
-            return ApprovalOutcome.NOT_MINE
-        entry.future.set_result(decide(value, user_id))
-        return ApprovalOutcome.RESOLVED
+            return False
+        return True
 
 
 def decide(value: str, user_id: str) -> Approval:

@@ -182,6 +182,11 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   conversation's process gets it — `narrow_pi_profile` for the bundled
   driver). Without a source every conversation has the
   agent's whole profile.
+- **Card inputs** (`ports/card_inputs`): `CardInputs` (fields the application
+  adds to a tool's confirmation card — `inputs(call)` a `Form`, `apply(call,
+  answers)` the arguments the call runs with, or `Refuse`), asked by the
+  `ToolGate`; the person changes the answers with a "Change…" form on a chat,
+  a program answers them with the click; a window keeps them. None by default.
 - **Answer judge** (`ports/answer_judge`): `AnswerJudge` (the application's
   word on an answer before it is posted — `Pass`, `Revise(reason)` for the
   model to write it again, `Withhold(text, private)`), asked by the flow of

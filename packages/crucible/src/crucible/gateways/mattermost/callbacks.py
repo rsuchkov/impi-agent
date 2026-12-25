@@ -9,6 +9,7 @@ ephemeral shapes. This is the ONLY place that shape lives.
 """
 
 from crucible.interactions.callbacks import (
+    THREAD_KEY,
     WHISPERED_KEY,
     ActionCallback,
     CommandCallback,
@@ -46,6 +47,7 @@ class MattermostCallbackCodec:
             state=str(context.get("state") or ""),
             post_id=str(body.get("post_id") or ""),
             approval=str(context.get("approval") or ""),
+            thread_root_id=str(context.get(THREAD_KEY) or ""),
         )
 
     def parse_dialog(self, body: dict) -> DialogCallback:

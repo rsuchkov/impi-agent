@@ -62,6 +62,18 @@ unasked). Short of a yes the call does not run. A confirmation is per tool:
 an agent that may run `bash` unasked can change a file without calling
 `edit`, so ask about the shell too, or leave it out.
 
+A card may ask more than yes or no, when an application on the library adds
+fields to it (`CardInputs`: which access profile, which environment): the
+answer is the person's, never the model's — the model's arguments do not
+fill a field, the application starts each at what it judges safe, and the
+engine refuses an answer a field does not take (an option it does not
+have) before the application sees it. Only someone who may answer the card
+may change them. A window keeps the person's answers: a call under it runs
+with what they chose, whatever the model proposes, and is asked about again
+when those answers are not among the call's own options. A runtime's
+built-in has no fields: the runtime makes that call with its own arguments.
+`impi` adds none.
+
 Only a call the runtime asks about can wait on a person. On `pi` that is
 every call of a tool `runtime.confirm` names. On `codex` it is every patch;
 its web search runs at OpenAI's side without asking the engine, so

@@ -1200,7 +1200,8 @@ credential, is another user's credential.
   with your post id — `origin` is a `CardOrigin`, the conversation's key, its
   handle and the turn's id, for the card's context — `update_confirmation`,
   `retract`; a direct message in the person's chat, whose click your gateway
-  hands the dispatcher as any card's; `None` refuses every tool that needs a
+  hands the dispatcher as any card's — a card with fields (`card.inputs`,
+  below) is answered with `resolve_approval(..., answers=)`; `None` refuses every tool that needs a
   yes, and so does a `read` token whatever is wired), the tools
   (`McpGatewayTool`: `name`, `description`, `input_schema`, `scope` — `read`
   or `act` — `long_running`, `conversation_argument`, `title`, `annotations`,
@@ -1309,6 +1310,32 @@ credential, is another user's credential.
   `TOOL_MAX_GRANT_S_BY_GATEWAY` key it; an unsaid kind there is still a typo,
   refused at load. Pass `settings.app_gateway_kinds()` to
   `FsProfileStore(app_gateways=)`.
+- **Fields on a confirmation card.** `InteractionWiring(card_inputs=)` (or
+  `ToolGate(card_inputs=)`) takes a `CardInputs` (`crucible.ports.card_inputs`):
+  for every call of an engine's tool that needs a yes, `inputs(call)` — a
+  `GatedCall`: the agent, the tool, the model's arguments, the conversation,
+  its gateway and turn — answers the fields to ask beside yes or no (a `Form`
+  of `select`, `radio`, `bool`, `text`, `textarea`, `number`; a select's
+  `choices` are `Choice(label, value, group)`, each field starting at its
+  `value`), or None for a card without any; `apply(call, answers)` gives the
+  arguments the call runs with, or `Refuse(reason)`, told the model. The model
+  never fills a field: an answer is the person's, or the value you started
+  the field at — start it at what is safe (a profile no wider than the
+  turn's). The engine checks every answer against its field before you see
+  it. On Slack and Mattermost the card shows what is chosen and a "Change…"
+  button that opens the fields as a form; the card is drawn again with the
+  new answers (one shown to the person alone cannot be: they are told what
+  they chose); on http, ws and your `ApprovalCards` the card's `inputs` and
+  `answers` travel with it and the answers come back with the click. A form
+  submitted with an answer the card does not take keeps the dialog open
+  saying so on Mattermost, and closes with a private note on Slack; once the
+  card is over, "Change…" says there is nothing left to change. A call your
+  application granted ahead (`ToolGate.grant_call`) runs with the fields'
+  starting answers. "Allow
+  for a while" keeps the answers: a call under the window runs with them when
+  they are still among its own options, and is asked about afresh when not.
+  A runtime's built-in tool's card has no fields (the runtime makes that call
+  itself). A field's answer travels between replicas with the card's token.
 - **An answer judged before it is posted.** `AgentFlow(answer_judge=)` takes
   an `AnswerJudge` (`crucible.ports.answer_judge`): its `judge(audience, text,
   rewrite)` is asked of every answer a turn would post — who will read it
@@ -1493,7 +1520,8 @@ credential, is another user's credential.
   (`tag_token`), and the dispatcher, finding nothing waiting for a token
   another replica minted, hands the click to that replica (`ClickForwarder`)
   and answers with what it did — and asks it, the same way, whether a person
-  may answer a card it holds before the card is shown (`ask_may_answer`). One
+  may answer a card it holds before the card is shown (`ask_may_answer`), and
+  for a card's fields for a person to change (`ask_card_form`). One
   shared secret guards the internal routes,
   on the hub's own port. `impi` turns all of this on with `REPLICA_URL` and
   `REPLICA_TOKEN`; with either unset nothing is owned or forwarded.

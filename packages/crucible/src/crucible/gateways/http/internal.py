@@ -6,8 +6,9 @@ what its tools left on the turn's scope (the flags, what waited on a person),
 so the turn's result is the same wherever it ran;
 a click on a card the other posted, answered with what it did with it — or,
 when its admission did not admit the clicker, with what to tell them; and
-the question whether a person may answer a card the other asked, before it is shown.
-All three under one shared secret (``Authorization: Bearer``), on the hub's port —
+the question whether a person may answer a card the other asked, before it is shown;
+and the fields of a card the other asked, for a person to change.
+All four under one shared secret (``Authorization: Bearer``), on the hub's port —
 behind the same balancer as the public routes, which is why the secret is a
 must and not a hardening.
 
@@ -23,6 +24,7 @@ import asyncio
 import base64
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -41,14 +43,18 @@ from crucible.ports.admission import (
     ClickOrigin,
     NotAdmitted,
 )
+from crucible.ports.card_inputs import CardForm
 from crucible.ports.chat.client import ChatClient
 from crucible.ports.chat.flow import MessageSink, TrackedSink, TurnOutcome
 from crucible.ports.chat.interactions import (
     approval_card_from_json,
     approval_card_to_json,
+    form_from_dict,
+    form_to_dict,
 )
 from crucible.ports.chat.keying import ConversationKey, PlatformKey
 from crucible.ports.chat.types import (
+    CHANGE_INPUTS_VALUE,
     ApprovalCard,
     Attachment,
     ConversationRef,
@@ -64,6 +70,7 @@ logger = logging.getLogger(__name__)
 TURNS_PATH = "/v1/internal/turns"
 CLICKS_PATH = "/v1/internal/clicks"
 MAY_ANSWER_PATH = "/v1/internal/may-answer"
+CARD_FORM_PATH = "/v1/internal/card-form"
 # The outcome a forwarded click comes back with when the replica that holds
 # its question did not admit the clicker; the verdict rides beside it.
 _NOT_ADMITTED_OUTCOME = "NOT_ADMITTED"
@@ -298,6 +305,7 @@ class InternalRoutes:
             web.post(TURNS_PATH, self._turns),
             web.post(CLICKS_PATH, self._clicks),
             web.post(MAY_ANSWER_PATH, self._may_answer),
+            web.post(CARD_FORM_PATH, self._card_form),
         ]
 
     async def _body(self, request: web.Request) -> dict[str, Any]:
@@ -353,9 +361,19 @@ class InternalRoutes:
         )
         kind = str(body.get("kind", ""))
         origin = _origin_from_wire(body.get("origin"), user_id=user_id, gateway=gateway)
+        answers = body.get("answers")
+        if answers is not None and not isinstance(answers, dict):
+            raise Refusal(422, "validation", "`answers` must be an object of field names to answers")
         try:
-            if kind == ClickKind.APPROVAL.name:
-                outcome = await self._dispatcher.resolve_approval(token, value, user_id, gateway=gateway, origin=origin)
+            if kind == ClickKind.APPROVAL.name and value == CHANGE_INPUTS_VALUE:
+                outcome = await self._dispatcher.set_card_answers(
+                    token, answers or {}, user_id, gateway=gateway, origin=origin,
+                )
+                answer = ForwardedClick[outcome.name]
+            elif kind == ClickKind.APPROVAL.name:
+                outcome = await self._dispatcher.resolve_approval(
+                    token, value, user_id, gateway=gateway, origin=origin, answers=answers,
+                )
                 answer = ForwardedClick[outcome.name]
             elif kind == ClickKind.PENDING.name:
                 resolved = await self._dispatcher.resolve_pending(token, value, origin=origin)
@@ -381,6 +399,17 @@ class InternalRoutes:
         token, user_id, gateway = (str(body.get(k, "")) for k in ("token", "user_id", "gateway"))
         return web.json_response({"allowed": await self._dispatcher.may_answer(token, user_id, gateway=gateway)})
 
+    async def _card_form(self, request: web.Request) -> web.Response:
+        """Another replica shows a card this one asked, and the person would change its fields."""
+        body = await self._body(request)
+        if self._dispatcher is None:
+            raise Refusal(404, "not_found", "interactivity is off on this engine")
+        token, user_id, gateway = (str(body.get(k, "")) for k in ("token", "user_id", "gateway"))
+        opened = await self._dispatcher.card_form(token, user_id, gateway=gateway)
+        if opened is None:
+            return web.json_response({"form": None})
+        return web.json_response({"agent": opened.agent, "form": form_to_dict(opened.form)})
+
 
 # -- the client side -------------------------------------------------------------
 
@@ -402,9 +431,11 @@ class HubForwarder:
 
     async def forward_click(
         self, url: str, kind: ClickKind, token: str, value: str, user_id: str, gateway: str,
-        *, origin: ClickOrigin | None = None,
+        *, origin: ClickOrigin | None = None, answers: Mapping[str, object] | None = None,
     ) -> ForwardedClick | NotAdmitted:
         body: dict[str, Any] = {"kind": kind.name, "token": token, "value": value, "user_id": user_id, "gateway": gateway}
+        if answers is not None:
+            body["answers"] = dict(answers)
         if origin is not None:
             body["origin"] = {
                 "username": origin.username, "channel_id": origin.channel_id,
@@ -424,6 +455,11 @@ class HubForwarder:
     async def ask_may_answer(self, url: str, token: str, user_id: str, gateway: str) -> bool:
         answer = await self._post(url + MAY_ANSWER_PATH, {"token": token, "user_id": user_id, "gateway": gateway})
         return bool(answer.get("allowed"))
+
+    async def ask_card_form(self, url: str, token: str, user_id: str, gateway: str) -> CardForm | None:
+        answer = await self._post(url + CARD_FORM_PATH, {"token": token, "user_id": user_id, "gateway": gateway})
+        form = answer.get("form")
+        return CardForm(str(answer.get("agent", "")), form_from_dict(form)) if isinstance(form, dict) else None
 
     async def _post(self, url: str, body: dict[str, Any]) -> dict[str, Any]:
         if self._session is None:

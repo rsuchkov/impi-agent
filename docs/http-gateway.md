@@ -173,8 +173,8 @@ events, numbered per conversation instead of per turn
 | `message.read` | `clientMessageId` | the model read it; from here the turn answers it too |
 | `notice` | `code`, `text`, `owed` | the engine speaking (`owed: true` for a notice said while no turn ran, replayed at the start of this one): `timeout`, `busy`, `quota`, `credentials`, `context`, `model_unavailable`, `model_not_allowed` (the application entitled the conversation to a model the agent's profile does not list; nothing ran), `runtime_unavailable`, `agent_error`, `empty_answer`, `over_budget` (the turn spent more than its token budget and was stopped; what it did stands), `budget_spent` (the agent's or this person's budget for the day is spent: nothing ran, again after 00:00 UTC), `stalled` (the model stopped responding mid-turn and the turn was stopped), `truncated` (the answer hit the model's length limit: the `message` before it stops where the limit fell, or there was none), `stopped` (a person ended the turn; not a failure), `not_admitted` (the application did not let the turn run — a sign-in is wanted; such a notice may carry `link`, a URL for this caller alone, and `label`, the word for its button) — or a flag a tool left on the turn (`session_expired`, whatever the application defines), after the answer; `text` is a sentence for a person, `code` is for you |
 | `actions` | `postId`, `text`, `actions[]` | a question with controls — what the runtime asks mid-turn (`ask_user_confirm`); the turn waits (`awaiting_input`). An action's `data` (the application's own, see building-an-app) stays on the engine's side and is not on the wire |
-| `confirmation` | `postId`, `agent`, `icon`, `headline`, `title`, `tool`, `displayName`, `askedThrough`, `fields[{label, value, before, passage}]`, `block {label, text, language} \| null`, `danger`, `expiresAt`, `verdict`, `grantS`, `actions[]` | a request for a yes, as data — a tool that needs confirming (a typed tool, or a runtime's built-in the profile asks about, `runtime.confirm` — on `claude` only the calls Claude Code itself asks about — whose `tool` is the runtime's own name for it: `Bash`, `apply_patch`), a credential an agent asks for. Nothing is rendered: draw the headline, `title` (the one-line account of the call, "" when the card is not about a call) and `tool` (the id of the tool being confirmed, "" for a credential; `displayName` the name it declares for people, "" when none — what a chat signs the card with; `askedThrough` through what the turn was asked when a program asked, an MCP client's name, "" when the person asked here — a chat signs the card with it too), the facts (a `before` means a change; `passage` means the value is text to show whole, with its lines), the verbatim block (a command line, raw arguments — show it as written; `language` is what it is written in, `json`, `groovy`, `diff`, for a highlighter, or `""`), a warning when `danger`, a countdown to `expiresAt`; the turn waits (`awaiting_input`) |
-| `confirmation.updated` | `postId`, the same fields as `confirmation`, `actions[]` | that card rewritten — the verdict once it is answered, has expired or was withdrawn (a tool call or a credential alike): in `headline` as a sentence, and in `verdict` as a code to draw your own line from — `allowed_once`, `allowed_for` (for `grantS` seconds), `denied`, `expired`, `withdrawn`; `""` while the card still asks; a notice folding another occurrence into itself (a `Times` field). Redraw the post; empty `actions` means nothing is left to click and the turn no longer waits. A `confirmation` posted with empty `actions` in the first place is a notice: told, not asked, and the turn does not wait |
+| `confirmation` | `postId`, `agent`, `icon`, `headline`, `title`, `tool`, `displayName`, `askedThrough`, `fields[{label, value, before, passage}]`, `block {label, text, language} \| null`, `danger`, `expiresAt`, `verdict`, `grantS`, `inputs[{name, label, type, optional, helpText, options[{value, label, group}], value}]`, `answers{name: value}`, `actions[]` | a request for a yes, as data — a tool that needs confirming (a typed tool, or a runtime's built-in the profile asks about, `runtime.confirm` — on `claude` only the calls Claude Code itself asks about — whose `tool` is the runtime's own name for it: `Bash`, `apply_patch`), a credential an agent asks for. Nothing is rendered: draw the headline, `title` (the one-line account of the call, "" when the card is not about a call) and `tool` (the id of the tool being confirmed, "" for a credential; `displayName` the name it declares for people, "" when none — what a chat signs the card with; `askedThrough` through what the turn was asked when a program asked, an MCP client's name, "" when the person asked here — a chat signs the card with it too), the facts (a `before` means a change; `passage` means the value is text to show whole, with its lines), the verbatim block (a command line, raw arguments — show it as written; `language` is what it is written in, `json`, `groovy`, `diff`, for a highlighter, or `""`), a warning when `danger`, a countdown to `expiresAt`; `inputs` are what the application asks the person to choose beside yes or no (an access profile, an environment — empty on most cards): draw each field with what `answers` holds now, and send the person's answers with the click (`answers`, below); the turn waits (`awaiting_input`) |
+| `confirmation.updated` | `postId`, the same fields as `confirmation`, `actions[]` | that card rewritten — the verdict once it is answered, has expired or was withdrawn (a tool call or a credential alike): in `headline` as a sentence, and in `verdict` as a code to draw your own line from — `allowed_once`, `allowed_for` (for `grantS` seconds), `denied`, `expired`, `withdrawn`; `""` while the card still asks; a notice folding another occurrence into itself (a `Times` field). Redraw the post; empty `actions` means nothing is left to click and the turn no longer waits. It also arrives while the card still asks — `verdict` `""`, live `actions`, new `answers` — when a person changed its fields on another gateway: keep it clickable. A `confirmation` posted with empty `actions` in the first place is a notice: told, not asked, and the turn does not wait |
 | `actions.retired` | `postId`, `text` | the controls of an `actions` post are gone; show `text` in their place — or a post the engine removed (a progress message whose turn is over), with `text` empty: show nothing |
 | `cards` | `postId`, `cards[{text, accent, actions[], steps[{id, title, state, note}]}]` | a message built from cards; the same `postId` again means redraw it. `steps` are a turn's steps so far under the card's text (a tool call with its caption; `state` is `running`, `done` or `failed`; `note` is a line under it, "waiting for you" while the call waits on the person) — empty for any other card |
 | `file` | `name`, `mime`, `data` (base64), `text` | a file the agent sent (the caption rides with the first) |
@@ -189,10 +189,10 @@ what other people wrote.
 ### `POST /v1/turns/{turnId}/actions`
 
 ```json
-{"postId": "…", "actionId": "yes", "value": "Allow"}
+{"postId": "…", "actionId": "yes", "value": "Allow", "answers": {"profile": "payments-ro"}}
 ```
 
-`200 {"outcome": "resolved" | "redrawn" | "not_mine" | "not_allowed" | "unreachable"}` (a card the conversation holds outside a turn is answered by the conversation's `actions`, below), and on
+`answers` answers a confirmation card's fields (its `inputs`) by name, as strings (a `bool` as `"true"` or `"false"`; a JSON bool is taken too) — only those the person changed are needed, the rest keep what the card's `answers` holds. Refused with `422 validation`, nothing decided and the card left live: `answers` that is not an object, a name the card has no field for, an answer a field does not take (an option it does not have), a required field left empty on a yes, `answers` on a control that is not a confirmation's (`409` on a held card's). `answers` with a Deny are not looked at; on a card without fields they are ignored. `200 {"outcome": "resolved" | "redrawn" | "not_mine" | "not_allowed" | "unreachable"}` (a card the conversation holds outside a turn is answered by the conversation's `actions`, below), and on
 a screen's control that tells the clicker something alone, `"privateNote"` with
 it — show it to this caller only; it is in no event. A
 button answers with its own value (the body's `value` is ignored for it); a menu
@@ -242,7 +242,7 @@ conversation that may be live elsewhere too.
 ### `POST /v1/agents/{agent}/conversations/{conversation}/actions`
 
 ```json
-{"postId": "…", "actionId": "yes"}
+{"postId": "…", "actionId": "yes", "answers": {"profile": "payments-ro"}}
 ```
 
 The answer to a pending card of the conversation — the same body as a turn's
@@ -372,13 +372,14 @@ catch `Refusal` there if an error response needs your header too.
 
 ## Several pods
 
-The hub also carries three routes of the engine's own, `POST
-/v1/internal/turns`, `POST /v1/internal/clicks` and `POST
-/v1/internal/may-answer`, under `REPLICA_TOKEN` (see
-[configuration.md](configuration.md), "Several engine processes"): what one
-engine process hands another — a turn for a conversation the other owns, a
-click on a card the other posted, the question whether a person may answer a
-card the other asked. They answer only that token; a caller's
+The hub also carries four routes of the engine's own, `POST
+/v1/internal/turns`, `POST /v1/internal/clicks`, `POST
+/v1/internal/may-answer` and `POST /v1/internal/card-form`, under
+`REPLICA_TOKEN` (see [configuration.md](configuration.md), "Several engine
+processes"): what one engine process hands another — a turn for a
+conversation the other owns, a click on a card the other posted (a change of
+the card's fields among them), the question whether a person may answer a
+card the other asked, and that card's fields for a person to change. They answer only that token; a caller's
 token is refused there. A caller's own turns are never forwarded: the pod a
 balancer pins a user to is where their conversation runs, and the conversation
 moves there when it was elsewhere.

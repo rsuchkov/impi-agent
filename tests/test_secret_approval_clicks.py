@@ -10,6 +10,7 @@ import asyncio
 from pathlib import Path
 
 import aiohttp
+import pytest
 
 from crucible.approvals import (
     ANSWER_DENY,
@@ -31,8 +32,15 @@ from crucible.interactions import (
     MappingPresence,
 )
 from crucible.interactions.pending_ui import CONFIRM_YES, PendingUiRequests
-from crucible.ports.admission import ClickOrigin
-from crucible.ports.chat.types import ACTION_SELECT
+from crucible.ports.admission import ClickNotAdmitted, ClickOrigin, NotAdmitted
+from crucible.ports.card_inputs import CardForm
+from crucible.ports.chat.types import (
+    ACTION_SELECT,
+    CHANGE_INPUTS_VALUE,
+    Choice,
+    Form,
+    FormField,
+)
 from crucible.ports.replica import ClickKind, ForwardedClick, Replica
 from crucible.store.sql import SqlStore, sqlite_url
 from tests.fakes.presence import presence_of
@@ -151,10 +159,17 @@ class _Clicks:
     def __init__(self, answer: ForwardedClick) -> None:
         self.answer = answer
         self.sent: list[tuple] = []
+        self.answers: list = []  # the card answers each forwarded click carried (None for none)
+        self.card_form: CardForm | None = None  # what ask_card_form answers
 
-    async def forward_click(self, url, kind, token, value, user_id, gateway, *, origin=None):
+    async def forward_click(self, url, kind, token, value, user_id, gateway, *, origin=None, answers=None):
         self.sent.append((url, kind, token, value, user_id, gateway))
+        self.answers.append(answers)
         return self.answer
+
+    async def ask_card_form(self, url, token, user_id, gateway):
+        self.sent.append((url, "card_form", token, user_id, gateway))
+        return self.card_form
 
     async def ask_may_answer(self, url, token, user_id, gateway):
         self.sent.append((url, "may_answer", token, user_id, gateway))
@@ -205,7 +220,7 @@ async def test_a_click_the_other_replica_did_not_take_leaves_the_question_waitin
     """The replica the token names is known and did not answer: not ``NOT_MINE``
     — that would retire the card while the question still waits there."""
     class _Down(_Clicks):
-        async def forward_click(self, url, kind, token, value, user_id, gateway, *, origin=None):
+        async def forward_click(self, url, kind, token, value, user_id, gateway, *, origin=None, answers=None):
             raise ConnectionError("pod-b is restarting")
 
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
@@ -248,6 +263,160 @@ async def test_the_dispatcher_forwards_to_the_registry(tmp_path: Path) -> None:
         assert await dispatcher.may_answer("tok-1", STRANGER) is False
         assert await dispatcher.resolve_approval("tok-1", ANSWER_DENY, APPROVER, origin=ClickOrigin(user_id=APPROVER)) is ApprovalOutcome.RESOLVED
         assert (await future).allowed is False
+    finally:
+        await store.close()
+
+
+# -- the fields on a card (K187) -------------------------------------------------
+
+
+def _deploy_form() -> Form:
+    return Form(title="Deploy", fields=(
+        FormField(name="env", label="Environment", type="select", choices=(
+            Choice("Staging", "stg", "Built-in"), Choice("Production", "prod", "Custom"),
+        )),
+    ))
+
+
+def _register_card(approvals: PendingApprovals, token: str = "tok-1") -> list[dict]:
+    """A deploy card with one field, answerable by APPROVER; what each change told the card."""
+    told: list[dict] = []
+    approvals.register(
+        token, kind="tool", principal="assistant", scopes=("deploy",), approvers=frozenset({APPROVER}),
+        form=_deploy_form(), answers={"env": "stg"}, on_answers=lambda a: told.append(dict(a)),
+    )
+    return told
+
+
+def _origin(user_id: str = APPROVER) -> ClickOrigin:
+    return ClickOrigin(user_id=user_id)
+
+
+async def test_a_cards_fields_are_opened_and_changed_here_by_whoever_may_answer_it(tmp_path: Path) -> None:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    approvals = PendingApprovals()
+    try:
+        dispatcher = _dispatcher(store, approvals)
+        told = _register_card(approvals)
+        opened = await dispatcher.card_form("tok-1", APPROVER)
+        assert opened is not None and opened.agent == "assistant"
+        assert [(f.name, f.value) for f in opened.form.fields] == [("env", "stg")]  # what is chosen now
+        # Somebody the card is not addressed to has nothing to change, nor has
+        # anybody on a card nobody waits for.
+        assert await dispatcher.card_form("tok-1", STRANGER) is None
+        assert await dispatcher.card_form("long-gone", APPROVER) is None
+        assert await dispatcher.card_form("", APPROVER) is None
+        assert await dispatcher.set_card_answers("tok-1", {"env": "prod"}, STRANGER, origin=_origin(STRANGER)) is ApprovalOutcome.NOT_ALLOWED
+        assert await dispatcher.set_card_answers("tok-1", {"env": "nope"}, APPROVER, origin=_origin()) is ApprovalOutcome.INVALID
+        assert await dispatcher.set_card_answers("tok-1", {"other": "x"}, APPROVER, origin=_origin()) is ApprovalOutcome.INVALID
+        assert told == []
+        assert await dispatcher.set_card_answers("tok-1", {"env": "prod"}, APPROVER, origin=_origin()) is ApprovalOutcome.CHANGED
+        assert told == [{"env": "prod"}] and approvals.pending("tok-1")  # nothing decided
+        opened = await dispatcher.card_form("tok-1", APPROVER)
+        assert opened is not None and opened.form.fields[0].value == "prod"
+        assert await dispatcher.set_card_answers("long-gone", {"env": "prod"}, APPROVER, origin=_origin()) is ApprovalOutcome.NOT_MINE
+        # Once answered, the card has nothing left to change.
+        assert await dispatcher.resolve_approval("tok-1", ANSWER_ONCE, APPROVER, origin=_origin()) is ApprovalOutcome.RESOLVED
+        assert await dispatcher.card_form("tok-1", APPROVER) is None
+        assert await dispatcher.set_card_answers("tok-1", {"env": "stg"}, APPROVER, origin=_origin()) is ApprovalOutcome.NOT_MINE
+    finally:
+        await store.close()
+
+
+async def test_a_card_without_fields_and_an_engine_without_approvals_have_nothing_to_change(tmp_path: Path) -> None:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    approvals = PendingApprovals()
+    try:
+        approvals.register("tok-1", kind="tool", principal="assistant", scopes=("deploy",), approvers=frozenset({APPROVER}))
+        dispatcher = _dispatcher(store, approvals)
+        assert await dispatcher.card_form("tok-1", APPROVER) is None
+        assert await dispatcher.set_card_answers("tok-1", {"env": "prod"}, APPROVER, origin=_origin()) is ApprovalOutcome.NOT_MINE
+        bare = _dispatcher(store, None)
+        assert await bare.card_form("tok-1", APPROVER) is None
+        assert await bare.set_card_answers("tok-1", {"env": "prod"}, APPROVER, origin=_origin()) is ApprovalOutcome.NOT_MINE
+    finally:
+        await store.close()
+
+
+async def test_a_change_of_a_cards_fields_is_judged_by_the_person_and_asked_of_the_admission(tmp_path: Path) -> None:
+    class _Refuses:
+        def __init__(self) -> None:
+            self.asked: list = []
+
+        async def admit(self, agent, msg):
+            self.asked.append((agent, msg.user_id, msg.text))
+            return NotAdmitted("sign in first", code="not_admitted")
+
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    approvals = PendingApprovals()
+    try:
+        # Under their Slack id the approver is themselves; an unknown Slack id is a stranger.
+        approvals.register("tok-2", kind="tool", principal="assistant", scopes=("deploy",), approvers=frozenset({"roman.s"}), form=_deploy_form())
+        people = _dispatcher(store, approvals, people=_People())
+        assert await people.card_form("tok-2", "U0123", gateway="slack") is not None
+        assert await people.card_form("tok-2", "U0999", gateway="slack") is None
+        # A change is a click on the card: one the admission does not admit changes nothing.
+        told = _register_card(approvals)
+        admission = _Refuses()
+        dispatcher = _dispatcher(store, approvals, admission=admission)
+        with pytest.raises(ClickNotAdmitted):
+            await dispatcher.set_card_answers("tok-1", {"env": "prod"}, APPROVER, origin=_origin())
+        assert admission.asked == [("assistant", APPROVER, CHANGE_INPUTS_VALUE)]
+        assert told == []
+    finally:
+        await store.close()
+
+
+async def test_a_cards_fields_on_another_replica_are_asked_and_changed_there(tmp_path: Path) -> None:
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    clicks = _Clicks(ForwardedClick.CHANGED)
+    dispatcher = _dispatcher(
+        store, PendingApprovals(),
+        replica=Replica("a1", "http://pod-a:8428"),
+        replicas=_Replicas({"a1": "http://pod-a:8428", "b2": "http://pod-b:8428"}), clicks=clicks,
+    )
+    try:
+        assert await dispatcher.card_form("b2.tok", APPROVER, gateway="slack") is None
+        clicks.card_form = CardForm("assistant", _deploy_form())
+        assert await dispatcher.card_form("b2.tok", APPROVER, gateway="slack") == CardForm("assistant", _deploy_form())
+        assert clicks.sent[-1] == ("http://pod-b:8428", "card_form", "b2.tok", APPROVER, "slack")
+        origin = ClickOrigin(user_id=APPROVER, gateway="slack")
+        assert await dispatcher.set_card_answers("b2.tok", {"env": "prod"}, APPROVER, gateway="slack", origin=origin) is ApprovalOutcome.CHANGED
+        assert clicks.sent[-1] == ("http://pod-b:8428", ClickKind.APPROVAL, "b2.tok", CHANGE_INPUTS_VALUE, APPROVER, "slack")
+        assert clicks.answers[-1] == {"env": "prod"}
+        clicks.answer = ForwardedClick.INVALID
+        assert await dispatcher.set_card_answers("b2.tok", {"env": "nope"}, APPROVER, gateway="slack", origin=origin) is ApprovalOutcome.INVALID
+        # An answer with the click carries its answers along too.
+        clicks.answer = ForwardedClick.RESOLVED
+        assert await dispatcher.resolve_approval("b2.tok", ANSWER_ONCE, APPROVER, origin=origin, answers={"env": "stg"}) is ApprovalOutcome.RESOLVED
+        assert clicks.sent[-1][3] == ANSWER_ONCE and clicks.answers[-1] == {"env": "stg"}
+        # Our own token nobody waits for, an untagged one, a gone replica's: nothing asked elsewhere.
+        sent = len(clicks.sent)
+        for token in ("a1.tok", "tok", "c3.tok"):
+            assert await dispatcher.card_form(token, APPROVER) is None
+            assert await dispatcher.set_card_answers(token, {"env": "prod"}, APPROVER, origin=origin) is ApprovalOutcome.NOT_MINE
+        assert len(clicks.sent) == sent
+    finally:
+        await store.close()
+
+
+async def test_a_replica_that_does_not_answer_leaves_the_cards_fields_as_they_were(tmp_path: Path) -> None:
+    class _Down(_Clicks):
+        async def forward_click(self, url, kind, token, value, user_id, gateway, *, origin=None, answers=None):
+            raise ConnectionError("pod-b is restarting")
+
+        async def ask_card_form(self, url, token, user_id, gateway):
+            raise ConnectionError("pod-b is restarting")
+
+    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
+    dispatcher = _dispatcher(
+        store, PendingApprovals(),
+        replica=Replica("a1", "http://pod-a:8428"),
+        replicas=_Replicas({"a1": "http://pod-a:8428", "b2": "http://pod-b:8428"}), clicks=_Down(ForwardedClick.RESOLVED),
+    )
+    try:
+        assert await dispatcher.card_form("b2.tok", APPROVER) is None
+        assert await dispatcher.set_card_answers("b2.tok", {"env": "prod"}, APPROVER, origin=_origin()) is ApprovalOutcome.UNREACHABLE
     finally:
         await store.close()
 

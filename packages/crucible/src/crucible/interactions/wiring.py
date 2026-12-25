@@ -29,6 +29,7 @@ from crucible.interactions.service import InteractionService
 from crucible.interactions.toolgate import ToolGate
 from crucible.interactions.ui_bridge import WidgetUiBridge
 from crucible.ports.admission import TurnAdmission
+from crucible.ports.card_inputs import CardInputs
 from crucible.ports.chat.keying import PersonKey
 from crucible.ports.chat.types import IncomingMessage
 from crucible.ports.replica import ClickForwarder, Replica
@@ -60,6 +61,7 @@ class InteractionWiring:
         tool_max_grant_s_by_gateway: Mapping[str, int] | None = None,
         tool_approvers: tuple[str, ...] = (),
         tool_call_grant_ttl_s: int = 86400,
+        card_inputs: CardInputs | None = None,
         replica: Replica | None = None,
         clicks: ClickForwarder | None = None,
         stop_command: str = "",
@@ -141,6 +143,7 @@ class InteractionWiring:
                 telemetry=telemetry,
                 places=turns, events=turns, turns=turns,
                 call_grant_ttl_s=tool_call_grant_ttl_s,
+                card_inputs=card_inputs,
             )
         # The HTTP receiver is only for gateways that deliver callbacks over HTTP
         # (Mattermost); socket gateways (Slack) drive the same dispatcher over their

@@ -6,7 +6,53 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+**Breaks** (for an application on crucible with its own implementations; none
+for `impi`):
+
+- **`GatewayDispatcher` gains `card_form` and `set_card_answers`, and
+  `resolve_approval` takes `answers=`; `ClickForwarder` gains
+  `ask_card_form`, and `forward_click` takes `answers=`.** The engine passes
+  the keyword on every click it forwards or an http or ws action answers, so
+  an application's own of these takes it, whether or not any card has fields.
+- **`ToolApproving.confirm` may answer `AllowedWith(args)` and `Refuse`**
+  beside the outcomes it had (`ToolGate.confirm` takes `asks_inputs=`), and
+  `ApprovalOutcome` and `ForwardedClick` gain `INVALID` (answers a card's
+  fields do not take: nothing decided, the card live) and `CHANGED` (its
+  fields' answers changed: nothing decided) — a gateway of its own handles
+  them.
+- **`ApprovalGrant` gains `answers`**: an application's own `ApprovalStore`
+  keeps it, or a window never keeps a person's answers and every call under
+  it is asked again. The SQL store moves to revision 0003 on its next start
+  (`impi store migrate --to 0002` goes back, with the engine stopped); on
+  MongoDB it is a field of the grant.
+- An http or ws `action` whose `answers` is not an object, or carries
+  `answers` on a control that is not a confirmation's, is refused
+  (`validation`).
+
+**Added:**
+
+- **An application can add fields to a tool's confirmation card**
+  (`InteractionWiring(card_inputs=)`, `crucible.ports.card_inputs`): beside
+  yes or no, the person chooses what the model must not — the access profile
+  a new listener runs with, the environment a deploy goes to — and the call
+  runs with what the application makes of the answers (`apply`: the
+  arguments, or `Refuse`). The model never fills a field; the engine checks
+  every answer against its field, and a form whose fields do not start at
+  answers they take is not asked. On Slack and Mattermost the card shows what
+  is chosen and a "Change…" button that opens the fields as a form; on http
+  and ws the card's event carries `inputs` and `answers`, and an `action`
+  answers them with `answers`; an application's MCP `ApprovalCards` get them
+  on the card. "Allow for a while" keeps the answers: a call under the window
+  runs with them, and is asked about again when they are no longer among its
+  options. A runtime's built-in has no fields. `CardAnswered` names the
+  card's fields on a yes (`input_names`), and the application's `Refuse` is
+  the `ToolCalled` outcome `answers_refused`. `impi` adds none
+  ([docs/building-an-app.md](docs/building-an-app.md)).
+- For an application: a select's or a radio's options may be
+  `FormField(choices=)` — `Choice(label, value, group=)`: Slack draws a
+  select's groups as headings and puts a radio's in front of the label, as
+  Mattermost does for every list. A form kept for later keeps a field's
+  starting value too (`form_to_dict` / `form_from_dict` beside the JSON pair).
 
 ## v0.75.0 — 2026-12-22
 

@@ -57,19 +57,29 @@ from crucible.approvals import (
     verdict_of,
     windows,
 )
+from crucible.approvals.card_answers import (
+    CardAnswerError,
+    check_card_form,
+    checked_answers,
+    initial_answers,
+)
+from crucible.approvals.ports import AllowedWith, NotAsked
 from crucible.interactions.presence import AgentPresence
 from crucible.interactions.service import turn_ref
 from crucible.ports.agent.confirmation import ConfirmOutcome
 from crucible.ports.agent.events import CallAwaiting
+from crucible.ports.card_inputs import CardInputs, GatedCall, Refuse
 from crucible.ports.chat.client import ChatClient, ConversationView, WhisperedCards
 from crucible.ports.chat.keying import PersonKey, PlatformPerson
 from crucible.ports.chat.types import (
     KIND_DM,
     VERDICT_EXPIRED,
     VERDICT_WITHDRAWN,
+    Action,
     ApprovalCard,
     CallPreview,
     ConversationRef,
+    Form,
 )
 from crucible.ports.delegation import (
     ON_BEHALF_OF_DIRECT_ATTRIBUTE,
@@ -159,8 +169,14 @@ class ToolGate:
         turns: TurnScopes | None = None,
         call_grant_ttl_s: int = 86400,
         clock: Callable[[], datetime] = _utcnow,
+        card_inputs: CardInputs | None = None,
     ) -> None:
         self._presence = presence
+        # The application's fields on a card, and what it makes of the
+        # answers (``ports.card_inputs``); None: a card asks yes or no.
+        self._card_inputs = card_inputs
+        # Redraws of a card whose answers changed, held until they finish.
+        self._redraws: set[asyncio.Future[None]] = set()
         self._telemetry = telemetry
         self._sessions = sessions
         # Where the turn answers, so the card goes there (None: the address);
@@ -208,10 +224,15 @@ class ToolGate:
         preview: CallPreview | None = None,
         display_name: str = "",
         grantable: bool = True,
-    ) -> ConfirmOutcome:
+        asks_inputs: bool = True,
+    ) -> ConfirmOutcome | NotAsked | AllowedWith | Refuse:
         """``grantable`` False: the card offers no window and honours none —
         every call of the tool is read by a person. A call granted ahead
-        (``grant_call``) runs either way: a person read exactly that call."""
+        (``grant_call``) runs either way: a person read exactly that call.
+        With the application's fields (``card_inputs``), a yes is ``AllowedWith``
+        with the arguments it made of the answers, or its ``Refuse``.
+        ``asks_inputs`` False: a card about a call nobody can change on the way
+        (a runtime's built-in), which asks yes or no alone."""
         started = asyncio.get_running_loop().time()
         request_id = f"rq_{tokens.token_hex(6)}"
         scope = tool_scope(tool, runtime_session_id)
@@ -219,29 +240,45 @@ class ToolGate:
         turn_id = bound.turn_id if bound is not None else ""
         parent_turn_id = parent_turn_of(bound)
 
-        granted = await self._take_granted_call(agent, tool, args, runtime_session_id)
-        if granted is not None:
-            await self._record(
-                agent, scope, args, DECISION_REUSED_GRANT, started, request_id,
-                approver=granted.granted_by, grant_id=granted.id,
-            )
-            self._tell(agent, tool, "reused_grant", started, turn_id, parent_turn_id)
-            return ConfirmOutcome.ALLOWED
-
         record = await self._sessions.get_by_runtime_session(runtime_session_id)
         place = self._places.place(runtime_session_id) if self._places is not None else None
         # The turn runs on one gateway; its ceiling is that gateway's.
         running_on = _running_on(place, record)
+        call = GatedCall(agent, tool, dict(args), runtime_session_id, gateway=running_on, turn=bound)
+        try:
+            form = await self._form_for(call) if asks_inputs else None
+        except ValueError as exc:
+            logger.error("tool %s: the card's fields could not be prepared: %s", tool, exc)
+            return NotAsked("the confirmation card could not be prepared")
+
+        granted = await self._take_granted_call(agent, tool, args, runtime_session_id)
+        if granted is not None:
+            # A person read exactly this call; the card's fields, if it has
+            # any, were not asked: they hold what the application starts them at.
+            outcome = await self._outcome_with_answers(call, form, initial_answers(form) if form is not None else {})
+            await self._record(
+                agent, scope, _ran_with(args, outcome), DECISION_REUSED_GRANT, started, request_id,
+                approver=granted.granted_by, grant_id=granted.id,
+            )
+            self._tell(agent, tool, "reused_grant", started, turn_id, parent_turn_id)
+            return outcome
+
         ceiling_s = self._ceiling(running_on)
         grantable = grantable and ceiling_s > 0
         grant = await self._ledger.live_grant(KIND_TOOL, agent, scope, now=self._now_iso()) if grantable else None
-        if grant is not None:
+        kept = _kept_answers(form, grant.answers) if grant is not None and form is not None else {}
+        if grant is not None and (form is None or kept is not None):
+            # Under the window: with the answers the person gave when they
+            # opened it — the model's proposal does not choose for them.
+            outcome = await self._outcome_with_answers(call, form, kept or {})
             await self._record(
-                agent, scope, args, DECISION_REUSED_GRANT, started, request_id,
+                agent, scope, _ran_with(args, outcome), DECISION_REUSED_GRANT, started, request_id,
                 grant_id=grant.id,
             )
             self._tell(agent, tool, "reused_grant", started, turn_id, parent_turn_id)
-            return ConfirmOutcome.ALLOWED
+            return outcome
+        if grant is not None:
+            logger.info("tool %s: the window's answers are not among this call's options; asking again", tool)
         if bound is not None and bound.nobody_waits:
             # Nobody waits in this turn: no card, the call does not run, and
             # what would have been asked is the turn's to report.
@@ -253,7 +290,7 @@ class ToolGate:
         try:
             answer = await self._ask(
                 agent, tool, args, runtime_session_id, preview, display_name, grantable,
-                record=record, place=place, ceiling_s=ceiling_s,
+                record=record, place=place, ceiling_s=ceiling_s, form=form,
             )
         except asyncio.CancelledError:
             # The caller hung up — the turn was aborted or timed out while the
@@ -280,17 +317,53 @@ class ToolGate:
             self._tell(agent, tool, "unanswered" if answer.timed_out else "denied", started, turn_id, parent_turn_id)
             return ConfirmOutcome.UNANSWERED if answer.timed_out else ConfirmOutcome.DENIED
 
+        outcome = await self._outcome_with_answers(call, form, dict(answer.answers))
         grant_id = ""
         decision = DECISION_APPROVED_ONCE
-        if answer.grant_s > 0:
+        if answer.grant_s > 0 and not isinstance(outcome, Refuse):
             grant_id = await self._open_window(agent, tool, scope, answer, ceiling_s)
             decision = DECISION_APPROVED_GRANT
         await self._record(
-            agent, scope, args, decision, started, request_id,
+            agent, scope, _ran_with(args, outcome), decision, started, request_id,
             approver=answer.approver, grant_id=grant_id,
         )
-        self._tell(agent, tool, "allowed_for" if answer.grant_s > 0 else "allowed_once", started, turn_id, parent_turn_id, answer.grant_s)
-        return ConfirmOutcome.ALLOWED
+        self._tell(
+            agent, tool, "allowed_for" if answer.grant_s > 0 else "allowed_once", started, turn_id, parent_turn_id,
+            answer.grant_s, input_names=tuple(answer.answers),
+        )
+        return outcome
+
+    async def _form_for(self, call: GatedCall) -> Form | None:
+        """The application's fields for this call's card, checked; ValueError
+        when it gave fields a card cannot ask with, or could not say."""
+        if self._card_inputs is None:
+            return None
+        try:
+            form = await self._card_inputs.inputs(call)
+        except Exception as exc:
+            raise ValueError(f"the application's card fields raised: {exc!r}") from exc
+        if form is None or not form.fields:
+            return None
+        check_card_form(form)
+        return form
+
+    async def _outcome_with_answers(
+        self, call: GatedCall, form: Form | None, answers: dict[str, str],
+    ) -> ConfirmOutcome | AllowedWith | Refuse:
+        """A yes as the call runs with it: the model's arguments on a card
+        without fields; on one with them, what the application makes of the
+        answers — fail closed when it cannot say."""
+        if form is None or self._card_inputs is None:
+            return ConfirmOutcome.ALLOWED
+        try:
+            applied = await self._card_inputs.apply(call, answers)
+        except Exception:
+            logger.exception("tool %s: the application could not apply the card's answers", call.tool)
+            return Refuse("the application could not apply what was chosen on the card")
+        if isinstance(applied, Refuse):
+            logger.info("tool %s: the application refused the card's answers: %s", call.tool, applied.reason)
+            return applied
+        return AllowedWith(dict(applied))
 
     async def running_gateway(self, runtime_session_id: str) -> str:
         """The gateway the conversation's turn runs on — where its card would
@@ -360,14 +433,17 @@ class ToolGate:
             return None
         return await self._ledger.take_grant(KIND_TOOL_CALL, agent, scope, now=self._now_iso())
 
-    def _tell(self, agent: str, tool: str, outcome: str, started: float, turn_id: str, parent_turn_id: str, grant_s: int = 0) -> None:
+    def _tell(
+        self, agent: str, tool: str, outcome: str, started: float, turn_id: str, parent_turn_id: str, grant_s: int = 0,
+        *, input_names: tuple[str, ...] = (),
+    ) -> None:
         if self._telemetry is None:
             return
         try:
             self._telemetry.record(CardAnswered(
                 agent=agent, tool=tool, outcome=outcome,
                 wait_s=asyncio.get_running_loop().time() - started, grant_s=grant_s, turn_id=turn_id,
-                parent_turn_id=parent_turn_id,
+                parent_turn_id=parent_turn_id, input_names=input_names,
             ))
         except Exception:  # noqa: BLE001 - telemetry must never cost the card
             logger.warning("telemetry failed to record a card", exc_info=True)
@@ -385,6 +461,7 @@ class ToolGate:
         record: SessionRecord | None,
         place: TurnPlace | None,
         ceiling_s: int,
+        form: Form | None = None,
     ) -> Approval | None:
         # Asked in every gateway the conversation is live in, each at the
         # conversation's address there — in the thread the turn answers in, on
@@ -417,16 +494,33 @@ class ToolGate:
             if record.last_user_id
             else frozenset()
         )
-        future = self._approvals.register(
-            token, kind=KIND_TOOL, principal=agent, scopes=(tool,), approvers=who
-        )
         expires_at = (
             self._clock() + timedelta(seconds=self._timeout)
         ).isoformat(timespec="seconds")
-        card = _card(agent, tool, args, preview, display_name=display_name, expires_at=expires_at)
+        start = initial_answers(form) if form is not None else {}
+        card = replace(
+            _card(agent, tool, args, preview, display_name=display_name, expires_at=expires_at),
+            inputs=form, answers=tuple(start.items()),
+        )
         named = _named(tool, display_name)
         actions = approval_actions(token, offers=windows(ceiling_s=ceiling_s) if grantable else ())
         copies: list[tuple[ChatClient, str]] = []  # (poster, post id) of every copy posted
+
+        drawing_now: list[asyncio.Future[None]] = []  # this card's redraws, settled before its last rewrite
+
+        def redraw(answers: Mapping[str, str]) -> None:
+            # The person changed what is chosen: every copy shows it, buttons and all.
+            nonlocal card
+            card = replace(card, answers=tuple(answers.items()))
+            drawing = asyncio.ensure_future(self._redraw_all(list(copies), card, actions))
+            self._redraws.add(drawing)
+            drawing.add_done_callback(self._redraws.discard)
+            drawing_now.append(drawing)
+
+        future = self._approvals.register(
+            token, kind=KIND_TOOL, principal=agent, scopes=(tool,), approvers=who,
+            form=form, answers=start, on_answers=redraw if form is not None else None,
+        )
         views: list[tuple[ConversationView, ConversationRef]] = []  # where a platform shows the wait
         # The wait is the turn's, and the turn runs on one gateway: only that
         # gateway's view is told — a copy of the card on another gateway sits
@@ -491,6 +585,7 @@ class ToolGate:
             answer = await asyncio.wait_for(future, timeout=self._timeout)
         except TimeoutError:
             self._approvals.discard(token)
+            await _settled(drawing_now)
             await self._rewrite_all(
                 copies, _closed(card, _EXPIRED.format(tool=named), VERDICT_EXPIRED)
             )
@@ -499,12 +594,18 @@ class ToolGate:
         except asyncio.CancelledError:
             # Retire the card first: a click after this must find no question.
             self._approvals.discard(token)
+            await _settled(drawing_now)
             await self._rewrite_all(
                 copies, _closed(card, _ABANDONED.format(tool=named), VERDICT_WITHDRAWN)
             )
             await _set_waiting(views, False)
             raise
         await _set_waiting(views, False)
+        # A redraw still on its way would land after the verdict and bring the
+        # buttons back: the verdict is drawn last.
+        await _settled(drawing_now)
+        if answer.answers:
+            card = replace(card, answers=tuple(answer.answers.items()))
         verdict, words = verdict_of(answer)
         headline = _ANSWERED.format(words=words, tool=named)
         # The first answer is the answer: the token went with it (a second click
@@ -523,6 +624,9 @@ class ToolGate:
             granted_by=answer.approver,
             granted_at=now.isoformat(timespec="seconds"),
             expires_at=(now + timedelta(seconds=seconds)).isoformat(timespec="seconds"),
+            # The person's answers on the card: every call under the window
+            # runs with them, not with what the model proposes.
+            answers=json.dumps(dict(answer.answers), sort_keys=True) if answer.answers else "",
         )
         await self._ledger.create_grant(grant)
         logger.info(
@@ -559,6 +663,17 @@ class ToolGate:
         own ceiling when it has one, else the deployment's."""
         return self._max_grant_s_by_gateway.get(gateway, self._max_grant_s)
 
+    async def _redraw_all(self, copies: list[tuple[ChatClient, str]], card: ApprovalCard, actions: list[Action]) -> None:
+        """A live card drawn again — what is chosen on it changed — with its
+        buttons. Best-effort: the answers are kept whether a copy shows them."""
+        for poster, post_id in copies:
+            if not post_id:
+                continue
+            try:
+                await poster.update_confirmation(post_id, card, actions, callback_url=self._callback_url)
+            except Exception:
+                logger.warning("tool gate: could not redraw %s", post_id, exc_info=True)
+
     async def _rewrite_all(self, copies: list[tuple[ChatClient, str]], card: ApprovalCard) -> None:
         for poster, post_id in copies:
             await self._rewrite(poster, post_id, card)
@@ -574,6 +689,30 @@ class ToolGate:
             await poster.update_confirmation(post_id, card)
         except Exception:
             logger.warning("tool gate: could not retire %s", post_id, exc_info=True)
+
+
+async def _settled(drawings: list[asyncio.Future[None]]) -> None:
+    """Every redraw of a card done, however it went."""
+    if drawings:
+        await asyncio.gather(*drawings, return_exceptions=True)
+
+
+def _ran_with(args: dict[str, Any], outcome: ConfirmOutcome | AllowedWith | Refuse) -> dict[str, Any]:
+    """The arguments the audit records: what the call runs with."""
+    return dict(outcome.args) if isinstance(outcome, AllowedWith) else args
+
+
+def _kept_answers(form: Form, saved: str) -> dict[str, str] | None:
+    """A window's answers, when this call's fields still take them all; None
+    when they do not (an option this call does not offer, a field it has
+    and the window never answered) — the call is asked about afresh."""
+    try:
+        answers = json.loads(saved) if saved else {}
+        if not isinstance(answers, dict):
+            return None
+        return checked_answers(form, answers, start={}) if set(answers) == {f.name for f in form.fields} else None
+    except (ValueError, CardAnswerError):
+        return None
 
 
 def _running_on(place: TurnPlace | None, record: SessionRecord | None) -> str:

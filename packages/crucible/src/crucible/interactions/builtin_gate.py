@@ -67,9 +67,13 @@ class BuiltinCallGate:
                     call.tool, agent, runtime_session_id, gateway or "-",
                 )
                 return ConfirmOutcome.NO_APPROVER
-        return await self._gate.confirm(
+        outcome = await self._gate.confirm(
             agent, call.tool, dict(call.args), runtime_session_id=runtime_session_id, preview=builtin_preview(call),
+            asks_inputs=False,
         )
+        # The runtime makes the call with its own arguments: a card about it
+        # asks yes or no, and nothing else can come back.
+        return outcome if isinstance(outcome, ConfirmOutcome) else ConfirmOutcome.NO_APPROVER
 
 
 def builtin_preview(call: BuiltinCall) -> CallPreview | None:

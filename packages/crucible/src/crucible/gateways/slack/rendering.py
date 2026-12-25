@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from crucible.approvals.card import card_layout
+from crucible.approvals.controls import card_controls
 from crucible.containment import code_span, one_line
 from crucible.gateways.slack.formatter import markdown_to_mrkdwn
 from crucible.ports.chat.types import (
@@ -29,6 +30,7 @@ from crucible.ports.chat.types import (
     Action,
     ApprovalCard,
     Card,
+    Choice,
     Form,
     FormField,
 )
@@ -172,7 +174,7 @@ def build_confirmation_blocks(card: ApprovalCard, actions: list[Action]) -> list
     if signature:
         blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": " · ".join(signature)}]})
     if actions:  # an answered card has nothing left to click
-        blocks.append(_actions_block(actions))
+        blocks.append(_actions_block(card_controls(card, actions)))
     return blocks
 
 
@@ -463,8 +465,21 @@ def _input_element(field: FormField) -> dict[str, Any]:
     elif field.type == "number":
         # Required by Slack: a number_input without it fails the view schema.
         element["is_decimal_allowed"] = True
-    elif field.type in ("select", "multiselect", "radio"):
-        element["options"] = [_option(o) for o in field.options]
+    elif field.type in ("select", "multiselect") and any(c.group for c in field.option_choices()):
+        # Headings: a select's options under their groups, in the order the
+        # groups first appear.
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for choice in field.option_choices():
+            groups.setdefault(choice.group, []).append(_choice_option(choice))
+        element["option_groups"] = [
+            {"label": {"type": "plain_text", "text": (group or "Other")[:_LABEL_MAX]}, "options": options}
+            for group, options in groups.items()
+        ]
+    elif field.type in ("select", "multiselect"):
+        element["options"] = [_choice_option(c) for c in field.option_choices()]
+    elif field.type == "radio":
+        # A radio has no headings: a group goes in front of the label.
+        element["options"] = [_choice_option(c, grouped=True) for c in field.option_choices()]
     elif field.type == "bool":
         # Slack has no boolean input: one checkbox, ticked or not. Its caption is
         # the placeholder (the field's own label is already the block label).
@@ -481,20 +496,31 @@ def _prefill(element: dict[str, Any], field: FormField) -> None:
     schema — so a value that names no option is dropped rather than sent."""
     if not field.value:
         return
+    picks = {c.value: c for c in field.option_choices()}
     if field.type in ("select", "radio"):
-        if field.value in field.options:
-            element["initial_option"] = _option(field.value)
+        if field.value in picks:
+            element["initial_option"] = _choice_option(picks[field.value], grouped=field.type == "radio")
     elif field.type == "multiselect":
         # Symmetric with how a multi-pick comes BACK from Slack: ", "-joined.
-        picked = [v.strip() for v in field.value.split(",") if v.strip() in field.options]
+        picked = [v.strip() for v in field.value.split(",") if v.strip() in picks]
         if picked:
-            element["initial_options"] = [_option(v) for v in picked]
+            element["initial_options"] = [_choice_option(picks[v]) for v in picked]
+    elif field.type == "bool":
+        if field.value.lower() in ("true", "yes"):
+            element["initial_options"] = [_option(_BOOL_OPTION_VALUE, field.placeholder or "Yes")]
     elif field.type in ("date", "datetime"):
         element["initial_date"] = field.value
     elif field.type == "time":
         element["initial_time"] = field.value
     elif field.type != "bool":
         element["initial_value"] = field.value
+
+
+def _choice_option(choice: Choice, *, grouped: bool = False) -> dict[str, Any]:
+    """An option as Slack draws it; ``grouped``, with its group in front of
+    the label — for a control without headings (a radio)."""
+    label = f"{choice.group} · {choice.label}" if grouped and choice.group else choice.label
+    return _option(choice.value, label)
 
 
 def _option(value: str, text: str = "") -> dict[str, Any]:

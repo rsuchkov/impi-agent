@@ -21,6 +21,7 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.webhook.async_client import AsyncWebhookClient
 
 from crucible.approvals import ApprovalOutcome, decide, verdict_of
+from crucible.approvals.controls import answers_said
 from crucible.gateways.dispatch import GatewayDispatcher
 from crucible.gateways.handle import DEFAULT_COMMAND_SHORTCUT_PREFIX
 from crucible.gateways.slack.client import MESSAGE_ID_SEP, WHISPER_LINK_ACTION_ID
@@ -36,6 +37,7 @@ from crucible.gateways.slack.rendering import (
     extract_submission,
     picked_kind,
 )
+from crucible.interactions.callbacks import CardFormState
 from crucible.interactions.results import ActionResult
 from crucible.ports.admission import ClickNotAdmitted, ClickOrigin
 from crucible.ports.chat.client import ChatClient, WhisperedNotices
@@ -43,7 +45,10 @@ from crucible.ports.chat.gateway import GATEWAY_SLACK
 from crucible.ports.chat.types import (
     AGENT_UNAVAILABLE_TEXT,
     BUTTONS_RETIRED_TEXT,
+    CARD_INPUTS_GONE_TEXT,
+    CARD_INPUTS_INVALID_TEXT,
     CARD_OVER_TEXT,
+    CHANGE_INPUTS_VALUE,
     CLICK_UNREACHABLE_TEXT,
     COMMAND_ACK_TEXT,
     KIND_CHANNEL,
@@ -187,6 +192,11 @@ class SlackInteractions:
         token, form_token, value = decode_action(action)
         user_id = origin.user_id
         approval = decode_approval(action)
+        if approval and value == CHANGE_INPUTS_VALUE:
+            # Not an answer: the person would change what the card's fields
+            # hold — the form opens now, while the click's trigger lives.
+            await self._open_card_form(body, approval, origin)
+            return
         if approval:
             # A request for AUTHORIZATION — a credential, a gated tool call —
             # addressed to named people (the broker's approvers; the person who
@@ -218,6 +228,8 @@ class SlackInteractions:
                 await _replace_from_click(self._webhooks(response_url), words)
             elif outcome is ApprovalOutcome.UNREACHABLE:
                 await self._whisper(body, CLICK_UNREACHABLE_TEXT)  # the card stays live
+            elif outcome is ApprovalOutcome.INVALID:
+                await self._whisper(body, CARD_INPUTS_INVALID_TEXT)  # nothing decided; the card stays live
             elif outcome is ApprovalOutcome.NOT_ALLOWED:
                 # Told off privately; the card stays live for the person it is
                 # addressed to — the same answer the HTTP receiver gives.
@@ -375,6 +387,50 @@ class SlackInteractions:
             return False
         return True
 
+    async def _open_card_form(self, body: dict, token: str, origin: ClickOrigin) -> None:
+        user_id = origin.user_id
+        channel = str((body.get("channel") or {}).get("id") or "")
+        thread = str((body.get("message") or {}).get("thread_ts") or (body.get("container") or {}).get("thread_ts") or "")
+        opened = await self._dispatcher.card_form(token, user_id, gateway=GATEWAY_SLACK)
+        trigger = str(body.get("trigger_id") or "")
+        if opened is None or not trigger:
+            await self._whisper(body, CARD_INPUTS_GONE_TEXT if opened is None else AGENT_UNAVAILABLE_TEXT)
+            return
+        state = CardFormState(token, opened.agent, whispered=_whispered(body), channel_id=channel, thread_root_id=thread)
+        try:
+            await self._poster.open_dialog(trigger, opened.form, submit_url="", state=state.encode())
+        except Exception:
+            logger.exception("card %s: failed to open its form", token[:8])
+            await self._whisper(body, AGENT_UNAVAILABLE_TEXT)
+
+    async def _card_form_submitted(self, card: CardFormState, submission: dict, origin: ClickOrigin) -> None:
+        """A card's form came back: what is chosen changes, nothing is decided.
+        The card is drawn again by whoever asked it; one shown to this person
+        alone cannot be, so they are told what they chose — and told when the
+        answer was not taken."""
+        user_id = origin.user_id
+        where = ConversationRef(card.channel_id, card.thread_root_id or card.channel_id, "", card.thread_root_id)
+        try:
+            outcome = await self._dispatcher.set_card_answers(
+                card.token, submission, user_id, gateway=GATEWAY_SLACK, origin=origin,
+            )
+        except ClickNotAdmitted as refused:
+            await self._tell_not_admitted(refused, user_id, where if card.channel_id else None)
+            return
+        text = ""
+        if outcome is ApprovalOutcome.INVALID:
+            text = CARD_INPUTS_INVALID_TEXT
+        elif outcome is not ApprovalOutcome.CHANGED:
+            text = CARD_INPUTS_GONE_TEXT
+        elif card.whispered:
+            opened = await self._dispatcher.card_form(card.token, user_id, gateway=GATEWAY_SLACK)
+            text = answers_said(opened.form, submission) if opened is not None else ""  # as the card now holds them
+        if text and card.channel_id and isinstance(self._poster, WhisperedNotices):
+            try:
+                await self._poster.whisper_notice(where, user_id, text)
+            except Exception:
+                logger.warning("card %s: could not tell %s what they chose", card.token[:8], user_id, exc_info=True)
+
     async def handle_view(self, body: dict) -> None:
         view = body.get("view") or {}
         state = view.get("private_metadata", "")
@@ -384,6 +440,10 @@ class SlackInteractions:
         origin = ClickOrigin(
             user_id=user_id, gateway=GATEWAY_SLACK, username=user.get("username", "") or user.get("name", ""),
         )
+        card = CardFormState.decode(state)
+        if card is not None:
+            await self._card_form_submitted(card, submission, origin)
+            return
         try:
             await self._dispatcher.submit_form(state, submission, cancelled=False, user_id=user_id, origin=origin)
         except ClickNotAdmitted as refused:

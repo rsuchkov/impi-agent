@@ -543,8 +543,8 @@ def test_a_url_the_store_cannot_run_on_is_named_at_composition(url: str, says: s
 async def test_a_store_moved_to_base_makes_its_tables_again_on_its_next_use(tmp_path: Path) -> None:
     store = SqlStore(sqlite_url(tmp_path / "impi.db"))
     try:
-        assert await store.migrate_schema() == ("base", "0002")
-        assert await store.migrate_schema("base") == ("0002", "base")
+        assert await store.migrate_schema() == ("base", "0003")
+        assert await store.migrate_schema("base") == ("0003", "base")
         assert await store.get_by_runtime_session("x") is None  # not "no such table"
     finally:
         await store.close()
@@ -571,13 +571,13 @@ async def test_the_session_note_columns_come_onto_a_database_at_the_baseline(bac
             await connection.execute(
                 text(f"INSERT INTO sessions ({', '.join(row)}) VALUES ({', '.join(':' + name for name in row)})"), row,
             )
-        assert await store.migrate_schema() == ("0001", "0002")
+        assert await store.migrate_schema("0002") == ("0001", "0002")
         [record] = await store.list()
         assert record.runtime_session_id == "assistant--c1" and record.last_active == "2026-12-01T00:00:00+00:00"
         assert await store.session_note("assistant", "assistant--c1") is None
         await store.note_resume_id("assistant", "assistant--c1", "sess-1")
         assert (await store.session_note("assistant", "assistant--c1") or SessionNote()).resume_id == "sess-1"
-        assert await store.migrate_schema("0001") == ("0002", "0001")
+        assert await store.migrate_schema("0001") == ("0003", "0001")  # its use brought it up to date
         async with store._engine.connect() as connection:  # noqa: SLF001 - the store's next use would move it up again
             kept = (await connection.exec_driver_sql("SELECT runtime_session_id FROM sessions")).all()
             columns = {column["name"] for column in await connection.run_sync(lambda sync: inspect(sync).get_columns("sessions"))}
@@ -718,7 +718,7 @@ async def test_tables_at_a_revision_this_version_does_not_know_are_refused_in_wo
     try:
         await store.migrate_schema()
         await run_sql(store, f"UPDATE {VERSION_TABLE} SET version_num = '0999'")
-        says = "at revision 0999, newer than this version knows.*newest is 0002"
+        says = "at revision 0999, newer than this version knows.*newest is 0003"
         with pytest.raises(RuntimeError, match=says):
             await store.migrate_schema()
         reopened = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
@@ -769,3 +769,34 @@ async def test_a_nul_in_text_is_refused_naming_the_field_on_postgresql(backend_n
     finally:
         await store.close()
         backend.cleanup()
+
+
+@pytest.mark.parametrize("backend_name", SQL_BACKENDS)
+async def test_the_grant_answers_column_comes_onto_a_database_at_0002(backend_name: str, tmp_path: Path) -> None:
+    """A window opened before cards had fields: 0003 adds where a window keeps
+    a person's answers, the window kept with none; back at 0002 the column goes."""
+    from crucible.store.base import ApprovalGrant
+
+    backend = backend_for(backend_name, tmp_path)
+    store = backend.open()
+    assert isinstance(store, SqlStore)
+    try:
+        assert await store.migrate_schema("0002") == ("base", "0002")
+        row = {"id": "gr_1", "kind": "tool", "principal": "assistant", "scope": "deploy@s1", "granted_by": "u1",
+               "granted_at": "2026-12-01T00:00:00+00:00", "expires_at": "2999-01-01T00:00:00+00:00"}
+        async with store._engine.begin() as connection:  # noqa: SLF001 - the database as the earlier version left it
+            await connection.execute(
+                text(f"INSERT INTO approval_grants ({', '.join(row)}) VALUES ({', '.join(':' + name for name in row)})"), row,
+            )
+        assert await store.migrate_schema() == ("0002", "0003")
+        kept = await store.live_grant("tool", "assistant", "deploy@s1", now="2026-12-02T00:00:00+00:00")
+        assert kept is not None and kept.answers == ""
+        await store.create_grant(ApprovalGrant(
+            id="gr_2", kind="tool", principal="assistant", scope="deploy@s2", granted_by="u1",
+            granted_at="2026-12-01T00:00:00+00:00", expires_at="2999-01-01T00:00:00+00:00", answers='{"profile": "ro"}',
+        ))
+        answered = await store.live_grant("tool", "assistant", "deploy@s2", now="2026-12-02T00:00:00+00:00")
+        assert answered is not None and answered.answers == '{"profile": "ro"}'
+        assert await store.migrate_schema("0002") == ("0003", "0002")
+    finally:
+        await store.close()

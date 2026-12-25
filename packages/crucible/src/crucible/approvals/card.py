@@ -9,6 +9,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from crucible.approvals.card_answers import answer_label
 from crucible.containment import code_span, one_line, passage, preformatted
 from crucible.ports.chat.types import ApprovalCard, PreviewRow
 
@@ -136,6 +137,11 @@ def card_layout(card: ApprovalCard) -> CardLayout:
             continue  # nothing to show; a change to nothing still is one
         value = f"{one_line(row.before)} → {one_line(row.value)}" if row.before else one_line(row.value)
         facts.append((label, value))
+    # What the person chooses on the card, as chosen now — beside what the
+    # call would do, read the same way (``ports.card_inputs``).
+    chosen = dict(card.answers)
+    for field in card.inputs.fields if card.inputs is not None else ():
+        facts.append((one_line(field.label or field.name), one_line(answer_label(field, chosen.get(field.name, "")))))
     return CardLayout(
         icon=card.icon,
         agent=one_line(card.agent),

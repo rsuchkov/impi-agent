@@ -684,10 +684,15 @@ class WsHub:
             user_id=user_id, gateway=GATEWAY_WS, username=str(data.get("username") or user_id),
             channel_id=conversation, action_id=action.id,
         )
+        answers = data.get("answers")
+        if answers is not None and not isinstance(answers, dict):
+            await self._error(service, ws, "'answers' must be an object of field names to answers", code=REFUSED_VALIDATION)
+            return
         try:
             value = control_value(action, str(data.get("value") or ""))
             answered = await answer_control(
                 self._dispatcher, action, value, post_id=post_id, user_id=user_id, gateway=GATEWAY_WS, origin=origin,
+                answers=answers,
             )
         except ClickNotAdmitted as refused:
             # Nothing was answered: the card stays up, to be answered once the

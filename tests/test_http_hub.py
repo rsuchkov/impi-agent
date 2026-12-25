@@ -26,6 +26,7 @@ from crucible.ports.agent.events import (
     ToolStarted,
 )
 from crucible.ports.agent.runtime import RuntimeStats
+from crucible.ports.card_inputs import CardForm
 from crucible.ports.chat.directory import AgentInfo
 from crucible.ports.chat.flow import TurnOutcome, TurnStop
 from crucible.ports.chat.types import Action, IncomingMessage
@@ -63,10 +64,24 @@ class FakeDispatcher:
         self.approvals: list[tuple[str, str, str, str]] = []
         self.approval_outcome = ApprovalOutcome.RESOLVED
         self.resolves = True
+        self.answers: list = []  # the card answers each resolve_approval carried (None for none)
+        self.card_forms: list[tuple[str, str, str]] = []  # (token, user_id, gateway) card_form was asked
+        self.opened_card: CardForm | None = None  # what card_form answers
+        self.card_answers: list[tuple[str, dict, str, str]] = []  # (token, answers, user_id, gateway)
+        self.card_answers_outcome = ApprovalOutcome.CHANGED
 
-    async def resolve_approval(self, token, value, user_id, *, gateway="", origin):
+    async def resolve_approval(self, token, value, user_id, *, gateway="", origin, answers=None):
         self.approvals.append((token, value, user_id, gateway))
+        self.answers.append(answers)
         return self.approval_outcome
+
+    async def card_form(self, token, user_id, *, gateway=""):
+        self.card_forms.append((token, user_id, gateway))
+        return self.opened_card
+
+    async def set_card_answers(self, token, answers, user_id, *, gateway="", origin):
+        self.card_answers.append((token, dict(answers), user_id, gateway))
+        return self.card_answers_outcome
 
     answerers: set[str] | None = None  # who may answer any token; None = anyone
 
@@ -1361,6 +1376,108 @@ async def test_a_card_from_a_turn_on_another_gateway_is_held_by_the_conversation
             assert (status, answer) == (200, {"outcome": "not_mine"})
             _, gone = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
             assert gone["pendingCards"] == []
+    finally:
+        await hub.stop()
+
+
+async def test_a_confirmations_fields_are_answered_with_the_click_and_an_answer_it_does_not_take_is_refused() -> None:
+    """A program answers a card's fields with the click (``answers``, field name
+    to answer): they reach the approvals with it; something that is not an
+    object, or answers the fields do not take, are a 422 and the card stays."""
+    from crucible.ports.chat.types import ApprovalCard
+
+    hold = asyncio.Event()
+
+    async def asks(msg, chat):
+        await chat.post_confirmation(
+            msg.ref, ApprovalCard(agent="helper", headline="wants to run deploy", tool="deploy"),
+            [Action(id="once", label="Allow once", value="once", context={APPROVAL_KEY: "ap-9"})],
+            callback_url="",
+        )
+        await hold.wait()
+        return TurnOutcome.ACTED
+
+    dispatcher = FakeDispatcher()
+    hub, _ = _hub(script=asks, dispatcher=dispatcher)
+    await hub.start()
+    try:
+        async with aiohttp.ClientSession() as s:
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, page = await _events(s, hub.port, started["turnId"], after=1, wait=0.2)
+            post_id = page["events"][0]["postId"]
+            actions = f"/v1/turns/{started['turnId']}/actions"
+            status, body = await _post(s, hub.port, actions, {"postId": post_id, "actionId": "once", "answers": "prod"})
+            assert status == 422 and body["error"]["code"] == "validation" and dispatcher.approvals == []
+            dispatcher.approval_outcome = ApprovalOutcome.INVALID
+            status, body = await _post(s, hub.port, actions, {"postId": post_id, "actionId": "once", "answers": {"env": "nope"}})
+            assert status == 422 and body["error"]["code"] == "validation"
+            assert dispatcher.answers == [{"env": "nope"}]
+            _, after = await _events(s, hub.port, started["turnId"], after=page["cursor"], wait=0.05)
+            assert after["events"] == [] and after["status"] == STATUS_AWAITING_INPUT  # the card is still up
+            dispatcher.approval_outcome = ApprovalOutcome.RESOLVED
+            status, body = await _post(s, hub.port, actions, {"postId": post_id, "actionId": "once", "answers": {"env": "prod"}})
+            assert (status, body) == (200, {"outcome": "resolved"})
+            assert dispatcher.approvals[-1] == ("ap-9", "once", "u-7", "http") and dispatcher.answers[-1] == {"env": "prod"}
+            # A click without them carries none.
+            status, _ = await _post(s, hub.port, actions, {"postId": post_id, "actionId": "once"})
+            assert status == 200 and dispatcher.answers[-1] is None
+    finally:
+        hold.set()
+        await hub.stop()
+
+
+async def test_answers_to_fields_on_a_control_that_is_not_a_confirmations_are_refused() -> None:
+    hold = asyncio.Event()
+
+    async def asks(msg, chat):
+        await chat.post_actions(
+            msg.ref, "Pick", [Action(id="yes", label="Yes", value="Yes", context={"token": "tk-1"})], callback_url="",
+        )
+        await hold.wait()
+        return TurnOutcome.ACTED
+
+    dispatcher = FakeDispatcher()
+    hub, _ = _hub(script=asks, dispatcher=dispatcher)
+    await hub.start()
+    try:
+        async with aiohttp.ClientSession() as s:
+            _, started = await _post(s, hub.port, MESSAGES, {"clientMessageId": "m1", "text": "go"})
+            _, page = await _events(s, hub.port, started["turnId"], after=1, wait=0.2)
+            status, body = await _post(s, hub.port, f"/v1/turns/{started['turnId']}/actions",
+                                       {"postId": page["events"][0]["postId"], "actionId": "yes", "answers": {"env": "prod"}})
+            assert status == 422 and body["error"]["code"] == "validation"
+            assert dispatcher.pending == [] and dispatcher.consumed == []
+    finally:
+        hold.set()
+        await hub.stop()
+
+
+async def test_a_held_cards_fields_are_answered_with_the_click_by_the_conversation() -> None:
+    from crucible.ports.chat.types import ApprovalCard, ConversationRef
+
+    dispatcher = FakeDispatcher()
+    hub, _ = _hub(dispatcher=dispatcher)
+    chat = HttpChatClient(hub.turns, "helper")
+    ref = ConversationRef(channel_id="portal:u-7", conversation_id="portal:c1", message_id="", thread_root_id="")
+    card = ApprovalCard(agent="helper", headline="wants to run deploy", tool="deploy", expires_at="2999-10-04T12:00:00+00:00")
+    allow = Action(id="yes", label="Allow", value="Allow", context={APPROVAL_KEY: "ap-1"})
+    held = "/v1/agents/helper/conversations/c1/actions"
+    await hub.start()
+    try:
+        post_id = await chat.post_confirmation(ref, card, [allow], callback_url="")
+        async with aiohttp.ClientSession() as s:
+            status, body = await _post(s, hub.port, held, {"postId": post_id, "actionId": "yes", "answers": ["prod"]})
+            assert status == 422 and body["error"]["code"] == "validation" and dispatcher.approvals == []
+            dispatcher.approval_outcome = ApprovalOutcome.INVALID
+            status, body = await _post(s, hub.port, held, {"postId": post_id, "actionId": "yes", "answers": {"env": "nope"}})
+            assert status == 422 and body["error"]["code"] == "validation"
+            _, seen = await _get(s, hub.port, "/v1/agents/helper/conversations/c1")
+            assert [c["postId"] for c in seen["pendingCards"]] == [post_id]  # left as it was
+            dispatcher.approval_outcome = ApprovalOutcome.RESOLVED
+            status, body = await _post(s, hub.port, held, {"postId": post_id, "actionId": "yes", "answers": {"env": "prod"}})
+            assert (status, body) == (200, {"outcome": "resolved"})
+            assert dispatcher.approvals[-1] == ("ap-1", "Allow", "u-7", "http")
+            assert dispatcher.answers == [{"env": "nope"}, {"env": "prod"}]
     finally:
         await hub.stop()
 
