@@ -1177,8 +1177,11 @@ async def _transcript(poster: ChatClient, record: SessionRecord, ref: Conversati
 
 
 def _handed_attributes(scope: TurnScope | None) -> dict[str, str]:
-    """The asker's turn attributes as the task's turn gets them, with the
-    asker's turn named as the one the task came from."""
+    """The asker's turn attributes as the task's turn gets them — every one,
+    whatever its name: an application rests its rules on them (a snapshot of
+    the person's access), so none is dropped for a name the engine does not
+    know; an API guarantee — with the asker's turn named as the one the task
+    came from."""
     attributes = dict(scope.attributes) if scope is not None else {}
     if scope is not None and scope.turn_id:
         attributes[DELEGATED_FROM_TURN_ATTRIBUTE] = scope.turn_id

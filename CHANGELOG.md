@@ -48,6 +48,22 @@ for `impi`):
   card's fields on a yes (`input_names`), and the application's `Refuse` is
   the `ToolCalled` outcome `answers_refused`. `impi` adds none
   ([docs/building-an-app.md](docs/building-an-app.md)).
+- **An application can hold every call of a tool to rules of its own**
+  (`ToolWiring.build_runner(call_policies=)`, `crucible.ports.tool_policy`):
+  before the call a `ToolCallPolicy` lets it go, refuses it, or rewrites its
+  arguments (with a note the model is told — a query narrowed to the
+  projects the person may see); after it, lets the result go, refuses it, or
+  replaces it. It is asked on every path a call reaches the engine by — the
+  model's, a program's (`run_python`), a turn another agent was handed, an
+  MCP server's tool through the engine — and for a tool added later; before
+  the call comes first, so a card shows the call as the policy left it. A
+  runtime's built-ins and an MCP server the runtime reaches itself are
+  outside it. The telemetry says `call_refused`
+  and `result_refused` ([docs/building-an-app.md](docs/building-an-app.md)).
+- A task's turn gets every attribute of the asker's turn, whatever its name,
+  and so does the asker's turn on the answer, however late (unless the
+  application's `answer_scope` gives one anew; the engine's own keys win over
+  same-named ones): now an API guarantee, said and tested.
 - For an application: a select's or a radio's options may be
   `FormField(choices=)` — `Choice(label, value, group=)`: Slack draws a
   select's groups as headings and puts a radio's in front of the label, as

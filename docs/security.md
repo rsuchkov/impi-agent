@@ -62,6 +62,18 @@ unasked). Short of a yes the call does not run. A confirmation is per tool:
 an agent that may run `bash` unasked can change a file without calling
 `edit`, so ask about the shell too, or leave it out.
 
+An application on the library may also hold every call of the engine's tools
+to rules of its own (`ToolCallPolicy`): narrow a query to what a person may
+read, refuse an argument, keep a result from the model. Such a rule sees every
+call that reaches the engine's tool runner — the model's, a program's
+(`run_python`), one in a turn another agent was handed — and nothing that
+does not: a runtime's built-in (its shell, its file edits) and an MCP server
+the runtime reaches itself are outside it. A rule about what a person may
+read is no tighter than the agent's other ways to the same system: give such
+an agent no shell, or no network to it, and keep its credentials in the
+engine. A refusal after a call keeps the result from the model; it does not
+undo the call. `impi` sets none.
+
 A card may ask more than yes or no, when an application on the library adds
 fields to it (`CardInputs`: which access profile, which environment): the
 answer is the person's, never the model's — the model's arguments do not

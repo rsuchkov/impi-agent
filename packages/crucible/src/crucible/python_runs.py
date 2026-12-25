@@ -128,6 +128,10 @@ class _Run:
     ctx: ToolContext
     calls: int = 0
     untrusted: bool = False
+    # What the engine said beside the results of the program's calls — that
+    # an application's policy changed a call, say: told the model with the
+    # program's answer, which is the one it reads.
+    notes: list[str] = field(default_factory=list)
     slots: asyncio.Semaphore = field(init=False)
 
     def __post_init__(self) -> None:
@@ -155,6 +159,8 @@ class _Run:
             answer = await self.nested.call(name, dict(args))
         if answer.untrusted:
             self.untrusted = True
+        if answer.note and answer.note not in self.notes:
+            self.notes.append(answer.note)
         if answer.is_error:
             raise RuntimeError(f"{name}: {answer.error}")
         if answer.untrusted:
@@ -385,6 +391,8 @@ class RunPython(Tool):
                 answer["note"] = RESULT_CUT_NOTE
         if printed:
             answer["printed"] = _cut(printed, settings.result_max_chars)
+        if run.notes:
+            answer["call_notes"] = run.notes
         return answer
 
 

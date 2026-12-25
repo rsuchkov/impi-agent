@@ -182,6 +182,11 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
   conversation's process gets it — `narrow_pi_profile` for the bundled
   driver). Without a source every conversation has the
   agent's whole profile.
+- **Tool call policy** (`ports/tool_policy`): `ToolCallPolicy` (the
+  application's rule over every call of an engine's tool — `before(call)`
+  `Allow`, `Refuse`, `Rewrite(args, note)`; `after(call, result)` `Allow`,
+  `Refuse`, `Replace(result)`), asked by the `ToolRunner` on every path a
+  call reaches it by. None by default.
 - **Card inputs** (`ports/card_inputs`): `CardInputs` (fields the application
   adds to a tool's confirmation card — `inputs(call)` a `Form`, `apply(call,
   answers)` the arguments the call runs with, or `Refuse`), asked by the
@@ -469,7 +474,8 @@ capability like any other
 and the server still refuses a call that arrives for one. What the card shows
 is the tool's own account of the call when it has one (`Tool.describe` →
 `CallPreview`, rows with a before and an after), and the raw arguments when it
-has not — the arguments are what the model asked for, and the model reads text
+has not — the arguments are what the model asked for (as an application's call
+policies left them), and the model reads text
 other people wrote. The card itself crosses the chat port as data
 (`ApprovalCard`: the preview's `title` and the tool's id as fields of their
 own, `fields` only what the call changes; `card_rows` turns the two into the

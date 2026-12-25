@@ -802,7 +802,10 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   `per_conversation_key(asker, conversation_id)` when the asked agent keeps
   one per asking conversation) on the `delegation`
   gateway, run as the person whose message the asker's turn answered, with
-  the asker's `TurnScope.attributes` beside `DELEGATED_BY_ATTRIBUTE`,
+  the asker's `TurnScope.attributes` — every one, whatever its name, an API
+  guarantee you may rest a rule on (a snapshot of the person's access), kept
+  with the task for an answer that comes later, unless your `answer_scope`
+  gives one anew; the engine's own keys win over same-named ones — beside `DELEGATED_BY_ATTRIBUTE`,
   `DELEGATION_TASK_ATTRIBUTE`, `ON_BEHALF_OF_GATEWAY_ATTRIBUTE` and, on a
   trusted ask, `ON_BEHALF_OF_DIRECT_ATTRIBUTE` — whether the person's
   conversation is theirs alone, which decides whether a card the task's turn
@@ -1310,10 +1313,37 @@ credential, is another user's credential.
   `TOOL_MAX_GRANT_S_BY_GATEWAY` key it; an unsaid kind there is still a typo,
   refused at load. Pass `settings.app_gateway_kinds()` to
   `FsProfileStore(app_gateways=)`.
+- **A rule over every call of a tool.** `ToolWiring.build_runner(...,
+  call_policies=[...])` takes `ToolCallPolicy`s (`crucible.ports.tool_policy`),
+  asked of every call of an engine's tool on every path — the model's call,
+  a program's (`run_python`), a call in a turn another agent handed a task to,
+  an MCP server's tool through the engine — and of a tool added later without
+  a second edit. `before(call)` — a `ToolCall`: the agent, the tool, the
+  arguments, the conversation, its gateway, the turn and its attributes,
+  whether a program made it — answers `Allow`, `Refuse(reason)` (nothing runs;
+  the model reads the reason) or `Rewrite(args, note=)` (the call runs with
+  `args`; `note`, when given, is told the model beside the result — say so
+  when you narrowed its query, or it reads a result that does not match what
+  it asked); it runs before the tool describes the call, so a card shows the
+  arguments as you left them. `after(call, result)` answers `Allow`,
+  `Refuse(reason)` or `Replace(result)` and sees the result as the tool
+  returned it, before the engine marks text other people wrote. A refusal
+  after the call does not undo it — `after` is for what a call reads.
+  Policies run in order, each seeing what the one before made of the call;
+  the first refusal ends it, and a policy that raises refuses. The answers to
+  a card's fields (`CardInputs.apply`, below) are not judged again. A policy
+  does not see a runtime's built-in tools nor an MCP server the runtime
+  reaches itself: an agent with a shell and the network can reach a system
+  around it, so a rule on what a person may read is only as tight as that.
+  `after` sees a result only: a call that fails reaches the model with the
+  tool's own error (and the rewrite's note). On a call a program made, the
+  note rides with the program's answer (`call_notes`). The telemetry says
+  `call_refused` and `result_refused`. None by default.
 - **Fields on a confirmation card.** `InteractionWiring(card_inputs=)` (or
   `ToolGate(card_inputs=)`) takes a `CardInputs` (`crucible.ports.card_inputs`):
   for every call of an engine's tool that needs a yes, `inputs(call)` — a
-  `GatedCall`: the agent, the tool, the model's arguments, the conversation,
+  `ToolCall`: the agent, the tool, the arguments as your call policies left
+  them (the model's, without any), the conversation,
   its gateway and turn — answers the fields to ask beside yes or no (a `Form`
   of `select`, `radio`, `bool`, `text`, `textarea`, `number`; a select's
   `choices` are `Choice(label, value, group)`, each field starting at its

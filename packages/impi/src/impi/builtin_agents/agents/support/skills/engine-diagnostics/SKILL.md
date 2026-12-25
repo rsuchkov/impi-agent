@@ -582,7 +582,21 @@ In order:
 A tool added to a profile applies on **reload**; a `403 forbidden` right after
 an edit means the change was not applied yet.
 
-Eleven other 403s say what happened in the body (and, only in a turn an
+From an application's call policy (`ToolCallPolicy`, a library
+application's; `impi` has none), also a 403:
+
+- `refused: <reason>. Do not retry the same call` — it refused the call before
+  it ran (telemetry `call_refused`, log `tool <name>: refused by a call policy
+  before the call: <reason>`).
+- `the result was withheld: <reason>. The call itself ran; do not repeat it` —
+  it kept what the call returned from the model (`result_refused`, log `tool
+  <name>: its result was refused by a call policy: <reason>`).
+- A policy that raised logs `a call policy failed …`, one that answered
+  something it may not `a call policy answered <type> …; refused` — refused
+  either way. A note the policy gave (`narrowed to …`) rides beside the
+  result, and with a program's answer as `call_notes`.
+
+Other 403s say what happened in the body (and, only in a turn an
 application runs as a step nobody waits in, `needs a person's confirmation,
 and nobody can be asked in this turn` from the gate and `nobody can answer a
 question in this turn` from an `ask_user_*` tool — no card was raised, the

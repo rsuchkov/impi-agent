@@ -1775,3 +1775,26 @@ async def test_a_file_the_asker_wrote_for_this_conversation_or_in_its_turns_fold
     async with turns.bind(record.runtime_session_id, TurnScope(turn_id="t1", cwd=str(folder))):
         (in_folder,) = await svc.preview_files("assistant", record.runtime_session_id, [str(folder / "build.log")])
     assert in_folder.name == "build.log"
+
+
+async def test_every_attribute_of_the_askers_turn_reaches_the_task_and_its_answer_whatever_its_name(store) -> None:
+    """An API guarantee, not a convenience: an application keeps facts on the
+    turn that its security rests on (a snapshot of the person's access
+    profile, say) and the engine hands every attribute on — none dropped for
+    a name it does not know — to the task's turn, and back to the asker's turn
+    on the answer, however late it comes."""
+    snapshot = json.dumps({"projects": ["PAY", "OPS"], "spaces": ["ENG"]})
+    facts = {"my_app.access_profile": snapshot, "my_app.scope": "PAY", "x-anything": "kept"}
+    sink = ScriptedSink(await _said("Done."))
+    dispatcher, turns = FakeTurnDispatcher(), TurnRegistry()
+    svc = EngineDelegationService(_presence(sink), store, AGENTS, store, dispatcher, DelegationChatClient, turns=turns)
+    record, _ = await store.get_or_create("assistant", "ch1", "root1", KIND_THREAD, user_id="u-alice", gateway=GATEWAY_SLACK)
+    async with turns.bind(record.runtime_session_id, TurnScope(turn_id="t1", attributes=facts)):
+        task_id = await svc.delegate("assistant", record.runtime_session_id, "coder", "Look it up.")
+    await _settled(svc)
+    (message, _), = sink.submitted
+    assert message.turn is not None and {k: message.turn.attributes[k] for k in facts} == facts
+    kept = await store.get_delegation(task_id)
+    assert kept is not None and {k: json.loads(kept.attributes)[k] for k in facts} == facts  # kept for a late answer
+    request, = dispatcher.requests
+    assert request.turn is not None and {k: request.turn.attributes[k] for k in facts} == facts

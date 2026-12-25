@@ -1,6 +1,7 @@
 """What an application asks a person to choose on a tool's confirmation card.
 
-A card asks yes or no about the call the model proposed. Some calls want more
+A card asks yes or no about a call — the model's, as the application's call
+policies left it (``ports.tool_policy``). Some calls want more
 from the person than that: which access profile a new listener runs with,
 which environment a deploy goes to — a choice the model must not make, since
 in a channel the model reads what strangers wrote. The application adds the
@@ -24,26 +25,12 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from crucible.ports.chat.types import Form
-from crucible.ports.turn import TurnScope
+from crucible.ports.tool_policy import Refuse, ToolCall
 
 # The field types a card may ask with: a pick from options, a yes or no, and a
 # line of text. Workspace pickers and dates need a platform's own widget and
 # a resolution the card does not do.
 CARD_INPUT_TYPES = frozenset({"select", "radio", "bool", "text", "textarea", "number"})
-
-
-@dataclass(frozen=True)
-class GatedCall:
-    """The call a card is about: whose agent, which tool, with what the model
-    proposed, in which conversation (``runtime_session_id``), on which
-    gateway, in which turn (None between turns)."""
-
-    agent: str
-    tool: str
-    args: Mapping[str, Any]
-    runtime_session_id: str
-    gateway: str = ""
-    turn: TurnScope | None = None
 
 
 @dataclass(frozen=True)
@@ -56,24 +43,16 @@ class CardForm:
     form: Form
 
 
-@dataclass(frozen=True)
-class Refuse:
-    """The application will not run the call with these answers; ``reason``
-    is told the model."""
-
-    reason: str
-
-
 class CardInputs(Protocol):
     """The application's fields on a confirmation card, and what it makes of
     the answers."""
 
-    async def inputs(self, call: GatedCall) -> Form | None:
+    async def inputs(self, call: ToolCall) -> Form | None:
         """The fields to ask with on this call's card (``CARD_INPUT_TYPES``),
         each starting at its ``value`` — or None for a card without any."""
         ...
 
-    async def apply(self, call: GatedCall, answers: Mapping[str, str]) -> Mapping[str, Any] | Refuse:
+    async def apply(self, call: ToolCall, answers: Mapping[str, str]) -> Mapping[str, Any] | Refuse:
         """The arguments the call runs with, given the person's answers
         (checked against the fields), or a refusal."""
         ...

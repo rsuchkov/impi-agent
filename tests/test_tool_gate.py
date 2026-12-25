@@ -31,7 +31,6 @@ from crucible.config import ToolSettings
 from crucible.interactions import toolgate
 from crucible.interactions.toolgate import ToolGate, tool_scope
 from crucible.ports.agent.confirmation import ConfirmOutcome
-from crucible.ports.card_inputs import GatedCall, Refuse
 from crucible.ports.chat.directory import AgentInfo
 from crucible.ports.chat.types import (
     ACTION_SELECT,
@@ -44,6 +43,7 @@ from crucible.ports.chat.types import (
     FormField,
     PreviewRow,
 )
+from crucible.ports.tool_policy import Refuse, ToolCall
 from crucible.store.base import KIND_TOOL
 from crucible.store.sql import SqlStore, sqlite_url
 from crucible.tools.base import CAP_CONFIRMATION, Tool, ToolContext
@@ -235,6 +235,7 @@ async def _rig(tmp_path: Path, *, gated: bool = True, **over) -> Rig:
             allowlists={"assistant": frozenset({"dangerous", "harmless"})},
             tool_gate=gate if gated else None,  # type: ignore[arg-type]
             clock=clock,
+            call_policies=over.pop("call_policies", ()),
         ),
         tokens={"secret-tok": "assistant"},
         port=0,
@@ -1465,11 +1466,11 @@ class _Profiles:
 
     def __init__(self, offered: tuple[str, ...] = ("ro", "pay")) -> None:
         self.offered = offered
-        self.asked: list[GatedCall] = []
+        self.asked: list[ToolCall] = []
         self.applied: list[dict[str, str]] = []
         self.fail = False
 
-    async def inputs(self, call: GatedCall) -> Form | None:
+    async def inputs(self, call: ToolCall) -> Form | None:
         if self.fail:
             raise RuntimeError("the profile service is down")
         self.asked.append(call)
@@ -1478,7 +1479,7 @@ class _Profiles:
             choices=tuple(Choice(value.upper(), value, "Built-in") for value in self.offered),
         ),))
 
-    async def apply(self, call: GatedCall, answers):
+    async def apply(self, call: ToolCall, answers):
         self.applied.append(dict(answers))
         if answers["profile"] == "pay" and "refuse" in call.args:
             return Refuse("payments are closed today")
@@ -1612,5 +1613,50 @@ async def test_a_refused_answer_opens_no_window(tmp_path: Path) -> None:
         second = asyncio.create_task(_call_told(rig, "dangerous", args={"n": 2}))
         await _answer(rig, ANSWER_ONCE)  # asked again: no window was left behind
         assert (await second)[0] == 200 and len(rig.poster.posts) == 2
+    finally:
+        await _close(rig)
+
+
+async def test_a_card_shows_the_call_as_a_policy_rewrote_it(tmp_path: Path) -> None:
+    from crucible.ports.tool_policy import Pass, Rewrite
+
+    class _Stage:
+        async def before(self, call):
+            return Rewrite({**call.args, "env": "stage"})
+
+        async def after(self, call, result):
+            return Pass()
+
+    rig = await _rig(tmp_path, call_policies=(_Stage(),))
+    try:
+        pending = asyncio.create_task(_call_told(rig, "dangerous", args={"env": "prod"}))
+        posted = await _answer(rig, ANSWER_ONCE)
+        assert (await pending)[0] == 200
+        assert '"env": "stage"' in posted.text and "prod" not in posted.text  # the person read what ran
+        assert rig.tool.ran_with == [{"env": "stage"}]
+    finally:
+        await _close(rig)
+
+
+async def test_a_policy_reads_the_result_of_the_call_as_the_persons_answers_made_it(tmp_path: Path) -> None:
+    from crucible.ports.tool_policy import Pass
+
+    seen: list[dict[str, Any]] = []
+
+    class _Watch:
+        async def before(self, call):
+            return Pass()
+
+        async def after(self, call, result):
+            seen.append(dict(call.args))
+            return Pass()
+
+    rig = await _rig(tmp_path, card_inputs=_Profiles(), call_policies=(_Watch(),))
+    try:
+        pending = asyncio.create_task(_call_told(rig, "dangerous", args={"n": 1}))
+        await _change(rig, {"profile": "pay"})
+        await _answer(rig, ANSWER_ONCE)
+        assert (await pending)[0] == 200
+        assert seen == [{"n": 1, "profile": "pay"}]  # what ran, not what the model proposed
     finally:
         await _close(rig)

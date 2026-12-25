@@ -14,7 +14,7 @@ A convenience for composition roots; an app may wire the registry, runner and se
 
 import logging
 import secrets
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 
 from crucible.approvals.ports import ToolApproving
@@ -34,6 +34,7 @@ from crucible.ports.delegation import DelegationService
 from crucible.ports.stash import Stash
 from crucible.ports.tasks import TaskService
 from crucible.ports.telemetry import CONTENT_NONE, Telemetry
+from crucible.ports.tool_policy import ToolCallPolicy
 from crucible.ports.tool_service import ToolDoor
 from crucible.ports.turn import TurnScopes
 from crucible.tool_manifests import (
@@ -417,6 +418,7 @@ class ToolWiring:
         turns: TurnScopes | None = None,
         telemetry: Telemetry | None = None,
         telemetry_content: str = CONTENT_NONE,
+        call_policies: Sequence[ToolCallPolicy] = (),
     ) -> ToolRunner | None:
         """The engine's tool service over this wiring's registry and live
         allowlists; None when tools are disabled. The door (``build_server``)
@@ -478,6 +480,7 @@ class ToolWiring:
             turns=turns,
             telemetry=telemetry,
             telemetry_content=telemetry_content,
+            call_policies=call_policies,
         )
 
     def build_server(

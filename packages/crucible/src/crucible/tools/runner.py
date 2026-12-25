@@ -18,6 +18,7 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,6 @@ from crucible.ports.agent.confirmation import (
 )
 from crucible.ports.agent.runtime import TurnClock
 from crucible.ports.attachments import ReceivedFiles
-from crucible.ports.card_inputs import Refuse
 from crucible.ports.chat.admin import ChatAdmin
 from crucible.ports.chat.directory import AgentDirectory, EntitledDirectory
 from crucible.ports.chat.files import FileService
@@ -50,9 +50,18 @@ from crucible.ports.telemetry import (
     ToolCalled,
     content_text,
 )
+from crucible.ports.tool_policy import (
+    Pass,
+    Refuse,
+    Replace,
+    Rewrite,
+    ToolCall,
+    ToolCallPolicy,
+)
 from crucible.ports.tool_service import (
     OUTCOME_ABANDONED,
     OUTCOME_ANSWERS_REFUSED,
+    OUTCOME_CALL_REFUSED,
     OUTCOME_CANNOT_RUN,
     OUTCOME_CRASHED,
     OUTCOME_DENIED,
@@ -65,6 +74,7 @@ from crucible.ports.tool_service import (
     OUTCOME_NOT_READ_ONLY,
     OUTCOME_NOT_THROUGH_GATEWAY,
     OUTCOME_OK,
+    OUTCOME_RESULT_REFUSED,
     OUTCOME_UNANSWERED,
     OUTCOME_UNCONFIRMABLE,
     OUTCOME_UNKNOWN_TOOL,
@@ -121,6 +131,8 @@ _REFUSALS = {
 # person to come back to — the model tells the user and stops.
 NOT_ASKED_ERROR = "not asked: {reason}. Tell the user, and do not retry"
 ANSWERS_REFUSED_ERROR = "refused with what the person chose on the card: {reason}. Tell the user"
+POLICY_REFUSED_ERROR = "refused: {reason}. Do not retry the same call"
+RESULT_REFUSED_ERROR = "the result was withheld: {reason}. The call itself ran; do not repeat it"
 # The tool itself found the call impossible as asked (``Describing`` answered
 # ``CannotRun``): nobody was shown a card; the model hears what is missing.
 CANNOT_RUN_ERROR = "cannot run: {reason}. Tell the user what is missing; do not retry the same call"
@@ -219,7 +231,11 @@ class ToolRunner:
         turns: TurnScopes | None = None,
         telemetry: Telemetry | None = None,
         telemetry_content: str = CONTENT_NONE,
+        call_policies: Sequence[ToolCallPolicy] = (),
     ) -> None:
+        # The application's rules over every call, in order (``ports.tool_policy``):
+        # asked before a call is described or asked about, and of its result.
+        self._call_policies = tuple(call_policies)
         self._registry = registry
         self._directory = directory
         self._admins = admins
@@ -484,6 +500,18 @@ class ToolRunner:
         if tool.calls_tools:
             ctx.nested = _Nested(self, agent, runtime_session_id, facts.engine_call_id, abandoned)
 
+        # The application's rules, before anything is asked or run: a card
+        # shows the call as they left it.
+        call = ToolCall(
+            agent, tool.name, dict(args), runtime_session_id, gateway=gateway, turn=turn, conversation=conversation,
+            from_program=bool(facts.parent_engine_call_id),
+        )
+        judged = await self._before(call)
+        if isinstance(judged, Refuse):
+            return _refused(OUTCOME_CALL_REFUSED, POLICY_REFUSED_ERROR.format(reason=judged.reason))
+        call, rewrite_notes = judged
+        args = dict(call.args)
+
         # The confirmation a tool declares, enforced HERE and not in the
         # runtime's process: whatever the process holds can be used by anything
         # beside it that can reach the engine's door, which is the same shell
@@ -520,6 +548,7 @@ class ToolRunner:
                 # The person's answers on the card, applied by the application:
                 # the call runs with these, not with what the model proposed.
                 args = dict(outcome.args)
+                call = replace(call, args=dict(args))
             elif outcome is not ConfirmOutcome.ALLOWED:
                 word, error = _REFUSALS[outcome]
                 return _refused(word, error)
@@ -548,7 +577,9 @@ class ToolRunner:
                     error=json.dumps({"untrusted": True, "note": UNTRUSTED_NOTE, "data": str(exc)}, ensure_ascii=False),
                     outcome=OUTCOME_ERROR, untrusted=True,
                 )
-            return _refused(OUTCOME_ERROR, str(exc))
+            # A narrowed call that then failed: the model is told how it was
+            # changed, or it reads an error about a call it never made.
+            return _refused(OUTCOME_ERROR, " ".join([str(exc), *rewrite_notes]))
         except Exception:
             logger.exception("tool %s crashed (agent %s)", tool.name, agent)
             return _refused(OUTCOME_CRASHED, INTERNAL_TOOL_ERROR)
@@ -562,14 +593,66 @@ class ToolRunner:
         untrusted = tool.returns_untrusted or isinstance(result, Untrusted)
         if isinstance(result, Untrusted):
             result = result.value
+        # The application's rules over what the call returned — seen as the
+        # tool returned it, before the engine wraps text other people wrote.
+        read = await self._after(call, result)
+        if isinstance(read, Refuse):
+            return _refused(OUTCOME_RESULT_REFUSED, RESULT_REFUSED_ERROR.format(reason=read.reason))
+        result = read
         if untrusted:
             # Wrapped, not merely annotated: the boundary around what strangers
             # wrote has to be visible where the text is, so the model can tell
             # the tool's own fields from the quoted ones.
             result = {"untrusted": True, "note": UNTRUSTED_NOTE, "data": result}
+        notes = [SPEAKS_TO_USER_NOTE] if tool.speaks_to_user else []
         return ToolAnswer(
-            result=result, note=SPEAKS_TO_USER_NOTE if tool.speaks_to_user else "", outcome=OUTCOME_OK, untrusted=untrusted,
+            result=result, note="\n\n".join([*notes, *rewrite_notes]), outcome=OUTCOME_OK, untrusted=untrusted,
         )
+
+    async def _before(self, call: ToolCall) -> tuple[ToolCall, list[str]] | Refuse:
+        """The call as the application's rules leave it, with what they tell
+        the model of a rewrite — or the first refusal. A rule that raises refuses."""
+        notes: list[str] = []
+        for policy in self._call_policies:
+            try:
+                judged = await policy.before(call)
+            except Exception:
+                logger.exception("tool %s: a call policy failed before the call; refused", call.tool)
+                return Refuse("the application's policy could not judge this call")
+            if isinstance(judged, Refuse):
+                logger.info("tool %s: refused by a call policy before the call: %s", call.tool, judged.reason)
+                return judged
+            if isinstance(judged, Rewrite):
+                if not isinstance(judged.args, Mapping):
+                    logger.error("tool %s: a call policy rewrote the call to %r; refused", call.tool, type(judged.args).__name__)
+                    return Refuse("the application's policy could not judge this call")
+                logger.info("tool %s: its arguments were rewritten by a call policy", call.tool)
+                call = replace(call, args=dict(judged.args))
+                if judged.note:
+                    notes.append(judged.note)
+            elif not isinstance(judged, Pass):
+                logger.error("tool %s: a call policy answered %r before the call; refused", call.tool, type(judged).__name__)
+                return Refuse("the application's policy could not judge this call")
+        return call, notes
+
+    async def _after(self, call: ToolCall, result: Any) -> Any:
+        """What the call returned as the application's rules let the model
+        read it — or the first refusal. A rule that raises refuses."""
+        for policy in self._call_policies:
+            try:
+                judged = await policy.after(call, result)
+            except Exception:
+                logger.exception("tool %s: a call policy failed on the result; refused", call.tool)
+                return Refuse("the application's policy could not judge this result")
+            if isinstance(judged, Refuse):
+                logger.info("tool %s: its result was refused by a call policy: %s", call.tool, judged.reason)
+                return judged
+            if isinstance(judged, Replace):
+                result = judged.result
+            elif not isinstance(judged, Pass):
+                logger.error("tool %s: a call policy answered %r on the result; refused", call.tool, type(judged).__name__)
+                return Refuse("the application's policy could not judge this result")
+        return result
 
     @staticmethod
     async def _preview_of(

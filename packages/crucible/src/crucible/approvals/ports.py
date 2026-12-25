@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from crucible.ports.agent.confirmation import ConfirmOutcome
-from crucible.ports.card_inputs import Refuse
 from crucible.ports.chat.types import CallPreview
+from crucible.ports.tool_policy import Refuse
 
 
 @dataclass(frozen=True)

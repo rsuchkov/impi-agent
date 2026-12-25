@@ -68,7 +68,7 @@ from crucible.interactions.presence import AgentPresence
 from crucible.interactions.service import turn_ref
 from crucible.ports.agent.confirmation import ConfirmOutcome
 from crucible.ports.agent.events import CallAwaiting
-from crucible.ports.card_inputs import CardInputs, GatedCall, Refuse
+from crucible.ports.card_inputs import CardInputs, ToolCall
 from crucible.ports.chat.client import ChatClient, ConversationView, WhisperedCards
 from crucible.ports.chat.keying import PersonKey, PlatformPerson
 from crucible.ports.chat.types import (
@@ -88,6 +88,7 @@ from crucible.ports.delegation import (
 )
 from crucible.ports.replica import tag_token
 from crucible.ports.telemetry import CardAnswered, Telemetry
+from crucible.ports.tool_policy import Refuse
 from crucible.ports.turn import (
     AWAITING_CONFIRMATION,
     Awaiting,
@@ -244,7 +245,7 @@ class ToolGate:
         place = self._places.place(runtime_session_id) if self._places is not None else None
         # The turn runs on one gateway; its ceiling is that gateway's.
         running_on = _running_on(place, record)
-        call = GatedCall(agent, tool, dict(args), runtime_session_id, gateway=running_on, turn=bound)
+        call = ToolCall(agent, tool, dict(args), runtime_session_id, gateway=running_on, turn=bound, conversation=None)
         try:
             form = await self._form_for(call) if asks_inputs else None
         except ValueError as exc:
@@ -333,7 +334,7 @@ class ToolGate:
         )
         return outcome
 
-    async def _form_for(self, call: GatedCall) -> Form | None:
+    async def _form_for(self, call: ToolCall) -> Form | None:
         """The application's fields for this call's card, checked; ValueError
         when it gave fields a card cannot ask with, or could not say."""
         if self._card_inputs is None:
@@ -348,7 +349,7 @@ class ToolGate:
         return form
 
     async def _outcome_with_answers(
-        self, call: GatedCall, form: Form | None, answers: dict[str, str],
+        self, call: ToolCall, form: Form | None, answers: dict[str, str],
     ) -> ConfirmOutcome | AllowedWith | Refuse:
         """A yes as the call runs with it: the model's arguments on a card
         without fields; on one with them, what the application makes of the
