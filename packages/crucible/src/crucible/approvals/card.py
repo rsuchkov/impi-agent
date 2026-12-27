@@ -93,6 +93,10 @@ class CardLayout:
     expires_at: str
     display_name: str = ""
     asked_through: str = ""
+    # What the person chooses on the card, as chosen now (label, one-line
+    # answer) — apart from the facts: a live card shows them beside the button
+    # that changes them, an answered one among the facts.
+    answers: tuple[tuple[str, str], ...] = ()
 
     @property
     def headline_lead(self) -> str:
@@ -137,11 +141,13 @@ def card_layout(card: ApprovalCard) -> CardLayout:
             continue  # nothing to show; a change to nothing still is one
         value = f"{one_line(row.before)} → {one_line(row.value)}" if row.before else one_line(row.value)
         facts.append((label, value))
-    # What the person chooses on the card, as chosen now — beside what the
-    # call would do, read the same way (``ports.card_inputs``).
+    # What the person chooses on the card, as chosen now, read the same way
+    # as what the call would do (``ports.card_inputs``).
     chosen = dict(card.answers)
-    for field in card.inputs.fields if card.inputs is not None else ():
-        facts.append((one_line(field.label or field.name), one_line(answer_label(field, chosen.get(field.name, "")))))
+    answers = tuple(
+        (one_line(field.label or field.name), one_line(answer_label(field, chosen.get(field.name, ""))))
+        for field in (card.inputs.fields if card.inputs is not None else ())
+    )
     return CardLayout(
         icon=card.icon,
         agent=one_line(card.agent),
@@ -156,6 +162,7 @@ def card_layout(card: ApprovalCard) -> CardLayout:
         expires_at=one_line(card.expires_at),
         display_name=one_line(card.display_name),
         asked_through=one_line(card.asked_through),
+        answers=answers,
         closed=bool(card.verdict),
     )
 
@@ -191,12 +198,15 @@ def _quote(text: str) -> str:
     return "\n".join(lines)
 
 
-def card_markdown(card: ApprovalCard) -> str:
+def card_markdown(card: ApprovalCard, *, with_answers: bool = True) -> str:
     """An ``ApprovalCard`` as Markdown — what a chat platform shows, and the
     text form any channel may fall back to. Facts stay in code spans: Markdown
     would turn a value's ``[text](url)`` into a link on the card a person
     decides from; a title in the heading is escaped character by character
-    instead; a passage is a quote, its lines kept and their starts escaped."""
+    instead; a passage is a quote, its lines kept and their starts escaped.
+    The answers chosen on the card go among the facts unless ``with_answers``
+    is false: a chat that draws them beside the button changing them
+    (``card_answers_markdown``)."""
     layout = card_layout(card)
     if layout.title:
         lines = [f"{layout.icon} **{plain_markdown(layout.title)}**"]
@@ -205,7 +215,8 @@ def card_markdown(card: ApprovalCard) -> str:
     else:
         lines = [f"{layout.icon} **{layout.agent}** {layout.headline_lead}{layout.headline}"]
     lines.append("")
-    lines += [f"**{label}:** {code_span(value)}" for label, value in layout.facts]
+    facts = layout.facts + layout.answers if with_answers else layout.facts
+    lines += _fact_lines(facts)
     for label, text in layout.passages:
         lines += [f"**{label}:**", _quote(text)]
     if layout.block:
@@ -218,3 +229,13 @@ def card_markdown(card: ApprovalCard) -> str:
     if signature:
         lines += ["", f"_{' · '.join(signature)}_"]
     return "\n".join(lines)
+
+
+def card_answers_markdown(card: ApprovalCard) -> str:
+    """The answers chosen on a card, as Markdown lines read like its facts —
+    for a chat that shows them apart, beside the button that changes them."""
+    return "\n".join(_fact_lines(card_layout(card).answers))
+
+
+def _fact_lines(facts: tuple[tuple[str, str], ...]) -> list[str]:
+    return [f"**{label}:** {code_span(value)}" for label, value in facts]

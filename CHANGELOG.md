@@ -6,7 +6,30 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+**Breaks** (for an application on crucible drawing its own cards; none for
+`impi`):
+
+- **The answers chosen on a card's fields moved from `CardLayout.facts` to
+  `CardLayout.answers`.** A gateway of its own that draws from `card_layout`
+  shows them from there — among the facts, or beside its own button that
+  changes them; `card_markdown` still writes them among the facts unless
+  told `with_answers=False`.
+- **`crucible.approvals.controls.card_controls` is gone**: the button
+  opening the fields is `change_inputs_action(card, actions)`, None while
+  there is nothing to change, drawn where the chat puts it.
+- **A card form whose `open_label` is over 75 characters is not asked
+  with** (the call is not asked, as with any form a card cannot ask with);
+  it was ignored before. Keep the label to 75 characters.
+
+- **The button opening a confirmation card's fields says what it changes,
+  and stands apart from Allow and Deny.** It takes its label from the form's
+  `open_label` ("Change profile…"), "Change…" without one. On Slack and
+  Mattermost what is chosen now sits with the button beside it — on Slack a
+  section under the card's facts with the button at its side, long answers
+  split over more sections; on Mattermost an attachment of its own under the
+  card's text, above the one with Allow and Deny — and once the card is
+  answered, what was chosen is among the facts again. Clicks, forms and
+  windows are as they were.
 
 ## v0.76.0 — 2026-12-25
 

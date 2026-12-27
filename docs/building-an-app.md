@@ -320,8 +320,9 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   with `PreviewRow(..., passage=True)`: it is shown whole, its lines kept, as a
   quote, instead of as a one-line fact cut to fit. Every chat draws the card
   from one layout (`crucible.approvals.card_layout`): the preview's `title` as
-  the heading, the facts, the passages, the block, and the tool small at the
-  bottom — by its display name when it declares one, else by its id; the
+  the heading, the facts, the answers chosen on the card's fields (`answers`,
+  beside the button that changes them while the card is live), the passages,
+  the block, and the tool small at the bottom — by its display name when it declares one, else by its id; the
   agent's name is not there, since the card is posted as the agent. A
   `describe` that raises is logged and
   the card falls back to the arguments, so a preview can never block the
@@ -1352,18 +1353,22 @@ credential, is another user's credential.
   never fills a field: an answer is the person's, or the value you started
   the field at — start it at what is safe (a profile no wider than the
   turn's). The engine checks every answer against its field before you see
-  it. On Slack and Mattermost the card shows what is chosen and a "Change…"
-  button that opens the fields as a form; the card is drawn again with the
-  new answers (one shown to the person alone cannot be: they are told what
-  they chose); on http, ws and your `ApprovalCards` the card's `inputs` and
-  `answers` travel with it and the answers come back with the click. A form
-  submitted with an answer the card does not take keeps the dialog open
-  saying so on Mattermost, and closes with a private note on Slack; once the
-  card is over, "Change…" says there is nothing left to change. A call your
+  it. On Slack and Mattermost the card shows what is chosen with the button
+  that opens the fields as a form beside it, apart from Allow and Deny (on
+  Slack under the facts, on Mattermost under the card's text) — labelled with
+  the form's `open_label` ("Change profile…"; at most 75 characters, or the
+  call is not asked), "Change…" without one; once the card is answered, what
+  was chosen is among its facts. The card is drawn again with the new answers
+  (one shown to the person alone cannot be: they are told what they chose);
+  on http, ws and your `ApprovalCards` the card's `inputs` and `answers`
+  travel with it and the answers come back with the click. A form submitted
+  with an answer the card does not take keeps the dialog open saying so on
+  Mattermost, and closes with a private note on Slack; once the card is over,
+  pressing the button says there is nothing left to change. A call your
   application granted ahead (`ToolGate.grant_call`) runs with the fields'
-  starting answers. "Allow
-  for a while" keeps the answers: a call under the window runs with them when
-  they are still among its own options, and is asked about afresh when not.
+  starting answers. "Allow for a while" keeps the answers: a call under the
+  window runs with them when they are still among its own options, and is asked
+  about afresh when not.
   A runtime's built-in tool's card has no fields (the runtime makes that call
   itself). A field's answer travels between replicas with the card's token.
 - **An answer judged before it is posted.** `AgentFlow(answer_judge=)` takes

@@ -12,8 +12,8 @@ from mattermostautodriver.exceptions import (
     ResourceNotFound,
 )
 
-from crucible.approvals.card import card_markdown
-from crucible.approvals.controls import card_controls
+from crucible.approvals.card import card_answers_markdown, card_markdown
+from crucible.approvals.controls import change_inputs_action
 from crucible.charts import replace_charts
 from crucible.gateways.mattermost.dialogs import build_dialog
 from crucible.gateways.mattermost.events import (
@@ -295,9 +295,17 @@ class MattermostChatClient:
     async def post_confirmation(
         self, ref: ConversationRef, card: ApprovalCard, actions: list[Action], *, callback_url: str
     ) -> str:
-        # Mattermost draws Markdown natively: the card's text form, with the
-        # answers as the message's attachment buttons.
-        return await self.post_actions(ref, card_markdown(card), card_controls(card, actions), callback_url=callback_url)
+        # Mattermost draws Markdown natively: the card's text form; Allow and
+        # Deny (and, on a live card with fields, what is chosen with the
+        # button that changes it) as the message's attachments.
+        message, attachments = _confirmation_post(card, actions, callback_url)
+        post = await self._driver.posts.create_post(
+            channel_id=ref.channel_id,
+            message=message,
+            root_id=ref.thread_root_id or None,
+            props={"attachments": attachments},
+        )
+        return post["id"]
 
     async def whisper_confirmation(
         self, ref: ConversationRef, user_id: str, card: ApprovalCard, actions: list[Action], *, callback_url: str
@@ -310,12 +318,10 @@ class MattermostChatClient:
         # The thread rides along too: a click names no thread, and what the
         # person is told after changing the card's fields lands beside it.
         thread = {THREAD_KEY: ref.thread_root_id} if ref.thread_root_id else {}
-        marked = [replace(a, context={**a.context, WHISPERED_KEY: "1", **thread}) for a in card_controls(card, actions)]
-        post: dict[str, Any] = {
-            "channel_id": ref.channel_id,
-            "message": card_markdown(card),
-            "props": {"attachments": [{"actions": _attachment_actions(marked, callback_url)}]},
-        }
+        message, attachments = _confirmation_post(
+            card, actions, callback_url, marks={WHISPERED_KEY: "1", **thread}
+        )
+        post: dict[str, Any] = {"channel_id": ref.channel_id, "message": message, "props": {"attachments": attachments}}
         if ref.thread_root_id:
             post["root_id"] = ref.thread_root_id
         created = await self._driver.posts.create_post_ephemeral(user_id=user_id, post=post)
@@ -331,12 +337,10 @@ class MattermostChatClient:
     ) -> None:
         if post_id.startswith(_WHISPERED_PREFIX):
             return  # seen by one person, kept by nobody: nothing to rewrite
-        attachments = (
-            [{"actions": _attachment_actions(card_controls(card, list(actions)), callback_url)}] if actions else []
-        )
+        message, attachments = _confirmation_post(card, list(actions or ()), callback_url)
         await self._driver.posts.patch_post(
             post_id,
-            message=card_markdown(card),
+            message=message,
             props={"attachments": attachments},  # type: ignore[arg-type]
         )
 
@@ -499,6 +503,28 @@ def _slugify(name: str) -> str:
     """Coerce a channel name to Mattermost's slug rules (lowercase [a-z0-9-])."""
     slug = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")
     return slug or "channel"
+
+
+def _confirmation_post(
+    card: ApprovalCard, actions: list[Action], callback_url: str, *, marks: dict[str, str] | None = None
+) -> tuple[str, list[dict[str, Any]]]:
+    """A confirmation as a Mattermost post: the card's Markdown and its
+    attachments. On a live card with fields, the answers chosen now and the
+    button that changes them are an attachment of their own, above the one
+    with Allow and Deny — a button lives only at the foot of an attachment.
+    ``marks`` go into every button's context; an answered card has none."""
+    change = change_inputs_action(card, actions)
+    if marks:
+        actions = [replace(a, context={**a.context, **marks}) for a in actions]
+        change = replace(change, context={**change.context, **marks}) if change else None
+    attachments: list[dict[str, Any]] = []
+    if change:
+        attachments.append(
+            {"text": card_answers_markdown(card), "actions": _attachment_actions([change], callback_url)}
+        )
+    if actions:
+        attachments.append({"actions": _attachment_actions(actions, callback_url, offset=1 if change else 0)})
+    return card_markdown(card, with_answers=change is None), attachments
 
 
 def _attachment_actions(

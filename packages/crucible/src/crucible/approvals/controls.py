@@ -84,15 +84,22 @@ def approval_actions(token: str, *, offers: tuple[int, ...] = ()) -> list[Action
     return actions
 
 
-def card_controls(card: ApprovalCard, actions: list[Action]) -> list[Action]:
-    """A confirmation's controls as a chat draws them: with the button that
-    opens the card's fields while there are fields to change — a chat opens
-    them as a form; a program answers them with the click instead."""
+def change_inputs_action(card: ApprovalCard, actions: list[Action]) -> Action | None:
+    """The button that opens a confirmation's fields, while the card has
+    fields and still waits for its verdict (``actions`` are its Allow and Deny
+    buttons; their token rides on this one too): labelled as the application's
+    form says (``Form.open_label``), else "Change…". A chat draws it beside the answers
+    chosen now, apart from Allow and Deny, and opens the fields as a form; a
+    program answers them with the click instead."""
     token = next((a.context.get(APPROVAL_KEY) for a in actions if a.context.get(APPROVAL_KEY)), "")
-    if card.inputs is None or card.verdict or not token:
-        return list(actions)
-    change = Action(id=CHANGE_INPUTS_VALUE, label=CHANGE_INPUTS_LABEL, value=CHANGE_INPUTS_VALUE, context={APPROVAL_KEY: token})
-    return [change, *actions]
+    if card.inputs is None or not card.inputs.fields or card.verdict or not token:
+        return None
+    return Action(
+        id=CHANGE_INPUTS_VALUE,
+        label=card.inputs.open_label.strip() or CHANGE_INPUTS_LABEL,
+        value=CHANGE_INPUTS_VALUE,
+        context={APPROVAL_KEY: token},
+    )
 
 
 def answers_said(form: Form, changed: Iterable[str]) -> str:

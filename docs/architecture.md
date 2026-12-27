@@ -190,7 +190,8 @@ Ports are Protocol contracts under `crucible.ports`. The important ones:
 - **Card inputs** (`ports/card_inputs`): `CardInputs` (fields the application
   adds to a tool's confirmation card — `inputs(call)` a `Form`, `apply(call,
   answers)` the arguments the call runs with, or `Refuse`), asked by the
-  `ToolGate`; the person changes the answers with a "Change…" form on a chat,
+  `ToolGate`; the person changes the answers on a chat with a form the button
+  beside them opens (`Form.open_label`, else "Change…"),
   a program answers them with the click; a window keeps them. None by default.
 - **Answer judge** (`ports/answer_judge`): `AnswerJudge` (the application's
   word on an answer before it is posted — `Pass`, `Revise(reason)` for the

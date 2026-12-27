@@ -12,6 +12,9 @@ from crucible.ports.chat.types import Form, FormField
 
 # How long a typed answer may be.
 CARD_ANSWER_MAX = 500
+# How long the label of the button opening the fields may be: the longest a
+# chat draws whole (Slack's cap on a button's text).
+CARD_OPEN_LABEL_MAX = 75
 
 
 class CardAnswerError(ValueError):
@@ -23,7 +26,11 @@ def check_card_form(form: Form) -> None:
     a field without a name, two fields of one name, a pick with no options,
     or fields that do not start at answers they take (a required text left
     empty, a select starting at no option of its own) - Allow on such a card
-    could never be taken."""
+    could never be taken; and a label for the button opening the fields
+    (``open_label``) longer than a chat draws whole."""
+    if len(form.open_label) > CARD_OPEN_LABEL_MAX:
+        raise ValueError(f"the card's open_label must be at most {CARD_OPEN_LABEL_MAX} characters "
+                         f"(got {len(form.open_label)})")
     names: set[str] = set()
     for field in form.fields:
         if field.type not in CARD_INPUT_TYPES:

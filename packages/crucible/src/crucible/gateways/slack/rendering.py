@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from crucible.approvals.card import card_layout
-from crucible.approvals.controls import card_controls
+from crucible.approvals.controls import change_inputs_action
 from crucible.containment import code_span, one_line
 from crucible.gateways.slack.formatter import markdown_to_mrkdwn
 from crucible.ports.chat.types import (
@@ -145,9 +145,13 @@ def build_confirmation_blocks(card: ApprovalCard, actions: list[Action]) -> list
     shares (``card_layout``): the heading, the verdict once there is one, the
     facts as plain fields (a code span reads as an error on Slack), each
     passage as a quote with its lines, the verbatim block as fenced sections,
-    the tool small in a context line with the deadline, then the answers. Values are the caller's text and go through the same containment
-    as the Markdown form, plus the escaping mrkdwn needs."""
+    the tool small in a context line with the deadline, then Allow and Deny. The
+    fields a person chooses on a live card sit under the facts, the button
+    that changes them beside them — apart from Allow and Deny; on an answered
+    card they are facts. Values are the caller's text and go through the same
+    containment as the Markdown form, plus the escaping mrkdwn needs."""
     layout = card_layout(card)
+    change = change_inputs_action(card, actions)
     # A header block is plain text: nothing in a title can style it, link from
     # it or mention anyone. Block Kit caps it at 150 characters.
     heading = f"{layout.icon} {layout.title}" if layout.title else f"{layout.icon} {layout.heading}"
@@ -156,12 +160,16 @@ def build_confirmation_blocks(card: ApprovalCard, actions: list[Action]) -> list
     ]
     if layout.verdict:
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": _mrkdwn_text(layout.verdict)}})
-    fields = [
-        {"type": "mrkdwn", "text": f"*{_mrkdwn_text(label)}:* {_mrkdwn_text(value)}"}
-        for label, value in layout.facts
-    ]
+    facts = layout.facts if change else layout.facts + layout.answers
+    fields = [{"type": "mrkdwn", "text": _fact_text(label, value)} for label, value in facts]
     for start in range(0, len(fields), _FIELDS_PER_SECTION):
         blocks.append({"type": "section", "fields": fields[start : start + _FIELDS_PER_SECTION]})
+    if change:
+        # One line an answer, split like a passage past what a section holds;
+        # the button hangs at the side of the first.
+        chosen = _sections("", "\n".join(_fact_text(label, value) for label, value in layout.answers))
+        chosen[0]["accessory"] = _element(change, 0)
+        blocks += chosen
     for label, text in layout.passages:
         quoted = "\n".join(f"> {_mrkdwn_text(line)}" for line in text.split("\n"))
         blocks += _sections(f"*{_mrkdwn_text(label)}*", quoted)
@@ -174,8 +182,12 @@ def build_confirmation_blocks(card: ApprovalCard, actions: list[Action]) -> list
     if signature:
         blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": " · ".join(signature)}]})
     if actions:  # an answered card has nothing left to click
-        blocks.append(_actions_block(card_controls(card, actions)))
+        blocks.append(_actions_block(actions, offset=1))
     return blocks
+
+
+def _fact_text(label: str, value: str) -> str:
+    return f"*{_mrkdwn_text(label)}:* {_mrkdwn_text(value)}"
 
 
 # Block Kit's cap on a header's text.

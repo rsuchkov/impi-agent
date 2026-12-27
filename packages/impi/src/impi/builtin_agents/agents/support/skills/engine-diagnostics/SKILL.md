@@ -646,17 +646,20 @@ A confirmation card with fields beside yes or no (an application on the
 library adds them; `impi` adds none) logs
 `tool <name>: the card's fields could not be prepared` (the application's
 fields raised, named a type a card cannot ask with, or do not start at
-answers they take — the call is not asked, the model hears `not asked`),
-`approval <token>: answers refused` (a "Change…" form or a program's answer a
+answers they take, or label the button opening them past 75 characters —
+the call is not asked, the model hears `not asked`),
+`approval <token>: answers refused` (the card's form or a program's answer a
 field does not take), `tool <name>: the application refused the card's
 answers: <reason>` or `… could not apply the card's answers` (both the
 outcome `answers_refused`), `the window's answers are not among this call's
 options; asking again`, `card <token>: failed to open its form`, `card form
 for <token> at <url> could not be asked` (another replica holds the card)
-and `tool gate: could not redraw <post>`. A person pressing "Change…" is told
-"There is nothing on that card for you to change any more." once the card is
+and `tool gate: could not redraw <post>`. The button opening the fields sits
+beside what is chosen, apart from Allow and Deny (on Slack under the card's
+facts, on Mattermost under its text), labelled as the application's form
+says ("Change…" by default). A person pressing it is told "There is nothing on that card for you to change any more." once the card is
 over (or not theirs), and "That is not an answer the card takes." for an
-answer it refuses; "Change…" needs what forms need — on Mattermost the
+answer it refuses; the button needs what forms need — on Mattermost the
 interactions server reachable, on Slack a live click.
 
 **A built-in asked about (`runtime.confirm`).** A runtime's own tool the

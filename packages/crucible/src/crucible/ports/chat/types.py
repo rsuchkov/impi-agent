@@ -353,8 +353,8 @@ class Form:
     "fill in" button that opens it (a modal needs a click for its trigger).
 
     Two labels, two buttons: ``open_label`` is the one in the conversation that
-    opens the modal ("" = the engine's default wording), ``submit_label`` the one
-    inside it."""
+    opens the modal ("" = the engine's default wording; on a confirmation card,
+    "Change…"), ``submit_label`` the one inside it."""
 
     title: str
     fields: tuple[FormField, ...]
