@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.76.1 — 2026-12-27
+
 **Breaks** (for an application on crucible drawing its own cards; none for
 `impi`):
 
