@@ -29,7 +29,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from crucible.confinement import landlock_abi
+from crucible.confinement import Mechanism, landlock_abi
 from crucible.ports.agent.confinement import ProcessScopes
 from crucible.ports.agent.envelope import ENVELOPE_NOTE
 from crucible.ports.agent.runtime import (
@@ -173,6 +173,7 @@ class PiRuntime:
         hosts: HostRouter | None = None,
         scopes: ProcessScopes | None = None,
         pool: SessionPool[PiRpcSession] | None = None,
+        mechanism: Mechanism | None = None,
     ) -> None:
         self._session_dir = session_dir
         self._project_instructions = ProjectInstructions()
@@ -204,7 +205,9 @@ class PiRuntime:
         # Where each agent's processes run. The default host is a child process
         # of this one, so a deployment that has moved nobody behaves exactly as
         # it always did.
-        self._hosts = hosts or HostRouter(LocalHost(program=pi_bin))
+        # ``mechanism`` is what holds a process that host starts to its scope;
+        # a router given here was built with its own.
+        self._hosts = hosts or HostRouter(LocalHost(program=pi_bin, mechanism=mechanism))
         # Issues each process a secret for its own session, so a tool call can
         # prove which conversation it belongs to and not merely say so.
         self._proofs = session_proofs

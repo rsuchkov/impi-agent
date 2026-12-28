@@ -1024,3 +1024,13 @@ async def test_the_built_ins_a_person_is_asked_about_reach_the_bridge_for_the_to
     both, narrowed, plain = captured
     assert both.env[CONFIRM_ENV] == "bash,edit" and narrowed.env[CONFIRM_ENV] == "bash"
     assert CONFIRM_ENV not in plain.env
+
+
+def test_a_runtime_built_without_hosts_starts_its_processes_under_the_mechanism_it_was_given(tmp_path) -> None:
+    """An application that names a mechanism and no hosts of its own is not
+    left with Landlock unsaid."""
+    from crucible.confinement import GVisor, Landlock
+
+    mechanism = GVisor(work_dir=tmp_path / "sandboxes", program="/opt/gvisor/runsc")
+    assert PiRuntime(mechanism=mechanism)._hosts._default._mechanism == mechanism  # type: ignore[attr-defined]
+    assert isinstance(PiRuntime()._hosts._default._mechanism, Landlock)  # type: ignore[attr-defined]

@@ -32,6 +32,7 @@ from crucible.python_runs import (
 from crucible.python_worker import (
     CONFINED_WORKER,
     confined_worker_command,
+    worker_command_file,
     worker_scope,
 )
 from crucible.tools.base import UNTRUSTED_NOTE, Tool, ToolContext, Untrusted
@@ -147,7 +148,7 @@ TOOLS = (
 
 def _runner(
     tmp_path: Path, *, settings: RunPythonSettings | None = None, session_tools: frozenset[str] | None = None,
-    telemetry: _Telemetry | None = None,
+    telemetry: _Telemetry | None = None, mechanism: Any = None,
 ) -> tuple[ToolRunner, RunPython]:
     run_python = RunPython()
     tools = (_Issue(), _Comment(), _Asks(), _Web(), _Program(), _ReadingProgram(), _ConfirmedReader(), MCP_GET, run_python)
@@ -164,6 +165,7 @@ def _runner(
         session_allowlists={SESSION: session_tools} if session_tools is not None else None,
         tool_configs={"run_python": settings or RunPythonSettings(_env_file=None)},  # type: ignore[call-arg]
         conversation_resolver=resolve, stash_for=store.stash_for, telemetry=telemetry,
+        confinement_mechanism=mechanism,
     )
     return runner, run_python
 
@@ -514,3 +516,69 @@ async def test_a_value_too_heavy_for_the_stash_is_refused(tmp_path: Path, closin
     heavy = await _run(runner, "await stash('y' * 2000)")
     assert heavy.outcome == OUTCOME_ERROR and "more than the stash keeps (1 KB)" in heavy.error
     assert (await _run(runner, "sid = await stash({'n': 1})\n(await unstash(sid))['n']")).result["result"] == 1
+
+
+def test_under_gvisor_the_workers_whole_command_is_in_a_file_the_pool_can_start(tmp_path: Path) -> None:
+    """The pool starts a worker by a path, in an empty environment: the file
+    is the launcher's command line, with no network for the sandbox."""
+    from crucible.confinement import GVISOR_LAUNCHER_PATH, GVisor
+
+    mechanism = GVisor(work_dir=tmp_path / "sandboxes", program="/opt/gvisor/runsc")
+    path = Path(worker_command_file(mechanism, "/opt/monty/bin/monty", tmp_path / "commands"))
+    assert path.stat().st_mode & 0o777 == 0o700 and path.parent.stat().st_mode & 0o777 == 0o700
+    first, line = path.read_text().splitlines()
+    assert first == "#!/bin/sh"
+    assert line.startswith("exec ") and line.endswith(' -- /opt/monty/bin/monty "$@"')
+    assert str(GVISOR_LAUNCHER_PATH) in line and "--runsc /opt/gvisor/runsc" in line and "--network none" in line
+
+
+_RUNSC = os.environ.get("CRUCIBLE_TEST_RUNSC", "")
+
+
+@pytest.mark.skipif(not _RUNSC, reason="CRUCIBLE_TEST_RUNSC names no runsc")
+@pytest.mark.timeout(120)
+async def test_under_gvisor_a_program_runs_in_a_sandboxed_worker(tmp_path: Path, closing) -> None:
+    from crucible.confinement import GVisor
+
+    mechanism = GVisor(work_dir=tmp_path.resolve() / "sandboxes", program=_RUNSC)
+    runner, tool = _runner(tmp_path, mechanism=mechanism)
+    closing.append(tool)
+    answer = await _run(runner, "sum(i * i for i in range(10))")
+    assert answer.outcome == OUTCOME_OK and answer.result["result"] == 285
+    assert tool._workers.confined
+    # The command's file is this process's own, and gone with the pool.
+    command_dir = Path(tool._workers._command_dir or "")
+    assert (command_dir / "start-worker").is_file() and command_dir.stat().st_mode & 0o777 == 0o700
+    await tool.aclose()
+    assert not command_dir.exists()
+
+
+async def test_a_worker_the_mechanism_cannot_hold_fails_the_program_and_runs_nothing_outside(tmp_path: Path, closing) -> None:
+    """No fallback: where no sandbox starts, the program does not run within
+    the interpreter's boundary alone — it does not run."""
+    from crucible.confinement import GVisor
+
+    mechanism = GVisor(work_dir=tmp_path / "sandboxes", program=str(tmp_path / "no-runsc"))
+    runner, tool = _runner(tmp_path, mechanism=mechanism)
+    closing.append(tool)
+    answer = await asyncio.wait_for(_run(runner, "1 + 1"), timeout=60)
+    assert answer.outcome != OUTCOME_OK
+    assert tool._workers.confined
+
+
+async def test_the_runner_hands_a_tool_the_mechanism_it_was_built_with(tmp_path: Path, closing) -> None:
+    from crucible.confinement import GVisor
+
+    mechanism = GVisor(work_dir=tmp_path / "sandboxes", program="/opt/gvisor/runsc")
+    runner, tool = _runner(tmp_path, mechanism=mechanism)
+    closing.append(tool)
+    seen: list[Any] = []
+    real = tool._workers.pool
+
+    async def pool(settings: Any, given: Any = None) -> Any:
+        seen.append(given)
+        return await real(settings)  # the test's own run is not sandboxed
+
+    tool._workers.pool = pool  # type: ignore[method-assign]
+    assert (await _run(runner, "1")).outcome == OUTCOME_OK
+    assert seen == [mechanism]

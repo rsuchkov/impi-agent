@@ -110,6 +110,13 @@ class Adapter(Protocol):
         pointed at its home by a variable of its own."""
         ...
 
+    def environment_as_root(self) -> dict[str, str]:
+        """The variables this runtime needs where its process is its sandbox's
+        own root (user id 0, with no power over the machine beneath): one that
+        refuses some of what it does to a root is told it is in a sandbox.
+        Empty for one that makes no difference of it."""
+        ...
+
     def refusals(self, spec: AgentSpec) -> list[str]:
         """What of ``spec`` this adapter's runtime cannot honour beside what
         no adapter here does, each in a sentence the profile's author acts on."""

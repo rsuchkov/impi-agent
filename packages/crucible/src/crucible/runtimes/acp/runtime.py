@@ -25,7 +25,7 @@ from pathlib import Path
 
 from acp.schema import HttpHeader, HttpMcpServer
 
-from crucible.confinement import ProcessScope
+from crucible.confinement import Mechanism, ProcessScope
 from crucible.ports.agent import AgentProfile
 from crucible.ports.agent.confinement import ProcessScopes
 from crucible.ports.agent.confirmation import BuiltinConfirmation
@@ -119,6 +119,7 @@ class AcpRuntime:
         extra_env: dict[str, str] | None = None,
         inherit: tuple[str, ...] = (),
         scopes: ProcessScopes | None = None,
+        mechanism: Mechanism | None = None,
         session_factory: SessionFactory | None = None,
         version: str = "",
         pool: SessionPool[AcpSession] | None = None,
@@ -159,6 +160,8 @@ class AcpRuntime:
         self._extra_env = extra_env or {}
         self._inherit = tuple(inherit)
         self._scopes = scopes
+        # What holds a process to its scope; None = Landlock.
+        self._mechanism = mechanism
         self._version = version
         self._factory = session_factory or self._spawn_session
         # The profile each agent last ran with, and the application's answer
@@ -423,6 +426,8 @@ class AcpRuntime:
             # confined, it could not so much as read.
             # A runtime that finds its own files by HOME alone keeps its own.
             env = {**env, **scope.env, **self._adapter.fixed_environment(home)}
+            if self._mechanism is not None and self._mechanism.root_inside:
+                env.update(self._adapter.environment_as_root())
         return _Prepared(command=command, env=env, scope=scope, home=home, kit=kit, cwd=opened_in)
 
     def _release(self, agent: str, scope: ProcessScope | None) -> None:
@@ -432,7 +437,9 @@ class AcpRuntime:
     async def _run_program(self, prepared: _Prepared, arguments: Sequence[str]) -> None:
         """The program run for one thing it does only from its command line —
         in the environment and under the confinement its sessions run in."""
-        process = await RuntimeProcess.spawn(arguments, env=prepared.env, cwd=prepared.cwd, scope=prepared.scope)
+        process = await RuntimeProcess.spawn(
+            arguments, env=prepared.env, cwd=prepared.cwd, scope=prepared.scope, mechanism=self._mechanism,
+        )
         await process.finish(PROGRAM_RUN_TIMEOUT_S)
 
     async def _delete_by_command(self, profile: AcpProfile, prepared: _Prepared, acp_session_id: str) -> None:
@@ -454,7 +461,10 @@ class AcpRuntime:
         proof_id = (safe_id or safe_session_id(f"{profile.name}--oneshot-{secrets.token_hex(6)}")) if door else ""
         prepared = await self._prepare(profile, safe_id, cwd)
         try:
-            process = await RuntimeProcess.spawn(prepared.command, env=prepared.env, cwd=prepared.cwd, scope=prepared.scope)
+            process = await RuntimeProcess.spawn(
+                prepared.command, env=prepared.env, cwd=prepared.cwd, scope=prepared.scope,
+                mechanism=self._mechanism,
+            )
         except FileNotFoundError as exc:
             self._release(profile.name, prepared.scope)
             raise AcpUnavailable(f"{self._adapter.program} is not installed, or not on PATH") from exc

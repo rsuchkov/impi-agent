@@ -29,7 +29,7 @@ from crucible.approvals import PendingApprovals
 from crucible.attachment_retention import run_attachment_sweeps
 from crucible.attachments import AttachmentStore
 from crucible.budget import BudgetAdmission
-from crucible.confinement import NET_ABI, landlock_abi
+from crucible.confinement import NET_ABI, GVisor, inside_gvisor, landlock_abi
 from crucible.conversation_files import (
     conversation_files_dir_lookup,
     conversation_lookup,
@@ -129,8 +129,11 @@ from impi.config import ImpiSettings
 from impi.connections import ConnectedAccounts, RedrawOnConnect, build_connections
 from impi.connections_screen import ConnectionsScreen
 from impi.deployment_report import (
+    INSIDE_GVISOR_WARNING,
+    GVisorState,
     confinement_report,
     connections_report,
+    gvisor_network_line,
     needs_receiver,
     network_line,
     select_specs,
@@ -710,19 +713,33 @@ def build_app(settings: ImpiSettings) -> App:
         shared_root=settings.resolved_shared_dirs_root,
         shared_dir_env_prefix=SHARED_DIR_ENV_PREFIX,
     )
-    hosts = build_agent_hosts(settings, specs, attachments.dir_for if attachments else None)
+    mechanism = settings.confinement_mechanism()
+    hosts = build_agent_hosts(settings, specs, attachments.dir_for if attachments else None, mechanism=mechanism)
     abi = landlock_abi()
+    # Asked of the machine once, as the engine starts, by starting a sandbox.
+    gvisor = GVisorState.of(mechanism) if isinstance(mechanism, GVisor) else None
     line, shared_warning = confinement_report(
         specs, defaults, engine_names, level_for=process_scopes.level_for, abi=abi,
-        in_process=lambda name: name not in hosts.remote_agents,
+        in_process=lambda name: name not in hosts.remote_agents, gvisor=gvisor,
     )
-    (logger.info if abi else logger.warning)(line)
+    if gvisor is not None:
+        (logger.error if gvisor.refusal is not None else logger.info)(line)
+    else:
+        (logger.info if abi else logger.warning)(line)
     if shared_warning:
         logger.warning(shared_warning)
-    network = network_line(settings.confined_network_ports(), abi)
-    # A kernel that confines the files but not the network is worth a word; a
-    # setting left empty is the operator's choice.
-    (logger.warning if 0 < abi < NET_ABI else logger.info)(network)
+    if inside_gvisor():
+        logger.warning(INSIDE_GVISOR_WARNING)
+    if gvisor is not None:
+        if gvisor.refusal is None:  # no sandbox, no network of one to describe
+            (logger.info if gvisor.own_network else logger.warning)(
+                gvisor_network_line(gvisor, settings.confined_network_ports())
+            )
+    else:
+        network = network_line(settings.confined_network_ports(), abi)
+        # A kernel that confines the files but not the network is worth a word; a
+        # setting left empty is the operator's choice.
+        (logger.warning if 0 < abi < NET_ABI else logger.info)(network)
     shared = shared_dirs_line(specs, settings.resolved_shared_dirs_root)
     if shared:
         logger.info(shared)
@@ -798,7 +815,8 @@ def build_app(settings: ImpiSettings) -> App:
     runtime = build_runtime(
         settings, session_proofs=session_proofs, session_notes=sessions, ui_bridge=interactions.ui_bridge,
         builtin_confirmation=builtin_gate,
-        hosts=hosts, scopes=process_scopes, runtime_of=runtime_lookup(_spec_of, _running_profile),
+        hosts=hosts, scopes=process_scopes, mechanism=mechanism,
+        runtime_of=runtime_lookup(_spec_of, _running_profile),
         profile_of=_running_profile,
     )
     if attachments is not None:
@@ -1007,6 +1025,7 @@ def build_app(settings: ImpiSettings) -> App:
         directory=registry,
         interaction_svc=interactions.interaction_svc,
         file_svc=file_svc,
+        confinement_mechanism=mechanism,
         # read_message: one message of the turn's conversation, through the
         # agent's own client on the gateway the conversation last spoke through.
         reader_svc=ChatMessageReader(presence, sessions),

@@ -11,7 +11,7 @@ import shutil
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from crucible.confinement import ProcessScope, url_port
+from crucible.confinement import ProcessScope, loopback_port, url_port
 
 # What every runtime process reads, wherever its agent's files are: the
 # system, the device nodes, the process table (another process's private
@@ -77,23 +77,33 @@ def runtime_scope(
     started with) are services it was meant to reach — the tool server, a
     browser, a broker, a proxy — and their ports are added, as are those of
     ``urls``: services the driver points it at some other way (a server named
-    over its connection)."""
+    over its connection). Those of them on this machine's loopback are named
+    apart as well (``loopback_ports``), restricted network or not: a mechanism
+    that gives the process a network of its own has to carry them to it."""
     reads = [Path(p) for p in SYSTEM_READABLE]
     reads += resolver_files()
     reads += install_roots(program)
     reads += list(readable)
     reads += [Path(v) for v in granted.values() if v.startswith("/") and Path(v).is_file()]
     ports = list(application.tcp_ports)
-    if ports:
-        for value in (*env.values(), *urls):
-            port = url_port(value)
-            if port is not None and port not in ports:
-                ports.append(port)
+    # Of this machine a process reaches what the application named for it —
+    # its loopback ports, and the ports it may connect to anywhere — and the
+    # loopback services it is pointed at; not a port that happens to be a
+    # remote URL's.
+    local = list(dict.fromkeys((*application.loopback_ports, *application.tcp_ports)))
+    for value in (*env.values(), *urls):
+        port = url_port(value)
+        if ports and port is not None and port not in ports:
+            ports.append(port)
+        port = loopback_port(value)
+        if port is not None and port not in local:
+            local.append(port)
     return ProcessScope(
         readable=(*application.readable, *reads),
         writable=(*application.writable, *writable),
         writable_files=(*application.writable_files, *(Path(p) for p in DEVICE_WRITABLE)),
         mkdir_only=(*application.mkdir_only, *mkdir_only),
         tcp_ports=tuple(ports),
+        loopback_ports=tuple(local),
         env=dict(application.env),
     )

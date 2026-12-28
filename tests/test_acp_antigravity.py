@@ -355,7 +355,7 @@ async def test_under_confinement_its_home_stays_the_agents(tmp_path: Path, monke
 
     real_spawn = driver.RuntimeProcess.spawn
 
-    async def spawn(command: Any, *, env: Any, cwd: Any, scope: Any) -> Any:
+    async def spawn(command: Any, *, env: Any, cwd: Any, scope: Any, mechanism: Any = None) -> Any:
         return await real_spawn(command, env=env, cwd=cwd, scope=None)  # the environment is what is looked at
 
     monkeypatch.setattr(driver.RuntimeProcess, "spawn", spawn)

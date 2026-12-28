@@ -292,6 +292,9 @@ class CodexAdapter:
     def fixed_environment(self, home: Path) -> dict[str, str]:
         return {}  # pointed at its home by its own variable
 
+    def environment_as_root(self) -> dict[str, str]:
+        return {}
+
     def lay_out_agent(
         self, kit: Path, *, prompt: str, builtins: Sequence[str], skills: Sequence[str], working_dir: Path,
     ) -> AgentLayout | None:

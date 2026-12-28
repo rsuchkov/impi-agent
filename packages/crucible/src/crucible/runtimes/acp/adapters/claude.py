@@ -80,6 +80,9 @@ CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
 # The engine's model key and endpoint, as this runtime reads them.
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 BASE_URL_ENV = "ANTHROPIC_BASE_URL"
+# Tells the program it runs in a sandbox: as root it otherwise refuses the
+# mode that asks about nothing.
+IS_SANDBOX_ENV = "IS_SANDBOX"
 # The engine's names for the same (the grant the composition hands every agent).
 GRANTED_API_KEY = "LLM_API_KEY"
 GRANTED_BASE_URL = "LLM_BASE_URL"
@@ -223,6 +226,10 @@ class ClaudeAdapter:
 
     def fixed_environment(self, home: Path) -> dict[str, str]:
         return {}  # pointed at its home by its own variable
+
+    def environment_as_root(self) -> dict[str, str]:
+        # As root it refuses the mode that asks about nothing, unless told so.
+        return {IS_SANDBOX_ENV: "1"}
 
     def lay_out_agent(
         self, kit: Path, *, prompt: str, builtins: Sequence[str], skills: Sequence[str], working_dir: Path,

@@ -1084,3 +1084,25 @@ def test_a_confined_pi_reads_every_file_the_engines_extensions_import(tmp_path: 
     assert (EXTENSION_PATH.parent / "request.ts").resolve() in imported  # the import that broke v0.65.0
     for path in imported:
         assert any(path.is_relative_to(Path(allowed).resolve()) for allowed in scope.readable), path
+
+
+async def test_under_a_required_mechanism_the_runtime_always_starts_through_its_launcher(tmp_path: Path, monkeypatch) -> None:
+    """gVisor is never fallen back from: its launcher is what refuses, so the
+    process goes through it whether or not this kernel has Landlock."""
+    from crucible.confinement import GVISOR_LAUNCHER_PATH, GVisor
+
+    profile, library = _dirs(tmp_path)
+    started: list[list[str]] = []
+
+    async def spawn(program, args, *, cwd, env):
+        started.append(list(args))
+
+    monkeypatch.setattr("crucible.runtimes.pi.hosts.local.SubprocessTransport.spawn", spawn)
+    monkeypatch.setattr("crucible.runtimes.pi.hosts.local.landlock_abi", lambda: 0)
+    mechanism = GVisor(work_dir=tmp_path / "sandboxes", program="/opt/runsc")
+    await LocalHost(mechanism=mechanism).open(_scoped(profile, library, tmp_path))
+    (args,) = started
+    assert str(GVISOR_LAUNCHER_PATH) in args and args[args.index("--") + 1] == "pi"
+    assert args[args.index("--runsc") + 1] == "/opt/runsc"
+    # pi's account directory: read, with room for its lock — the launcher's to lay out.
+    assert "--mkdir-only" in args

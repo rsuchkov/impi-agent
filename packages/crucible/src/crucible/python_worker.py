@@ -10,12 +10,13 @@ Monty starts a fresh one after every program.
 """
 
 import os
+import shlex
 import shutil
 import sys
 import sysconfig
 from pathlib import Path
 
-from crucible.confinement import ProcessScope, confined_command
+from crucible.confinement import Mechanism, ProcessScope, confined_command
 
 _LIBRARY_DIRS = ("/lib", "/lib64", "/usr/lib", "/usr/lib64", "/etc/ld.so.cache")
 
@@ -54,6 +55,25 @@ def worker_scope(binary: str) -> ProcessScope:
 def confined_worker_command(binary: str, argv: list[str]) -> list[str]:
     """The worker's command line, through the confinement launcher."""
     return confined_command(worker_scope(binary), [binary, *argv])
+
+
+# The file a pool starts a worker by, where the worker's command line is not
+# the same for every installation.
+WORKER_COMMAND_FILE = "start-worker"
+
+
+def worker_command_file(mechanism: Mechanism, binary: str, directory: Path) -> str:
+    """An executable file in ``directory`` that starts a worker held by
+    ``mechanism``. The pool starts a worker by a path and nothing else, in an
+    empty environment — so the whole command line is in the file."""
+    command = mechanism.launcher_command(worker_scope(binary), [binary])
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = directory / WORKER_COMMAND_FILE
+    line = " ".join(shlex.quote(part) for part in command)
+    descriptor = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o700)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(f'#!/bin/sh\nexec {line} "$@"\n')
+    return str(path)
 
 
 def main() -> None:

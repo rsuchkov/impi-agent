@@ -535,6 +535,47 @@ def test_health_says_how_each_agent_is_confined(
     assert "this kernel has no Landlock" in out and "agents alpha, beta run unconfined" in out
 
 
+def test_health_under_gvisor_fails_where_no_sandbox_starts_and_says_what_holds_where_one_does(
+    monkeypatch, _isolated_env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from crucible.confinement import GVisor, MechanismUnavailable
+
+    monkeypatch.setattr(cli.httpx, "get", lambda url, timeout: _Pong())
+    root = Path(_isolated_env).parent / "profiles" / "agents" / "alpha"
+    root.mkdir(parents=True)
+    (root / "agent.yaml").write_text("name: alpha\nrole: helper\nruntime:\n  tools: [bash]\n", encoding="utf-8")
+    (root / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
+    _isolated_env.write_text(
+        "GATEWAY=mattermost\nINTEGRATIONS_SECRET=k2Xy8qLmN0pRsTuVwZ\nAGENTS_MM_TOKEN__ALPHA=a\n"
+        "AGENTS_MM_TOKEN__SUPPORT=s\nRUNTIME_CONFINEMENT_MECHANISM=gvisor\n"
+        f"RUNTIME_GVISOR_BIN={Path(_isolated_env).parent / 'no-runsc'}\n"
+    )
+    # No runsc at that path: nothing confined would start, and health fails —
+    # with no line about a network no sandbox has.
+    assert cli.main(["health"]) == 1
+    said = capsys.readouterr()
+    assert "cannot hold a process here" in said.err and "is not installed" in said.err
+    assert "no confined agent's process the engine starts will start" in said.err
+    assert "network: a sandboxed process" not in said.out + said.err
+
+    def starts(self: GVisor) -> None:
+        return None
+
+    monkeypatch.setattr(GVisor, "check_available", starts)
+    monkeypatch.setattr(GVisor, "described", lambda self: "gVisor release 20261228, network: sandbox")
+    assert cli.main(["health"]) == 0
+    out = capsys.readouterr().out
+    assert "confinement: gVisor release 20261228, network: sandbox; alpha=conversation; unconfined: support" in out
+    assert "network: a sandboxed process has a network of its own" in out
+
+    def refuses(self: GVisor) -> None:
+        raise MechanismUnavailable("a gVisor sandbox did not start: operation not permitted")
+
+    monkeypatch.setattr(GVisor, "check_available", refuses)
+    assert cli.main(["health"]) == 1
+    assert "a gVisor sandbox did not start: operation not permitted" in capsys.readouterr().err
+
+
 def test_health_lists_the_extensions_present_and_enabled(
     monkeypatch, _isolated_env, capsys: pytest.CaptureFixture[str]
 ) -> None:

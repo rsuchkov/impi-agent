@@ -334,6 +334,18 @@ and binds none. Of the system, a confined process reads its own directories
 (systemd-resolved's stub under `/run`, say), the file it links to — so a
 program that reads the resolver's configuration itself still resolves names.
 
+**A gVisor sandbox per process is the other mechanism**
+(`RUNTIME_CONFINEMENT_MECHANISM=gvisor`, [gvisor.md](gvisor.md)), for an
+engine on a machine or VM of its own. The process is given the same paths,
+and instead of being refused the rest it does not have it: another
+conversation's files are not in its filesystem, another process is not in its
+process table, and the kernel it makes system calls to is gVisor's, not this
+machine's — which is what it adds over Landlock, against a model's code that
+attacks the kernel itself. Its network is its own: the internet, and of this
+machine only the loopback ports of the services it is pointed at. It costs
+slower file and process operations, and it is never fallen back from: where no
+sandbox starts, no confined process does.
+
 What remains, and what the engine does about it:
 
 - an agent at level `off`, and every agent on a kernel without Landlock, is
@@ -777,6 +789,7 @@ decisions an operator makes.
 | a client choosing a `claude`/`codex`/`antigravity` agent's session mode and running its runtime's commands (`runtime.session_control`) | off | an agent on a personal machine or behind a client you trust — in a mode that does not ask, `runtime.confirm` and the home and no-file refusals stop holding for that session (on `codex` the allowlist too, for writes), only confinement does; read [the cost](creating-agents.md#what-turning-it-on-costs) first |
 | a ws service's tool output (`WS_SERVICE_TOOL_OUTPUT__<NAME>`) | off | a client that shows what a command printed or a file changed, run by people who may see what the agent's tools return |
 | [confinement](configuration.md) (`RUNTIME_CONFINEMENT`, `runtime.confinement`) | `conversation`; `support` `off` | `agent` when an agent's conversations must share files; `off` only for an agent you trust with everything its user can reach |
+| [the confinement mechanism](gvisor.md) (`RUNTIME_CONFINEMENT_MECHANISM`) | `landlock` | `gvisor` where people you do not trust can make an agent run code and the engine runs on a machine or VM of its own: a fault in the machine's kernel is then no longer one system call away. Not in the compose install |
 | [a container per agent](agent-containers.md) | off | more than one agent, and not all of them equally trusted |
 | [the secret broker](secrets.md) | off | any credential an agent should use on your behalf |
 | the broker's unattended unlock | off | a scheduled task needs a secret while nobody is awake — read the trade first |
@@ -822,6 +835,25 @@ Things the design does not solve, stated so nobody relies on them by accident.
   before Linux 6.2 (ABI 3) a confined process can still truncate a file its
   user may write, and before 6.12 (ABI 6) it can signal processes outside its
   domain. `impi doctor` prints the ABI.
+- **Landlock does not stand between a process and the kernel.** A confined
+  process makes every system call to this machine's kernel directly; a
+  privilege-escalation fault there is a way out of the rules. The gVisor
+  mechanism ([gvisor.md](gvisor.md)) answers that, where it can run.
+- **Landlock does not restrict unix sockets.** A confined process connects to
+  any unix socket its user may open — a container engine's, a database's, a
+  desktop session's — whatever the file rules say: Landlock's rules cover
+  files and TCP ports. Keep such sockets out of the engine user's reach, or
+  use the gVisor mechanism, where a socket that was not mounted is not there.
+- **A gVisor sandbox is not a wall around what it is given.** The sandboxed
+  process reads the files, the environment and the credential it was handed,
+  and reaches the internet on every port; nothing bounds its memory or CPU;
+  and gVisor has had escapes of its own — the engine refuses releases known to
+  be affected and cannot know of the next.
+- **An engine inside a gVisor pod has no confinement between conversations.**
+  gVisor around a whole pod (a Kubernetes `RuntimeClass`) protects the node
+  from the pod; inside it there is no Landlock and no sandbox per process, so
+  every agent's process runs unconfined whatever its level. The engine says so
+  at startup and in `impi doctor` (`impi health` in a source checkout).
 - **Confinement restricts TCP ports, not addresses.** A confined process
   connects only to the ports named (`RUNTIME_NETWORK_PORTS`, 443 and 80 by
   default, and those of the services its environment points it at) — so the deployment's
@@ -879,6 +911,8 @@ Things the design does not solve, stated so nobody relies on them by accident.
   so it does where `crucible-confined-monty` is not installed; below Landlock
   ABI 4 (Linux 6.7) the worker's files are confined and its TCP is not. UDP
   is never Landlock's, though the interpreter has no socket to use it with.
+  Under the gVisor mechanism the worker runs in a sandbox with no network
+  instead, and a sandbox that does not start fails the program.
   What a program reads stays within what the agent may read — it can read
   more of it, faster, which is its purpose.
 - **One browser for every agent.** Per-agent browser contexts are not

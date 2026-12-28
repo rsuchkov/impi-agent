@@ -19,6 +19,7 @@ from pathlib import Path
 
 from crucible.approvals.ports import ToolApproving
 from crucible.config import ToolSettings
+from crucible.confinement import Mechanism
 from crucible.model_proxy import ModelProxy, model_proxy_env
 from crucible.ports.agent import AgentSpec, BuiltinConfirmation, TurnClock
 from crucible.ports.attachments import ReceivedFiles
@@ -404,6 +405,7 @@ class ToolWiring:
         directory: AgentDirectory,
         interaction_svc: InteractionService | None,
         file_svc: FileService | None = None,
+        confinement_mechanism: Mechanism | None = None,
         reader_svc: MessageReader | None = None,
         task_svc: TaskService | None = None,
         delegation_svc: DelegationService | None = None,
@@ -466,6 +468,7 @@ class ToolWiring:
             tool_configs=tool_configs,
             interaction_svc=interaction_svc,
             file_svc=file_svc,
+            confinement_mechanism=confinement_mechanism,
             reader_svc=reader_svc,
             task_svc=task_svc,
             delegation_svc=delegation_svc,

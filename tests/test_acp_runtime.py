@@ -7,8 +7,10 @@ its log."""
 
 import asyncio
 import json
+import os
 import stat
 import sys
+import sysconfig
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -238,7 +240,9 @@ async def test_a_confined_process_runs_in_the_scopes_scratch_not_the_engines(tmp
     seen: dict[str, Any] = {}
     real_spawn = driver.RuntimeProcess.spawn
 
-    async def spawn(command: Sequence[str], *, env: Mapping[str, str], cwd: Path | None, scope: Any) -> Any:
+    async def spawn(
+        command: Sequence[str], *, env: Mapping[str, str], cwd: Path | None, scope: Any, mechanism: Any = None,
+    ) -> Any:
         seen["env"], seen["scope"] = dict(env), scope
         return await real_spawn(command, env=env, cwd=cwd, scope=None)  # the fake runs unconfined
 
@@ -283,7 +287,9 @@ async def test_paths_handed_to_the_adapter_are_absolute_whatever_the_engines_cwd
     seen: dict[str, Any] = {}
     real_spawn = driver.RuntimeProcess.spawn
 
-    async def spawn(command: Sequence[str], *, env: Mapping[str, str], cwd: Path | None, scope: Any) -> Any:
+    async def spawn(
+        command: Sequence[str], *, env: Mapping[str, str], cwd: Path | None, scope: Any, mechanism: Any = None,
+    ) -> Any:
         seen["env"], seen["cwd"] = dict(env), cwd
         return await real_spawn(command, env=env, cwd=cwd, scope=scope)
 
@@ -901,3 +907,79 @@ async def test_without_a_person_to_ask_no_form_is_offered(tmp_path: Path) -> Non
         await runtime.close()
     assert "elicitation" not in _noted(log, "initialize")[0]["clientCapabilities"]
     assert result.text == 'answered: {"action": "decline"}'
+
+
+async def test_under_gvisor_the_process_is_told_it_is_its_sandboxes_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inside a gVisor sandbox the process is user 0; Claude Code refuses the
+    mode that asks about nothing to a root that was not told it is sandboxed."""
+    from crucible.confinement import GVisor, ProcessScope
+    from crucible.runtimes.acp import runtime as driver
+
+    seen: dict[str, Any] = {}
+    real_spawn = driver.RuntimeProcess.spawn
+
+    async def spawn(
+        command: Sequence[str], *, env: Mapping[str, str], cwd: Path | None, scope: Any, mechanism: Any = None,
+    ) -> Any:
+        seen["env"], seen["mechanism"] = dict(env), mechanism
+        return await real_spawn(command, env=env, cwd=cwd, scope=None)  # the fake runs unconfined
+
+    monkeypatch.setattr(driver.RuntimeProcess, "spawn", spawn)
+
+    class Scopes:
+        async def scope_for(self, agent: str, session_id: str | None, *, cwd: str | None = None) -> ProcessScope:
+            return ProcessScope(writable=(tmp_path / "scratch",))
+
+        def release(self, agent: str, scope: ProcessScope) -> None:
+            return
+
+    mechanism = GVisor(work_dir=tmp_path / "sandboxes", program="/opt/runsc")
+    runtime, _log = _runtime(tmp_path, scopes=Scopes(), mechanism=mechanism)
+    try:
+        assert (await runtime.run_stateful(_profile(tmp_path), "assistant--c1", "hello")).text == "echo: hello"
+    finally:
+        await runtime.close()
+    assert seen["mechanism"] is mechanism
+    assert seen["env"]["IS_SANDBOX"] == "1"
+
+
+@pytest.mark.skipif(not os.environ.get("CRUCIBLE_TEST_RUNSC"), reason="CRUCIBLE_TEST_RUNSC names no runsc")
+@pytest.mark.timeout(120)
+async def test_under_gvisor_a_turn_runs_in_a_sandboxed_process(tmp_path: Path) -> None:
+    """The real thing, with the fake as the program: started through the
+    gVisor launcher, spoken to over its streams, and gone with its sandbox."""
+    from crucible.confinement import GVisor, ProcessScope
+
+    root = tmp_path.resolve()
+    system = tuple(Path(p) for p in ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"))
+    # The interpreter itself and the packages, named where they really are: a
+    # virtual environment's link to it leads through directories that are not
+    # in the scope, and in a sandbox those are not there to pass through.
+    interpreter, packages = Path(sys.executable).resolve(), Path(sysconfig.get_paths()["purelib"]).resolve()
+    python = (Path(sys.base_prefix).resolve(), packages, FAKE.parent)
+
+    class Scopes:
+        async def scope_for(self, agent: str, session_id: str | None, *, cwd: str | None = None) -> ProcessScope:
+            scratch = root / "scratch"
+            (scratch / "tmp").mkdir(parents=True, exist_ok=True)
+            return ProcessScope(
+                readable=(*system, *python, root / "bin", root / "agents"), writable=(scratch,),
+                writable_files=(root / "fake.log",),
+                env={"TMPDIR": str(scratch / "tmp"), "HOME": str(scratch)},
+            )
+
+        def release(self, agent: str, scope: ProcessScope) -> None:
+            return
+
+    (root / "fake.log").touch()
+    mechanism = GVisor(work_dir=root / "sandboxes", program=os.environ["CRUCIBLE_TEST_RUNSC"], network="host")
+    runtime, log = _runtime(root, scopes=Scopes(), mechanism=mechanism, env={"PYTHONPATH": str(packages)})
+    (root / "bin" / "claude-agent-acp").write_text(f'#!/bin/sh\nexec "{interpreter}" "{FAKE}" "$@"\n', encoding="utf-8")
+    try:
+        assert (await runtime.run_stateful(_profile(root), "assistant--c1", "hello")).text == "echo: hello"
+        # One sandbox, its launcher's: there while the process lives.
+        assert len(list((root / "sandboxes").iterdir())) == 1
+    finally:
+        await runtime.close()
+    assert log.read_text().strip()
+    assert not list((root / "sandboxes").iterdir())

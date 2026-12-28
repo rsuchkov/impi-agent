@@ -9,7 +9,13 @@ import logging
 from collections.abc import Mapping
 from pathlib import Path
 
-from crucible.confinement import ProcessScope, confined_command, landlock_abi
+from crucible.confinement import (
+    Landlock,
+    Mechanism,
+    ProcessScope,
+    confined_command,
+    landlock_abi,
+)
 from crucible.ports.agent.spec import SYSTEM_PROMPT_APPEND, SYSTEM_PROMPT_FILE
 from crucible.private_files import private_dir
 from crucible.runtimes.common.environment import process_environment
@@ -30,8 +36,10 @@ logger = logging.getLogger(__name__)
 class LocalHost:
     """Runs the process as a child of this one, in this filesystem."""
 
-    def __init__(self, *, program: str = "pi") -> None:
+    def __init__(self, *, program: str = "pi", mechanism: Mechanism | None = None) -> None:
         self._program = program
+        # What holds a process to its scope.
+        self._mechanism: Mechanism = mechanism or Landlock()
         self._abi: int | None = None
 
     async def open(self, request: SpawnRequest) -> PiTransport:
@@ -58,14 +66,18 @@ class LocalHost:
             env["PI_CODING_AGENT_DIR"] = str(runtime_agent_dir())
         if request.process_scope is not None and self._can_confine():
             scope = runtime_process_scope(request, session_dir, program=self._program, env=env)
-            command = confined_command(scope, [self._program, *args])
+            command = confined_command(scope, [self._program, *args], mechanism=self._mechanism)
             return await SubprocessTransport.spawn(command[0], command[1:], cwd=cwd, env=env)
         return await SubprocessTransport.spawn(self._program, args, cwd=cwd, env=env)
 
     def _can_confine(self) -> bool:
-        """Whether this kernel can confine a process — asked once. Without it a
-        process the application wanted confined runs as it always did, and the
-        log says so the first time."""
+        """Whether a process is started through its mechanism's launcher. A
+        mechanism that is required always is — its launcher refuses to run
+        anything it cannot hold. Landlock is asked once whether this kernel
+        has it: without it a process the application wanted confined runs as
+        it always did, and the log says so the first time."""
+        if self._mechanism.fails_closed:
+            return True
         if self._abi is None:
             self._abi = landlock_abi()
             if not self._abi:

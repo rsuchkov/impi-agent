@@ -634,6 +634,57 @@ the agent that needs it (reload applies it to the next process), or in
 network rules (before Linux 6.7) leaves the network open and says so in the
 same line.
 
+Under the gVisor mechanism the picture is the other way round: the internet
+answers on every port, and of this machine a sandboxed process reaches only
+the loopback ports carried in — a service on the machine it was not pointed
+at by a loopback URL answers `Connection refused`, and one addressed by the
+machine's own network address is not reachable from a sandbox at all. Name
+its port in the agent's `runtime.network_ports` and address it by
+`127.0.0.1`. A carried port that accepts the connection and closes it at once
+is a service that is not listening on the machine: the way in is there, and
+nothing is behind it.
+
+## Under gVisor an agent does not answer: `confinement: …` in its process's output
+
+With `RUNTIME_CONFINEMENT_MECHANISM=gvisor` a process that cannot be sandboxed
+is not started: every confined agent the engine starts is down, and an agent
+in a container of its own is not affected. Read the confinement line first —
+at startup, or from `impi health`, where it is a failure (`✘`) with the
+reason in it.
+
+The same reason reaches you from the process itself. The launcher writes it
+on the process's stderr, beginning `confinement:`, and ends with status 126
+(a `runsc` that starts and cannot make a sandbox says so in its own words,
+with its own status):
+it is in the engine's log as that process's stderr, and in the error of the
+turn that needed the process ("exited with code 126 … last stderr:
+confinement: …"). The `run_python` worker's goes to the engine's own stderr,
+and the program fails.
+
+- `runsc (gVisor) is not installed, or not on PATH` — install it, or name it
+  with `RUNTIME_GVISOR_BIN`. The `gvisor-bin/` directory of the release
+  goes beside it.
+- `… is gVisor release N: older than 20261130 …` — update gVisor.
+- `a gVisor sandbox did not start: …` followed by runsc's own words — the
+  machine refuses it: no user namespaces for this user, the engine is itself
+  in a container without capabilities (the compose install — use Landlock
+  there), or is itself inside gVisor.
+- `passt is not installed: …`, with `RUNTIME_GVISOR_NETWORK=sandbox` — install
+  `passt`, or choose `host` knowing it restricts nothing of the network.
+- `no name server the sandbox could reach: …` — every resolver the machine
+  lists is on its loopback; name one with `RUNTIME_GVISOR_DNS`.
+- `<program> is not installed, or not on PATH` — the agent's own program
+  (`pi`, an ACP adapter) is not found by the engine; nothing of gVisor's.
+- `… does not say which gVisor release it is` — `RUNTIME_GVISOR_BIN` names a
+  program that is not `runsc`.
+- `no sandbox could be prepared: …` — the engine could not write under
+  `{DATA_DIR}/sandboxes` (permissions, a full disk).
+
+A tool that works under Landlock and fails in a sandbox is usually one of
+three things: it behaves differently as root (the process is user 0 inside),
+it needs a system call gVisor does not implement, or it reaches for a path
+that was refused before and is simply absent now ([gvisor.md](gvisor.md)).
+
 ## "refusing to start the runtime: … holds a value it would run as a command"
 
 The model credential (`~/.impi/pi/agent/auth.json`) holds a key that begins

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from crucible.confinement import NET_ABI
+from crucible.confinement import NET_ABI, GVisor, MechanismUnavailable
 from crucible.connections.callback import CONNECT_PATH
 from crucible.gateways import GatewayConfig, needs_http_receiver
 from crucible.ports.agent import AgentSpec
@@ -88,6 +88,72 @@ def network_line(ports: Sequence[int], abi: int) -> str:
     return f"network: a confined process connects to tcp ports {named} and the services its environment points it at; binds none"
 
 
+INSIDE_GVISOR_WARNING = (
+    "the engine itself runs inside a gVisor sandbox: the machine beneath is protected "
+    "from it, and nothing keeps one conversation's process from another's in here — "
+    "gVisor's kernel has no Landlock, and a sandbox does not start inside a sandbox. "
+    "See docs/gvisor.md"
+)
+
+
+@dataclass(frozen=True)
+class GVisorState:
+    """What the report says of the gVisor mechanism, asked of the machine once:
+    how it describes itself, why no sandbox starts here (None: one does), and
+    whether a sandbox's network is its own."""
+
+    described: str
+    refusal: str | None
+    own_network: bool
+
+    @classmethod
+    def of(cls, mechanism: GVisor) -> "GVisorState":
+        try:
+            mechanism.check_available()
+        except MechanismUnavailable as exc:
+            refusal: str | None = str(exc)
+        else:
+            refusal = None
+        return cls(described=mechanism.described(), refusal=refusal, own_network=mechanism.own_network)
+
+
+def gvisor_confinement_line(
+    levels: Mapping[str, str], state: GVisorState, in_container: Collection[str] = (), *, abi: int = 0
+) -> str:
+    """What holds the agents' processes under the gVisor mechanism — or that
+    none the engine starts will start, which is what a sandbox that cannot
+    start means. An agent in a container of its own is not the sandbox's: no
+    sandbox starts inside that container, and it is held there by Landlock
+    where the kernel has it (``abi``)."""
+    held = sorted(n for n in in_container if levels.get(n, "off") != "off")
+    elsewhere = ""
+    if held:
+        how = "held by Landlock there" if abi else "unconfined there (this kernel has no Landlock)"
+        elsewhere = f"; in a container of its own, {how}: {', '.join(held)}"
+    if state.refusal is not None:
+        return (
+            f"confinement: gVisor cannot hold a process here — {state.refusal}; no confined agent's process "
+            f"the engine starts will start (RUNTIME_CONFINEMENT_MECHANISM=gvisor never runs one unconfined instead)"
+            f"{elsewhere}"
+        )
+    confined = ", ".join(f"{n}={lvl}" for n, lvl in sorted(levels.items()) if lvl != "off" and n not in in_container)
+    off = ", ".join(sorted(n for n, lvl in levels.items() if lvl == "off"))
+    return f"confinement: {state.described}; {confined or 'no agent in a sandbox'}; unconfined: {off or 'none'}{elsewhere}"
+
+
+def gvisor_network_line(state: GVisorState, ports: Sequence[int]) -> str:
+    """What a sandboxed process reaches. Its own network reaches the internet
+    on every port: gVisor restricts this machine's side, not the far one."""
+    if not state.own_network:
+        return "network: not restricted — RUNTIME_GVISOR_NETWORK=host is this machine's network as it is"
+    named = f", tcp ports {', '.join(str(p) for p in ports)}" if ports else ""
+    return (
+        "network: a sandboxed process has a network of its own — the internet, and of this machine only "
+        f"these on its loopback: the services the process's environment points it at{named} and the ports "
+        "its profile names"
+    )
+
+
 def shared_dirs_line(specs: Sequence[AgentSpec], root: Path) -> str | None:
     """Which directories agents share, and who: one line, or None when no
     agent names any — the operator sees at a glance what two agents can
@@ -110,15 +176,23 @@ def confinement_report(
     level_for: Callable[[str], str],
     abi: int,
     in_process: Callable[[str], bool],
+    gvisor: GVisorState | None = None,
 ) -> tuple[str, str | None]:
     """The confinement line, and the shared-process warning when one is due —
-    over the agents that run (those with a gateway)."""
+    over the agents that run (those with a gateway). Under the gVisor
+    mechanism (``gvisor``) an agent's process in the engine is in a sandbox or
+    is not started; one in a container of its own is held by Landlock there,
+    as ``abi`` says."""
     running = [s for s in specs if configs.get(s.name) is not None]
-    line = confinement_line({s.name: level_for(s.name) for s in running}, abi)
+    levels = {s.name: level_for(s.name) for s in running}
+    if gvisor is not None:
+        line = gvisor_confinement_line(levels, gvisor, [s.name for s in running if not in_process(s.name)], abi=abi)
+    else:
+        line = confinement_line(levels, abi)
     shared = shared_process_agents(
         [s for s in running if s.name not in engine_names],
         in_process=in_process,
-        confined=lambda name: bool(abi) and level_for(name) != "off",
+        confined=lambda name: (gvisor is not None or bool(abi)) and level_for(name) != "off",
     )
     return line, (SHARED_PROCESS_WARNING % ", ".join(shared)) if shared else None
 

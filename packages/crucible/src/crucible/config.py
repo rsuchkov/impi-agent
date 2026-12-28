@@ -6,6 +6,7 @@ injects it by constructor — tests construct their own without env games.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import socket
@@ -19,6 +20,13 @@ from dotenv import dotenv_values
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from crucible.confinement import (
+    GVISOR_NETWORKS,
+    GVisor,
+    Landlock,
+    Mechanism,
+    check_mechanism,
+)
 from crucible.ports.agent.confinement import check_confinement_level
 from crucible.ports.agent.inherited_env import check_inherited_env
 from crucible.ports.agent.model_ref import check_model_ref, check_provider_has_model
@@ -144,6 +152,22 @@ def _checked_ports(key: str, raw: str) -> tuple[int, ...]:
         if int(item) not in ports:
             ports.append(int(item))
     return tuple(ports)
+
+
+def _gvisor_name_servers(raw: str) -> tuple[str, ...]:
+    """A CSV of IPv4 addresses, each once, or ``ValueError`` naming the key:
+    a sandbox's own network carries IPv4, and its resolver takes addresses."""
+    servers: list[str] = []
+    for item in (p.strip() for p in raw.split(",") if p.strip()):
+        try:
+            address = ipaddress.IPv4Address(item)
+        except ValueError:
+            raise ValueError(f"RUNTIME_GVISOR_DNS: {item!r} is not an IPv4 address") from None
+        if address.is_loopback:
+            raise ValueError(f"RUNTIME_GVISOR_DNS: {item!r} is this machine's loopback, which a sandbox does not reach")
+        if str(address) not in servers:
+            servers.append(str(address))
+    return tuple(servers)
 
 
 def _checked_env_names(key: str, raw: str, reserved: tuple[str, ...]) -> list[str]:
@@ -518,9 +542,27 @@ class Settings(BaseSettings):
     session_retention_days: int = 0
     # How far a runtime process is confined (crucible.ports.agent.confinement):
     # conversation, agent or off. Per agent: AGENTS_CONFINEMENT__<AGENT> or
-    # runtime.confinement in its profile. A kernel without Landlock runs
-    # every process unconfined, with a warning.
+    # runtime.confinement in its profile. Under the default mechanism a
+    # kernel without Landlock runs every process unconfined, with a warning.
     runtime_confinement: str = "conversation"
+    # What holds a confined process to its scope (crucible.confinement):
+    # landlock — rules of this machine's kernel on the process — or gvisor — a
+    # sandbox per process, whose kernel is gVisor's and not this machine's.
+    # gvisor needs runsc on the machine and is never fallen back from: where a
+    # sandbox cannot start, no process does.
+    runtime_confinement_mechanism: str = "landlock"
+    # gVisor's program, by name or path; the directory it is in holds the
+    # rest of the release (gvisor-bin/).
+    runtime_gvisor_bin: str = "runsc"
+    # gVisor's platform (systrap, kvm); empty = gVisor's own default.
+    runtime_gvisor_platform: str = ""
+    # A sandbox's network: sandbox — gVisor's own stack: the internet, and of
+    # this machine only the loopback ports a process is pointed at (needs
+    # passt) — or host: this machine's network as it is, no port restricted.
+    runtime_gvisor_network: str = "sandbox"
+    # The name servers a sandbox with its own network is told (CSV of IPv4
+    # addresses). Empty = this machine's that are not on its loopback.
+    runtime_gvisor_dns: str = ""
     # TCP ports a confined runtime process may connect to, at any address (CSV):
     # the model's API and the web, on 443 and 80; the engine adds the tool
     # server's own port. More for one agent: runtime.network_ports in its
@@ -616,6 +658,27 @@ class Settings(BaseSettings):
         except ValueError as exc:
             raise ValueError(f"RUNTIME_CONFINEMENT: {exc}") from exc
 
+    @field_validator("runtime_confinement_mechanism")
+    @classmethod
+    def _mechanism_is_one(cls, value: str) -> str:
+        try:
+            return check_mechanism(value)
+        except ValueError as exc:
+            raise ValueError(f"RUNTIME_CONFINEMENT_MECHANISM: {exc}") from exc
+
+    @field_validator("runtime_gvisor_network")
+    @classmethod
+    def _gvisor_network_is_one(cls, value: str) -> str:
+        if value not in GVISOR_NETWORKS:
+            raise ValueError(f"RUNTIME_GVISOR_NETWORK: {value!r} is not one of {', '.join(GVISOR_NETWORKS)}")
+        return value
+
+    @field_validator("runtime_gvisor_dns")
+    @classmethod
+    def _gvisor_dns_is_addresses(cls, value: str) -> str:
+        _gvisor_name_servers(value)
+        return value
+
     @field_validator("app_gateways")
     @classmethod
     def _app_gateways_are_kinds(cls, value: str) -> str:
@@ -627,6 +690,20 @@ class Settings(BaseSettings):
     def _network_ports_are_ports(cls, value: str) -> str:
         _checked_ports("RUNTIME_NETWORK_PORTS", value)
         return value
+
+    def confinement_mechanism(self) -> Mechanism:
+        """What holds a confined process to its scope, as the settings say:
+        Landlock, or a gVisor sandbox per process that keeps what it needs
+        while it runs under ``{data_dir}/sandboxes``."""
+        if self.runtime_confinement_mechanism != GVisor.name:
+            return Landlock()
+        return GVisor(
+            work_dir=(Path(self.data_dir) / "sandboxes").resolve(),
+            program=self.runtime_gvisor_bin,
+            platform=self.runtime_gvisor_platform,
+            network=self.runtime_gvisor_network,  # type: ignore[arg-type]
+            dns=_gvisor_name_servers(self.runtime_gvisor_dns),
+        )
 
     def confined_network_ports(self) -> tuple[int, ...]:
         """The TCP ports a confined process may connect to, from

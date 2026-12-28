@@ -222,6 +222,9 @@ async def test_the_network_is_the_deployments_ports_and_the_agents_own_or_not_re
     # profile adds: an addition to nothing would be a restriction of its own.
     open_scope = await _scopes(tmp_path, specs).scope_for("assistant", "assistant--c1")
     assert open_scope is not None and open_scope.tcp_ports == ()
+    # What the profile names is of this machine for a process with a network
+    # of its own (a sandbox) — restricted deployment or not.
+    assert scope.loopback_ports == open_scope.loopback_ports == (8080, 443)
 
 
 async def test_a_shared_directory_is_writable_at_every_level_and_named_to_the_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

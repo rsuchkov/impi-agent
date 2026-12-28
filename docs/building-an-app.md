@@ -438,6 +438,14 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   Without `scopes=` nothing is confined, and on a kernel that has Landlock
   the runtime says so in a warning when it is built; on a kernel without
   Landlock nothing is confined either, with a warning. A confined process
+  What holds a process to its scope is the confinement mechanism
+  (`crucible.confinement`): Landlock unless you say otherwise, or
+  `GVisor(work_dir=…)` — a sandbox per process — built from the settings by
+  `Settings.confinement_mechanism()`. Hand the same one to everything that
+  starts a process: `PiRuntime(mechanism=…)` (or `LocalHost(mechanism=…)`
+  under `hosts=` of your own), `AcpRuntime(mechanism=…)` and
+  `ToolWiring.build_runner(confinement_mechanism=…)`; left out anywhere,
+  processes there run under Landlock ([gvisor.md](gvisor.md)). A confined process
   reads the model credential and cannot write it, so it cannot refresh an
   expiring OAuth login: run
   `AuthRefresher(program=...).run()` (`crucible.runtimes.pi.auth_refresh`)
@@ -452,7 +460,10 @@ WebSocket/socket loop, and tears them down on exit — see `impi/app.py`'s `run`
   conversation's `provider/model` must match), `program` and `command()`;
   `environment(home, granted, builtins)` — the process's own variables, given
   its home, the engine's grant and its built-ins in its own names (Codex's
-  settings travel there); `refusals(spec)` — what of a profile it cannot
+  settings travel there); `environment_as_root()` — what its program must be
+  told to run as the root of a sandbox (under the gVisor mechanism; Claude
+  Code's `IS_SANDBOX`, `{}` where being root makes no difference);
+  `refusals(spec)` — what of a profile it cannot
   honour beyond what no adapter here does, a sentence each;
   `additional_directories(skills_kit)` — the directories a session is opened
   with beside its cwd (Codex finds its skills kit there; empty for Claude,

@@ -13,7 +13,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from crucible.confinement import ProcessScope, confined_command
+from crucible.confinement import Mechanism, ProcessScope, confined_command
 
 logger = logging.getLogger(__name__)
 
@@ -36,11 +36,18 @@ class RuntimeProcess:
 
     @classmethod
     async def spawn(
-        cls, command: Sequence[str], *, env: Mapping[str, str], cwd: Path | None, scope: ProcessScope | None,
+        cls,
+        command: Sequence[str],
+        *,
+        env: Mapping[str, str],
+        cwd: Path | None,
+        scope: ProcessScope | None,
+        mechanism: Mechanism | None = None,
     ) -> "RuntimeProcess":
         """Start the program — through the confinement launcher when ``scope``
-        says what it may touch."""
-        argv = confined_command(scope, list(command)) if scope is not None else list(command)
+        says what it may touch, the one of ``mechanism`` (Landlock's unless
+        another is given)."""
+        argv = confined_command(scope, list(command), mechanism=mechanism) if scope is not None else list(command)
         process = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE,

@@ -111,6 +111,8 @@ which in the first lines of `impi logs`:
 - a `RUNTIME_EXTENSIONS` name that is not one (a `/`, `..`);
 - `RUNTIME_CONFINEMENT` or `AGENTS_CONFINEMENT__<AGENT>` that is not
   `conversation`, `agent` or `off`;
+- a `RUNTIME_CONFINEMENT_MECHANISM` that is not `landlock` or `gvisor`, or a
+  `RUNTIME_GVISOR_NETWORK` that is not `sandbox` or `host`;
 - an `INTEGRATIONS_SECRET` shorter than 16 characters or with characters
   outside letters, digits, `-` and `_` (it is a segment of a URL);
 - on `STORE_BACKEND=sql` (`$IMPI_ROOT/docs/storage.md`):
@@ -212,7 +214,10 @@ read other people's text comes wrapped as untrusted, like such a result.
 `run_python: Landlock is not available` or `run_python:
 crucible-confined-monty is not installed` in the log means its worker runs
 unconfined, within the interpreter's own boundary — the second is an install
-that lost crucible's command: reinstall the engine.
+that lost crucible's command: reinstall the engine. Under the gVisor mechanism
+the worker runs in a sandbox with no network, and a sandbox that does not
+start fails the program instead (`confinement: …` on the engine's own stderr,
+beside its log).
 
 ## 2. Turns fail
 
@@ -502,6 +507,24 @@ that lost crucible's command: reinstall the engine.
   service on its own port goes in the agent's `runtime.network_ports`, or in
   `RUNTIME_NETWORK_PORTS` for every agent. `Connection refused` is not this —
   that is the service not listening.
+- **Under the gVisor mechanism the same faults look different** (the
+  confinement line of `impi health` says `gVisor` when it is on). A path the
+  process was not given is `No such file or directory`, not `Permission
+  denied` — the fix is the same (`runtime.confinement_read` /
+  `confinement_write`). The process is user 0 inside its sandbox (`id -u`
+  prints 0, the files it writes are the engine's user's outside) and `uname
+  -r` says `…-gvisor`: a tool that refuses to run as root, or needs a system
+  call gVisor lacks, fails only here. Its network is its own: the internet
+  answers on every port, and a service on the machine answers only on a
+  loopback port carried in — one the process is pointed at by a `127.0.0.1`
+  or `localhost` URL in its environment, one of `RUNTIME_NETWORK_PORTS`, or
+  one named in the agent's `runtime.network_ports`; addressed by the
+  machine's own address it is unreachable. A port that is not carried answers
+  `Connection refused`; a carried one that accepts and closes at once is a
+  service not listening on the machine. File-heavy work (installing
+  dependencies, searching a large tree) is several times slower, by design.
+  `confinement: …` on an agent's stderr in the log is its launcher refusing to
+  start it — the reasons are those of the `✘ confinement:` line below.
 - **Someone clicked Allow on a tool's card and was told only an approver can
   answer** — the card is addressed to the person whose message started the
   turn, or to `TOOL_APPROVERS` when set (log: `approval … may not answer
@@ -856,6 +879,43 @@ And from the session check:
   — each agent's level. `! confinement: this kernel has no Landlock` — every
   agent runs unconfined; the host's kernel (Linux 5.13+ with Landlock in its
   LSM list) decides, not the engine.
+- `confinement: gVisor release N, network: sandbox; a=conversation; unconfined:
+  support` — the deployment chose the other mechanism
+  (`RUNTIME_CONFINEMENT_MECHANISM=gvisor`): each confined process runs in a
+  gVisor sandbox of its own, started with `runsc`. The levels mean the same.
+  `in a container of its own, held by Landlock there: x` names agents the
+  sandbox does not apply to. With it comes `network: a sandboxed process has a
+  network of its own — …` (the internet on every port; of the machine only the
+  loopback ports named) or `! network: not restricted —
+  RUNTIME_GVISOR_NETWORK=host …`.
+- `✘ confinement: gVisor cannot hold a process here — <reason>; no confined
+  agent's process the engine starts will start` — a failure, not a warning:
+  gVisor is never fallen back from, so every confined agent the engine
+  starts is down until it is fixed (one in a container of its own still
+  runs, and the line names it). A process that was refused says the same on
+  its stderr — `confinement: <reason>`, exit code 126, or `runsc`'s own
+  words and status where it started and could not make a sandbox — which is
+  in the engine's log and in the failed turn's error. The reason is the launcher's: `runsc (gVisor) is not installed, or not on PATH`
+  (install it or set `RUNTIME_GVISOR_BIN`), `… older than 20261130`
+  (update gVisor), `passt is not installed` (install it, or
+  `RUNTIME_GVISOR_NETWORK=host`), `no name server the sandbox could reach`
+  (set `RUNTIME_GVISOR_DNS`), `… does not say which gVisor release it is`
+  (`RUNTIME_GVISOR_BIN` names something that is not `runsc`), `no sandbox
+  could be prepared: …` (the engine cannot write under
+  `{DATA_DIR}/sandboxes`), `<program> is not installed, or not on PATH` (the
+  agent's own program is missing — not gVisor's fault), or `a gVisor sandbox
+  did not start: …` — the
+  machine refuses it: the engine is in a container without capabilities (the
+  compose install — the mechanism there is `landlock`), has no user
+  namespaces, or is itself inside gVisor. Setting the mechanism back to
+  `landlock` and restarting is the way to get the agents up at once; say that
+  it changes what holds them, and let the user decide.
+- `! the engine itself runs inside a gVisor sandbox: …` — the engine's pod or
+  container is run by gVisor (a Kubernetes `RuntimeClass`). The node is
+  protected from the pod; inside it there is no Landlock, so no agent's
+  process is confined and conversations are not kept apart, whatever the
+  levels say. Not something a setting here fixes
+  (`$IMPI_ROOT/docs/gvisor.md`, "Kubernetes").
 - `receiver secret missing (INTEGRATIONS_SECRET)` — the engine mints one on its
   next start; slash commands are then re-registered under the URL health prints.
 - `connections: gitlab (agents: all) — register https://…/oauth/callback …`

@@ -51,7 +51,9 @@ skills are handed over by path.
 
 A confined process is started through the launcher instead —
 `python -I -S <crucible>/confinement/launcher.py --readable … --writable …
--- pi …` — which applies the Landlock rules and then becomes `pi`. What the
+-- pi …` — which applies the Landlock rules and then becomes `pi` (under the
+gVisor mechanism the launcher is `gvisor_launcher.py`, which starts `pi` in a
+sandbox and stays as its parent; [gvisor.md](gvisor.md)). What the
 runtime adds to the application's scope: the system paths, where `pi` and
 node are installed, the profile, skills and extensions, files the environment
 points at, its memory for this conversation; its agent directory

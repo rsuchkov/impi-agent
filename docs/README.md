@@ -33,6 +33,10 @@ people. Keep them accurate to the code.
   not: the five boundaries, where data and credentials go and for how long,
   what an agent with a shell can reach in each deployment shape, the hardening
   checklist, and the known limits.
+- **[gvisor.md](gvisor.md)** — the other confinement mechanism: a gVisor
+  sandbox per runtime process instead of Landlock rules — what it adds, what
+  it costs, where it does not start, and what gVisor around a whole
+  Kubernetes pod does and does not keep apart.
 - **[browsing.md](browsing.md)** — a real browser the agents drive: what the
   empty profile and the separate network buy, what the tool's own checks do not,
   the limits (no downloads, one browser shared by every agent), and how to turn

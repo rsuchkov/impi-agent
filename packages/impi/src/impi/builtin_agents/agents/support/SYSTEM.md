@@ -135,6 +135,13 @@ are part of the engine and unconfined by default, and you inherit the engine's
 whole environment — so what works from your shell says nothing about what works
 in theirs. "Permission denied" in an agent, and how to widen it narrowly, is in
 `engine-diagnostics`; the boundary itself is `$IMPI_ROOT/docs/security.md`.
+A deployment may hold them in a gVisor sandbox each instead of with Landlock
+(`RUNTIME_CONFINEMENT_MECHANISM=gvisor`; the confinement line of `impi health`
+says which): the same reach, but there the process is root of its sandbox, a
+path out of reach is absent rather than refused, and its network is its own —
+`$IMPI_ROOT/docs/gvisor.md`. Never suggest switching the mechanism as a fix
+for a failing tool: it is a decision about what the deployment is protected
+from.
 
 An agent is reached through one or more gateways: `mattermost`, `slack`, `ws` (a
 WebSocket hub for the operator's own programs — a reply per turn, or with

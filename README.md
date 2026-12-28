@@ -214,6 +214,7 @@ To add your own agent (its profile, tools, and personality), see
 - [docs/secrets.md](docs/secrets.md) — credentials an agent can use but never read.
 - [docs/connections.md](docs/connections.md) — people's own accounts at an OAuth provider, for tools acting as them.
 - [docs/security.md](docs/security.md) — the boundaries, where data and credentials go, the hardening checklist ([SECURITY.md](SECURITY.md): reporting a vulnerability).
+- [docs/gvisor.md](docs/gvisor.md) — a gVisor sandbox per runtime process instead of Landlock rules, and gVisor around a Kubernetes pod.
 - [docs/browsing.md](docs/browsing.md) — a real browser the agents drive, and what isolates it.
 - [docs/agent-containers.md](docs/agent-containers.md) — a container per agent, and what that isolates.
 - [docs/tool-trace.md](docs/tool-trace.md) — the progress message a turn running tools shows, and the button that lists the calls afterwards.

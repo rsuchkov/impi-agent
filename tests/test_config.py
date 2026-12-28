@@ -258,6 +258,30 @@ def test_runtime_confinement_defaults_to_conversation_and_refuses_anything_else(
         _settings(runtime_confinement="strict")
 
 
+def test_the_mechanism_is_landlock_unless_gvisor_is_named(tmp_path: Path) -> None:
+    from crucible.confinement import GVisor, Landlock
+
+    assert isinstance(_settings().confinement_mechanism(), Landlock)
+    chosen = _settings(
+        runtime_confinement_mechanism="gvisor", data_dir=str(tmp_path / "data"),
+        runtime_gvisor_bin="/opt/gvisor/runsc", runtime_gvisor_platform="kvm",
+        runtime_gvisor_network="host", runtime_gvisor_dns="10.0.0.2, 1.1.1.1",
+    ).confinement_mechanism()
+    assert chosen == GVisor(
+        work_dir=(tmp_path / "data" / "sandboxes").resolve(), program="/opt/gvisor/runsc",
+        platform="kvm", network="host", dns=("10.0.0.2", "1.1.1.1"),
+    )
+    with pytest.raises(ValidationError, match="RUNTIME_CONFINEMENT_MECHANISM"):
+        _settings(runtime_confinement_mechanism="bubblewrap")
+    with pytest.raises(ValidationError, match="RUNTIME_GVISOR_NETWORK"):
+        _settings(runtime_gvisor_network="none")
+    # What goes into every sandbox's resolver file is checked where it is set:
+    # a sandbox would start with it, and resolve nothing.
+    for wrong in ("dns.example.com", "10.0.0.2;1.1.1.1", "::1", "127.0.0.53"):
+        with pytest.raises(ValidationError, match="RUNTIME_GVISOR_DNS"):
+            _settings(runtime_gvisor_dns=wrong)
+
+
 def test_confinement_for_reads_the_per_agent_key(monkeypatch) -> None:
     monkeypatch.delenv("AGENTS_CONFINEMENT__MY_AGENT", raising=False)
     assert _no_dotenv().confinement_for("my-agent") is None

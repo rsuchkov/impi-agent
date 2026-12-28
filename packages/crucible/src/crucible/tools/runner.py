@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from crucible.approvals.ports import AllowedWith, NotAsked, ToolApproving
+from crucible.confinement import Mechanism
 from crucible.ports.agent.confirmation import (
     BuiltinCall,
     BuiltinConfirmation,
@@ -217,6 +218,7 @@ class ToolRunner:
         tool_configs: Mapping[str, Any] | None = None,  # tool name -> its config
         interaction_svc: InteractionService | None = None,
         file_svc: FileService | None = None,
+        confinement_mechanism: Mechanism | None = None,
         reader_svc: MessageReader | None = None,
         task_svc: TaskService | None = None,
         delegation_svc: DelegationService | None = None,
@@ -259,6 +261,7 @@ class ToolRunner:
         self._tool_configs = tool_configs or {}
         self._interaction_svc = interaction_svc
         self._file_svc = file_svc
+        self._confinement_mechanism = confinement_mechanism
         self._reader_svc = reader_svc
         self._task_svc = task_svc
         self._delegation_svc = delegation_svc
@@ -472,6 +475,7 @@ class ToolRunner:
             runtime_session_id=runtime_session_id,
             interaction_svc=self._interaction_svc,
             file_svc=self._file_svc,
+            confinement_mechanism=self._confinement_mechanism,
             reader_svc=self._reader_svc,
             task_svc=self._task_svc,
             delegation_svc=self._delegation_svc,

@@ -33,6 +33,7 @@ from crucible.config import (
     RUNTIME_CODEX,
     RUNTIME_PI,
 )
+from crucible.confinement import Mechanism
 from crucible.gateways import GatewayConfig
 from crucible.ports.agent import AgentProfile, AgentSpec
 from crucible.ports.agent.confinement import ProcessScopes
@@ -401,6 +402,7 @@ def build_runtime(
     builtin_confirmation: BuiltinConfirmation | None,
     hosts: HostRouter,
     scopes: ProcessScopes,
+    mechanism: Mechanism | None = None,
     runtime_of: Callable[[str], str | None],
     profile_of: Callable[[str], AgentProfile | None],
 ) -> RuntimeRouter:
@@ -435,6 +437,7 @@ def build_runtime(
             extra_env=build_model_env(settings),
             inherit=settings.runtime_env_names(),
             scopes=scopes,
+            mechanism=mechanism,
             version=__version__,
             pool=pool,
             profile_of=profile_of,
@@ -591,8 +594,12 @@ def build_agent_hosts(
     settings: ImpiSettings,
     specs: Sequence[AgentSpec],
     files_dir_for: Callable[[str], Path] | None = None,
+    *,
+    mechanism: Mechanism | None = None,
 ) -> HostRouter:
-    """Where each agent's runtime runs.
+    """Where each agent's runtime runs, and what holds a process the engine
+    itself starts to its scope (``mechanism``; a container's own host holds
+    its processes with Landlock).
 
     The default is a child process of this one — what a deployment that has not
     turned the axis on keeps doing, and what the engine falls back to for any
@@ -603,7 +610,7 @@ def build_agent_hosts(
     to start it (``in_container``) rather than run it in the engine as if it
     had none — the other agents start all the same.
     """
-    router = HostRouter(LocalHost(program=settings.pi_bin))
+    router = HostRouter(LocalHost(program=settings.pi_bin, mechanism=mechanism))
     if not settings.agent_hosts_enabled:
         return router
     library = settings.resolved_skills_path

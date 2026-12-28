@@ -242,6 +242,9 @@ class AntigravityAdapter:
     def fixed_environment(self, home: Path) -> dict[str, str]:
         return {USER_HOME_ENV: str(home)}
 
+    def environment_as_root(self) -> dict[str, str]:
+        return {}
+
     def refusals(self, spec: AgentSpec) -> list[str]:
         found = [
             f"runtime.tools {name!r} has no tool on this runtime: {NO_TOOL_FOR[name]}"

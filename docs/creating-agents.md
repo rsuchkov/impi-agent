@@ -682,7 +682,7 @@ their own agent — and not for an agent many people talk to.
   a write into the runtime's own home and the refusal of a write that names
   no file. The runtime runs its built-ins without a permission request, so
   the engine is never asked; only the process's confinement still holds
-  (Landlock — and at `confinement: off`, nothing). The allowlist of
+  (Landlock, or the gVisor sandbox — and at `confinement: off`, nothing). The allowlist of
   built-ins (`runtime.tools`) holds where the runtime is started with only
   those: a `claude` session has only the built-ins `runtime.tools` names, in
   every mode. On `codex` it does not hold for writes: Codex's patch tool is

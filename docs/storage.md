@@ -62,6 +62,11 @@ for Codex (`.agents/skills/`), each rebuilt whenever a process starts — the
 engine's to write, the process's to read. A pi agent has neither: pi's own files are the
 deployment's one `~/.pi/agent` (the login) and the conversation memory above.
 
+Under [the gVisor mechanism](gvisor.md) `{DATA_DIR}/sandboxes/` (0700) holds
+a directory per running sandbox — its description, with the process's
+environment in it — removed when the process ends, or by the next sandbox to
+start after a launcher was killed. Nothing there is worth backing up.
+
 **On disk, both are the owner's alone.** The SQLite file (with its write-ahead
 log, and the copy left beside it when an earlier version's file is adopted) is created 0600, the runtime's session directories 0700, the tool
 manifests 0600 (an agent's, and a conversation's own when it is entitled to

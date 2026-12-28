@@ -17,7 +17,10 @@ unchanged and unaware. By default, wherever it runs, it runs confined: under Lan
 rules that leave it its own conversation's memory and files, its profile and
 skills, and nothing of other conversations, other agents or the engine
 (`crucible.confinement`, the `ProcessScopes` port, `RUNTIME_CONFINEMENT`; see
-[security.md](security.md)).
+[security.md](security.md)). What holds it there is a mechanism, one for the
+deployment: Landlock, or a gVisor sandbox per process
+(`RUNTIME_CONFINEMENT_MECHANISM`, [gvisor.md](gvisor.md)) — the same scope,
+turned into a different command line.
 
 Five packages, in a uv workspace:
 

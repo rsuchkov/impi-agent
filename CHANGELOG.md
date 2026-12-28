@@ -6,7 +6,72 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **A gVisor sandbox per runtime process, as the other confinement
+  mechanism.** `RUNTIME_CONFINEMENT_MECHANISM=gvisor` (the default stays
+  `landlock`) starts every confined process — pi, a `claude`, `codex` or
+  `antigravity` agent, the `run_python` worker — in a sandbox of its own with
+  `runsc`: the same paths the level gives it, mounted into an otherwise empty
+  root, behind a kernel that is gVisor's and not the machine's. Another
+  conversation's files, another process and the engine's configuration are
+  not refused there but absent. For an engine on a machine or VM of its own
+  where people you do not trust can make an agent run code; the compose
+  install's containers hold no capability and no sandbox starts in them, so
+  the mechanism there stays Landlock. The new [gvisor.md](docs/gvisor.md)
+  says what it adds, what it costs (on the one machine it was measured on,
+  file operations and process starts several times slower and about 55 MB a
+  sandbox), where it does not work and what was not tried: a whole turn with
+  a real login ran under it on pi only.
+- **gVisor is never fallen back from.** Where no sandbox starts — `runsc`
+  missing or older than release 20261130, no `passt`, a machine that refuses
+  it — a confined agent's process is not started; the confinement line at
+  startup and in `impi health` says why, as a failure, and is the result of
+  starting a sandbox rather than of finding the program. A process the
+  launcher refuses says so on its stderr as `confinement: …` and ends with
+  status 126; `runsc` is started by the absolute path the engine found it at,
+  never looked for from a process's working directory.
+- **A sandboxed process has a network of its own**
+  (`RUNTIME_GVISOR_NETWORK=sandbox`, through `passt`): the internet on every
+  port, and of this machine only loopback ports carried in — those of the
+  services its environment points it at by a loopback URL (the tool server,
+  the broker, a browser), `RUNTIME_NETWORK_PORTS` and the ports its profile
+  names — so a database or a hub on the machine is out of reach unless its
+  port is one of those. `host` is the machine's network as it is, with a
+  warning. `RUNTIME_GVISOR_BIN`, `RUNTIME_GVISOR_PLATFORM` and
+  `RUNTIME_GVISOR_DNS` name the program, how it intercepts system calls and
+  the resolvers a sandbox is given. A running sandbox's description is kept
+  under `{DATA_DIR}/sandboxes`, the engine user's alone, and removed with its
+  process.
+- **Inside a sandbox the process is its root** (user 0 with no capability;
+  its files are the engine's user's on the machine). Claude Code, which
+  refuses its ask-nothing mode to a root, is told it is sandboxed
+  (`IS_SANDBOX=1`); pi's account directory is the sandbox's own with the
+  machine's files mounted read-only, so the lock pi takes there is private to
+  the sandbox.
+- **An engine that itself runs inside gVisor says so** — at startup and in
+  `impi health`: around a whole pod (a Kubernetes `RuntimeClass`) gVisor
+  protects the node, and inside it there is no Landlock, so nothing keeps one
+  conversation's process from another's. gvisor.md says which arrangement
+  holds what on Kubernetes.
+- For an application on crucible: `crucible.confinement` gains `Landlock`,
+  `GVisor`, `MechanismUnavailable` and `confined_command(…, mechanism=)`;
+  `Settings.confinement_mechanism()` builds the one the settings name, taken
+  by `PiRuntime(mechanism=)` (or `LocalHost(mechanism=)` under `hosts=` of
+  your own), `AcpRuntime(mechanism=)` and
+  `ToolWiring.build_runner(confinement_mechanism=)`;
+  `mechanism.check_available()` starts a sandbox and raises where none
+  starts. `ProcessScope` gains `loopback_ports`, the ports of this machine's
+  loopback a process is to reach, which `runtime_scope` adds to from the
+  loopback URLs in the process's environment. Nothing changes for one that
+  passes no mechanism.
+
+**Breaks:**
+
+- **An ACP `Adapter` of an application's own needs one more method**,
+  `environment_as_root()`: what its program must be told to run as the root
+  of a sandbox, `{}` where being root makes no difference to it. Without it
+  the adapter no longer satisfies the `Adapter` protocol, and its process
+  fails to start under the gVisor mechanism. The three bundled adapters have
+  it.
 
 ## v0.76.1 — 2026-12-27
 

@@ -434,7 +434,14 @@ async def test_a_call_abandoned_while_waiting_cannot_be_approved_later(tmp_path:
         assert rig.poster.updated[-1].card.verdict == "withdrawn"
         assert rig.approvals.resolve(token, ANSWER_ONCE, CLICKER).name == "NOT_MINE"
         assert rig.tool.ran == 0
-        assert [row.decision for row in await rig.store.list_audit()] == ["abandoned"]
+        # Written after the card is drawn withdrawn: waited for, not assumed.
+        audit = await rig.store.list_audit()
+        for _ in range(400):
+            if audit:
+                break
+            await asyncio.sleep(0.005)
+            audit = await rig.store.list_audit()
+        assert [row.decision for row in audit] == ["abandoned"]
     finally:
         await _close(rig)
 

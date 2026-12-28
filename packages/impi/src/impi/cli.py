@@ -27,7 +27,7 @@ from pydantic import ValidationError
 
 from crucible import sessions_cli
 from crucible.config import RUNTIME_KINDS, RUNTIME_PI
-from crucible.confinement import NET_ABI, landlock_abi
+from crucible.confinement import NET_ABI, GVisor, inside_gvisor, landlock_abi
 from crucible.connections import (
     Connections,
     ConnectionsError,
@@ -82,9 +82,12 @@ from impi.agent_containers import RenderError, sync
 from impi.config import ImpiSettings, load_settings
 from impi.connections import build_connections, user_of
 from impi.deployment_report import (
+    INSIDE_GVISOR_WARNING,
+    GVisorState,
     agents_dir_extensions,
     confinement_report,
     connections_report,
+    gvisor_network_line,
     needs_receiver,
     network_line,
     select_specs,
@@ -1135,15 +1138,29 @@ def _cmd_health(args: argparse.Namespace) -> int:
             network_ports=settings.confined_network_ports(),
         )
         abi = landlock_abi()
+        mechanism = settings.confinement_mechanism()
+        gvisor = GVisorState.of(mechanism) if isinstance(mechanism, GVisor) else None
         line, shared_warning = confinement_report(
             specs, configs, engine_names, level_for=scopes.level_for, abi=abi,
-            in_process=lambda name: not settings.agent_host_for(name)[0],
+            in_process=lambda name: not settings.agent_host_for(name)[0], gvisor=gvisor,
         )
-        (_ok if abi else _warn)(line)
+        if gvisor is not None and gvisor.refusal is not None:
+            _fail(line)
+            failures += 1
+        else:
+            (_ok if abi or gvisor is not None else _warn)(line)
         if shared_warning:
             _warn(shared_warning)
-        network = network_line(settings.confined_network_ports(), abi)
-        (_warn if 0 < abi < NET_ABI else _ok)(network)
+        if inside_gvisor():
+            _warn(INSIDE_GVISOR_WARNING)
+        if gvisor is not None:
+            if gvisor.refusal is None:  # no sandbox, no network of one to describe
+                (_ok if gvisor.own_network else _warn)(
+                    gvisor_network_line(gvisor, settings.confined_network_ports())
+                )
+        else:
+            network = network_line(settings.confined_network_ports(), abi)
+            (_warn if 0 < abi < NET_ABI else _ok)(network)
         shared = shared_dirs_line(specs, settings.resolved_shared_dirs_root)
         if shared:
             _ok(shared)

@@ -13,6 +13,7 @@ from typing import Any, ClassVar, Protocol, runtime_checkable
 
 from pydantic_settings import BaseSettings
 
+from crucible.confinement import Mechanism
 from crucible.ports.attachments import ReceivedFiles
 from crucible.ports.chat.admin import ChatAdmin
 from crucible.ports.chat.directory import AgentDirectory
@@ -190,6 +191,9 @@ class ToolContext:
     # the digest of what was shown), for the call that follows to hold itself
     # to: one context serves a call's preview and its execution.
     previewed: dict[str, str] = field(default_factory=dict)
+    # What holds a process a tool starts to its scope (None = Landlock, where
+    # the kernel has it).
+    confinement_mechanism: Mechanism | None = None
 
     def require_connections(self) -> ConnectionAccess:
         """The person's connected accounts, or a ToolError when there are none to

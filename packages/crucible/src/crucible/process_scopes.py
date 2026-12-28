@@ -141,6 +141,9 @@ class AgentProcessScopes:
             writable.append(Path(cwd).expanduser().resolve())
         env = {"TMPDIR": str(tmp), "HOME": str(home)}
         ports: list[int] = list(self._network_ports)
+        # What the profile names is on this machine for a process with a
+        # network of its own, whether or not the deployment restricts ports.
+        own_ports: tuple[int, ...] = tuple(spec.network_ports) if spec is not None else ()
         if spec is not None:
             readable.append(spec.profile_dir)
             readable += spec.confinement_readable
@@ -166,7 +169,10 @@ class AgentProcessScopes:
         # its caller is never released, and would keep its scratch for good.
         if level != "agent":
             self._in_use[scratch] = self._in_use.get(scratch, 0) + 1
-        return ProcessScope(readable=tuple(readable), writable=tuple(writable), tcp_ports=tuple(ports), env=env)
+        return ProcessScope(
+            readable=tuple(readable), writable=tuple(writable), tcp_ports=tuple(ports), env=env,
+            loopback_ports=own_ports,
+        )
 
     async def _files_dir(self, agent: str, session_id: str | None, level: ConfinementLevel) -> Path | None:
         if level == "agent":

@@ -171,7 +171,10 @@ help there; declare the path in the agent's profile or change its level
 host kernel with Landlock (Linux 5.13+, with Landlock in the boot's LSM list),
 and a container runtime whose seccomp profile lets the `landlock_*` calls
 through; the confinement line in `impi doctor` says what this host gives.
-Without it the engine warns and the agents run unconfined.
+Without it the engine warns and the agents run unconfined. The other
+mechanism, a gVisor sandbox per process ([gvisor.md](gvisor.md)), is for an
+engine installed on a machine itself: a sandbox does not start inside these
+containers.
 
 An image of your own — a `Dockerfile.include` that installs something which
 writes under its own directory at run time, a JDK's cache — hits the read-only

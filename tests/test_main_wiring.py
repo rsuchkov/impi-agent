@@ -1656,3 +1656,88 @@ def test_the_shared_dirs_line_names_each_directory_and_who_shares_it(tmp_path) -
     assert shared_dirs_line([spec("a", "crm-code", "docs"), spec("b", "crm-code")], Path("/data/shared")) == (
         "shared dirs under /data/shared: crm-code (a, b); docs (a)"
     )
+
+
+def test_the_gvisor_lines_say_what_holds_the_processes_or_that_none_starts() -> None:
+    from impi.deployment_report import (
+        GVisorState,
+        gvisor_confinement_line,
+        gvisor_network_line,
+    )
+
+    levels = {"assistant": "conversation", "builder": "agent", "support": "off", "remote": "conversation", "loose": "off"}
+    in_container = ["remote", "loose"]
+    up = GVisorState(described="gVisor release 20261228, network: sandbox", refusal=None, own_network=True)
+    # An agent at `off` is unconfined wherever it runs: said once, not twice.
+    assert gvisor_confinement_line(levels, up, in_container, abi=7) == (
+        "confinement: gVisor release 20261228, network: sandbox; assistant=conversation, builder=agent; "
+        "unconfined: loose, support; in a container of its own, held by Landlock there: remote"
+    )
+    assert gvisor_confinement_line(levels, up, in_container, abi=0).endswith(
+        "; in a container of its own, unconfined there (this kernel has no Landlock): remote"
+    )
+    down = GVisorState(described="gVisor", refusal="runsc (gVisor) is not installed, or not on PATH", own_network=True)
+    line = gvisor_confinement_line(levels, down, in_container, abi=7)
+    assert "cannot hold a process here — runsc (gVisor) is not installed" in line
+    assert "no confined agent's process the engine starts will start" in line
+    # The one in a container of its own still starts, and the line says so.
+    assert line.endswith("; in a container of its own, held by Landlock there: remote")
+    assert gvisor_network_line(up, (443, 80)) == (
+        "network: a sandboxed process has a network of its own — the internet, and of this machine only "
+        "these on its loopback: the services the process's environment points it at, tcp ports 443, 80 "
+        "and the ports its profile names"
+    )
+    host = GVisorState(described="gVisor", refusal=None, own_network=False)
+    assert gvisor_network_line(host, (443,)).startswith("network: not restricted — RUNTIME_GVISOR_NETWORK=host")
+
+
+def test_the_state_of_gvisor_is_what_starting_a_sandbox_said(tmp_path: Path) -> None:
+    from crucible.confinement import GVisor
+    from impi.deployment_report import GVisorState
+
+    state = GVisorState.of(GVisor(work_dir=tmp_path / "sandboxes", program=str(tmp_path / "no-runsc"), network="host"))
+    assert state.refusal is not None and "is not installed" in state.refusal
+    assert state.own_network is False and state.described == "gVisor, network: host"
+
+
+def test_under_gvisor_an_agent_with_a_shell_shares_a_process_space_only_when_it_is_off() -> None:
+    from crucible.ports.agent import AgentSpec
+    from impi.deployment_report import GVisorState, confinement_report
+
+    def spec(name: str) -> AgentSpec:
+        return AgentSpec(name=name, display_name=name, role="r", description="", profile_dir=Path("x"), tools=("bash",))
+
+    specs = [spec("alpha"), spec("beta")]
+    configs = {"alpha": object(), "beta": object()}
+    levels = {"alpha": "conversation", "beta": "off"}
+    state = GVisorState(described="gVisor release 20261228, network: sandbox", refusal=None, own_network=True)
+    line, warning = confinement_report(
+        specs, configs, set(), level_for=levels.__getitem__, abi=0, in_process=lambda name: True, gvisor=state,  # type: ignore[arg-type]
+    )
+    # No Landlock on this kernel, and it does not matter: the sandbox holds alpha.
+    assert "alpha=conversation" in line and "unconfined: beta" in line
+    assert warning is not None and "beta" in warning and "alpha" not in warning
+
+
+def test_with_gvisor_chosen_every_place_that_starts_a_process_is_given_it(tmp_path: Path, monkeypatch) -> None:
+    """One mechanism, built once from the settings, reaches pi's host, every
+    other runtime's driver and the tool runner: left out anywhere, processes
+    there would run under Landlock while the startup line said gVisor."""
+    from crucible.confinement import GVisor
+
+    monkeypatch.setattr(GVisor, "check_available", lambda self: None)  # no runsc here: the wiring is what is asked
+    settings = _settings(tmp_path).model_copy(
+        update={"runtime_confinement_mechanism": "gvisor", "runtime_gvisor_bin": "/opt/gvisor/runsc"}
+    )
+    app = build_app(settings)
+    try:
+        expected = settings.confinement_mechanism()
+        assert isinstance(expected, GVisor) and expected.work_dir == (tmp_path / "data" / "sandboxes").resolve()
+        router = app.runtime
+        drivers = router._drivers  # type: ignore[attr-defined]
+        assert drivers["pi"]._hosts._default._mechanism == expected
+        others = [driver for kind, driver in drivers.items() if kind != "pi"]
+        assert others and all(driver._mechanism == expected for driver in others)
+        assert app.tool_runner is not None and app.tool_runner._confinement_mechanism == expected
+    finally:
+        asyncio.run(app.sessions.close())  # type: ignore[attr-defined]

@@ -35,8 +35,11 @@ import asyncio
 import contextlib
 import json
 import logging
+import shutil
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, ClassVar
 
 from pydantic import PositiveFloat, PositiveInt
@@ -50,13 +53,14 @@ from pydantic_monty import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from crucible.confinement import landlock_abi
+from crucible.confinement import Mechanism, landlock_abi
 from crucible.ports.stash import StashError
 from crucible.python_worker import (
     CONFINED_WORKER,
     WorkerMissing,
     installed_command,
     worker_binary,
+    worker_command_file,
 )
 from crucible.tools.base import NestedCalls, Tool, ToolContext, ToolError, Untrusted
 from crucible.tools.registry import tool
@@ -230,9 +234,10 @@ class _Workers:
     def __init__(self) -> None:
         self._pool: AsyncMonty | None = None
         self._lock = asyncio.Lock()
+        self._command_dir: str | None = None
         self.confined = False
 
-    async def pool(self, settings: RunPythonSettings) -> AsyncMonty:
+    async def pool(self, settings: RunPythonSettings, mechanism: Mechanism | None = None) -> AsyncMonty:
         async with self._lock:
             if self._pool is None:
                 try:
@@ -240,7 +245,14 @@ class _Workers:
                 except WorkerMissing as exc:
                     raise ToolError(str(exc)) from exc
                 confined_worker = installed_command(CONFINED_WORKER)
-                if landlock_abi() and confined_worker is not None:
+                if mechanism is not None and mechanism.fails_closed:
+                    # Held by the mechanism or not run: a worker it cannot
+                    # hold fails the program rather than run it outside. The
+                    # command line is this process's own file, gone with it.
+                    self._command_dir = tempfile.mkdtemp(prefix="crucible-worker-")
+                    binary = worker_command_file(mechanism, binary, Path(self._command_dir))
+                    self.confined = True
+                elif landlock_abi() and confined_worker is not None:
                     binary, self.confined = confined_worker, True
                 else:
                     logger.warning(
@@ -266,6 +278,9 @@ class _Workers:
             if pool is not None:
                 with contextlib.suppress(Exception):
                     await pool.__aexit__(None, None, None)
+            if self._command_dir is not None:
+                shutil.rmtree(self._command_dir, ignore_errors=True)
+                self._command_dir = None
 
 
 @tool
@@ -334,7 +349,7 @@ class RunPython(Tool):
             # interpreter's backstop.
             "max_suspensions": settings.max_calls * 2 + 1000,
         }
-        pool = await self._workers.pool(settings)
+        pool = await self._workers.pool(settings, ctx.confinement_mechanism)
         try:
             async with asyncio.timeout(settings.timeout_s), pool.checkout(
                 limits=limits, type_check=settings.type_check, type_check_stubs=_STUBS,
