@@ -104,7 +104,7 @@ duplicate architecture here.
 - **Runtime-neutral core.** Everything in `crucible` is neutral unless it is
   a runtime's driver or the settings boundary: `runtimes/pi/`, `runtimes/acp/`
   (Claude Code and Codex through their ACP adapters, Antigravity, and any program speaking
-  the protocol), and the knobs in `config.py` that name the runtimes (`pi_bin`,
+  the protocol), and the knobs in `config/runtime.py` that name the runtimes (`pi_bin`,
   `claude_acp_bin`, `codex_acp_bin`, `antigravity_bin`, the `RUNTIME_*` words). What the drivers
   share — the session pool, a turn's limits, where a conversation's memory
   lives, a process's environment and scope — is `runtimes/common/`, neutral
@@ -260,7 +260,8 @@ Create a bot account, copy its token, and put it in `.env`. See
   `npm i -g @playwright/cli`. The engine's image installs it; a `make run` on the
   host does not, so an agent that browses would fail there with nothing to point
   at. It also needs a browser to attach to — see [docs/browsing.md](docs/browsing.md).
-- Configuration is pydantic-settings (`packages/*/src/*/config.py`); secrets live in
+- Configuration is pydantic-settings (`crucible/config/`, a part per topic under
+  one flat `Settings`; an application's own in its `config.py`); secrets live in
   `.env` (git-ignored), templated by `.env.example`. Full reference:
   [docs/configuration.md](docs/configuration.md). Settings are flat fields,
   validated as they load. Families of keys are the exception, read by a method:

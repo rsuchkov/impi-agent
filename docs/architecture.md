@@ -291,7 +291,7 @@ profile reaches `AgentSpec.runtime`, and the composition root routes by it —
 turns by the profile's type, memory questions by the agent — over one session
 pool, so the deployment's bounds on live sessions are the machine's, not each
 runtime's. The library knows the words only at its settings boundary
-(`config.py`); nothing else of it names a runtime.
+(`config/runtime.py`); nothing else of it names a runtime.
 
 - A conversation maps to a **session id** `"<agent>--<conversation_id>"` (chosen
   by the session store). `PiRuntime.run_stateful` has the pool take or create

@@ -11,7 +11,7 @@
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 
-// The engine's TOOL_CALL_DEADLINE_S (crucible/config.py), which a card's
+// The engine's TOOL_CALL_DEADLINE_S (crucible/config/tools.py), which a card's
 // window must end well before; the two move together.
 export const CALL_DEADLINE_MS = 300_000;
 

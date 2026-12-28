@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from crucible.config import Settings, _detect_lan_ip
+from crucible.config import Settings
+from crucible.config.tools import detect_lan_ip
 from crucible.ports.agent.runtime import Deltas
 from impi.config import ImpiSettings
 
@@ -44,7 +45,7 @@ def test_endpoint_urls_join_safely() -> None:
 
 
 def test_detect_lan_ip_returns_a_host() -> None:
-    ip = _detect_lan_ip()
+    ip = detect_lan_ip()
     assert isinstance(ip, str) and ip  # a real IP, or the fallback host
 
 
@@ -449,7 +450,7 @@ def test_the_shared_dirs_root_defaults_under_the_data_dir() -> None:
 
 
 def test_the_grant_ceiling_by_gateway_is_read_as_pairs(tmp_path) -> None:
-    from crucible.config import _seconds_by_gateway
+    from crucible.config.tools import _seconds_by_gateway
 
     assert _seconds_by_gateway("") == {}
     assert _seconds_by_gateway("slack=900, MCP=0,") == {"slack": 900, "mcp": 0}
@@ -517,3 +518,26 @@ def test_the_default_runtime_is_one_of_the_runtimes_there_are(tmp_path: Path) ->
     fields = type(settings).model_fields
     assert fields["claude_acp_bin"].default == "claude-agent-acp" and fields["pi_bin"].default == "pi"
     assert fields["codex_acp_bin"].default == "codex-acp" and fields["antigravity_bin"].default == "agy"
+
+
+def test_no_two_parts_of_the_settings_give_anything_the_same_name() -> None:
+    """Settings is its parts together. A field, a validator or a method named
+    in two of them would be one of the two — the other dropped without a word
+    by the class and by every linter, each of which sees one part at a time."""
+    from crucible.config.base import SettingsPart
+
+    parts = [part for part in Settings.__mro__ if issubclass(part, SettingsPart) and part is not Settings]
+    assert len(parts) == 6 and parts[-1] is SettingsPart
+
+    def own(part: type) -> set[str]:
+        names = set(vars(part)) | set(vars(part).get("__annotations__", {}))
+        return {name for name in names if not (name.startswith("__") and name.endswith("__"))} - {
+            "model_config", "_abc_impl",
+        }
+
+    seen: dict[str, str] = {}
+    for part in parts:
+        for name in sorted(own(part)):
+            assert name not in seen, f"{name} is in {seen[name]} and in {part.__name__}"
+            seen[name] = part.__name__
+    assert {"runtime_confinement", "gateway", "tool_enabled", "scheduler_enabled", "db_url", "data_dir"} <= set(seen)

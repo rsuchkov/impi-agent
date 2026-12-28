@@ -34,7 +34,7 @@ Cite `file:line` for every finding and say what the text should say instead.
      path shapes, changed defaults, refused input that used to be accepted, a
      file or volume that moved, a command that must now be re-run.
 2. **Settings ↔ docs ↔ `.env.example`.** Every settings field added or changed
-   (`crucible/config.py`, `impi/config.py`, `ward/config.py`) appears in
+   (`crucible/config/`, `impi/config.py`, `ward/config.py`) appears in
    `docs/configuration.md` with the right default, and — if an operator would
    set it — in `.env.example`. Nothing documented there has disappeared from the
    code.

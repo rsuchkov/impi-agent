@@ -158,7 +158,7 @@ Two drivers implement `AgentRuntime` (`crucible.runtimes.pi`,
 a profile's `runtime.kind` reaches `AgentSpec.runtime`, and the composition
 root routes by it — one `SessionPool` shared by both, turns by the profile's
 type, memory questions by the agent (`impi/runtimes.py` is the reference).
-The library knows the words only at its settings boundary (`config.py`); an
+The library knows the words only at its settings boundary (`config/runtime.py`); an
 app depends on the `AgentRuntime` port and names a driver in its root alone.
 
 ## Status

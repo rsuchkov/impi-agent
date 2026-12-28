@@ -87,6 +87,21 @@ forbidden_modules = ["impi", "runtime_relay", "ward", "wardline"]
 # Both ways. The engine not being able to reach ward is the code saying what the
 # deployment says: the credential, and the deciding that guards it, are not the
 # engine's to hold — and cannot quietly become the engine's again.
+# The settings are one class put together from a part per topic
+# (crucible.config). A part reads its own fields and the base's: one that
+# imported another would be reading a second topic's settings, and the split
+# would say nothing any more.
+[[tool.importlinter.contracts]]
+name = "The parts of the settings do not lean on each other"
+type = "independence"
+modules = [
+    "crucible.config.runtime",
+    "crucible.config.gateways",
+    "crucible.config.tools",
+    "crucible.config.scheduler",
+    "crucible.config.storage",
+]
+
 [[tool.importlinter.contracts]]
 name = "The two applications are strangers"
 type = "independence"

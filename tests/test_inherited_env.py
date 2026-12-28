@@ -9,7 +9,7 @@ import pytest
 from crucible.config import Settings
 from crucible.ports.agent.inherited_env import RESERVED_PREFIXES, check_inherited_env
 
-CONFIG = Path(__file__).resolve().parent.parent / "packages/crucible/src/crucible/config.py"
+CONFIG = Path(__file__).resolve().parent.parent / "packages/crucible/src/crucible/config"
 
 
 @pytest.mark.parametrize("pattern", ["BROWSER_CDP_URL", "MYSERVICE_*", "SLACK_BOT_TOKEN"])
@@ -37,9 +37,10 @@ def test_every_secret_the_settings_hold_is_in_a_reserved_family() -> None:
 
 
 def test_every_per_key_family_the_settings_read_is_reserved() -> None:
-    """The dynamic keys config.py builds (AGENTS_MM_TOKEN__<AGENT>,
+    """The dynamic keys the settings build (AGENTS_MM_TOKEN__<AGENT>,
     HTTP_CALLER_TOKEN__<NAME>, …) are families of their own."""
-    families = set(re.findall(r'"([A-Z][A-Z0-9_]*__)', CONFIG.read_text(encoding="utf-8")))
+    source = "".join(part.read_text(encoding="utf-8") for part in sorted(CONFIG.glob("*.py")))
+    families = set(re.findall(r'"([A-Z][A-Z0-9_]*__)', source))
     families -= {"RUNTIME_ENV__"}  # names, not secrets: what is handed over
     assert families
     assert sorted(f for f in families if not _covered(f)) == []

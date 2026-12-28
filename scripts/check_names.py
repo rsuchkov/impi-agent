@@ -42,7 +42,7 @@ LIBRARY = ROOT / "packages" / "crucible" / "src" / "crucible"
 # pyproject.toml forbid `crucible.runtimes` to the same set, so the two halves
 # of the rule — imports and words — agree.
 RUNTIME_AWARE = (
-    "config.py",  # the settings boundary: the knobs naming each runtime's program, `pi_bin`, `claude_acp_bin`, `codex_acp_bin`, `antigravity_bin`
+    "config/runtime.py",  # the settings boundary — the runtime part of the settings alone: the knobs naming each runtime's program, `pi_bin`, `claude_acp_bin`, `codex_acp_bin`, `antigravity_bin`
     "runtimes/pi",
     "runtimes/acp",
 )

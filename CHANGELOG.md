@@ -63,6 +63,12 @@ when a release is cut, and `impi update` shows the target version's section.
   loopback a process is to reach, which `runtime_scope` adds to from the
   loopback URLs in the process's environment. Nothing changes for one that
   passes no mechanism.
+- For an application on crucible: `crucible.config` is a package now — one
+  `Settings` put together from a part per topic (`runtime`, `gateways`,
+  `tools`, `scheduler`, `storage`), each holding its fields beside their
+  checks. Every public name imports as before, the settings keep their flat
+  names, and a subclass adds its fields as it did; the order in which
+  several mistakes in one configuration are listed may differ.
 
 **Breaks:**
 
