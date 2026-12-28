@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.77.0 — 2026-12-28
+
 - **A gVisor sandbox per runtime process, as the other confinement
   mechanism.** `RUNTIME_CONFINEMENT_MECHANISM=gvisor` (the default stays
   `landlock`) starts every confined process — pi, a `claude`, `codex` or
