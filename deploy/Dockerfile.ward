@@ -23,7 +23,6 @@ WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 \
     PYTHONDONTWRITEBYTECODE=1
 COPY pyproject.toml uv.lock ./
-COPY packages/crucible/pyproject.toml packages/crucible/
 COPY packages/ward/pyproject.toml packages/ward/
 # The broker speaks the same protocol its callers do, so the vocabulary comes
 # along; the two client programs in that package are never run here.
@@ -33,7 +32,6 @@ COPY packages/wardline/pyproject.toml packages/wardline/
 COPY packages/impi/pyproject.toml packages/impi/
 RUN uv sync --frozen --no-dev --no-install-workspace --package ward
 
-COPY packages/crucible/ packages/crucible/
 COPY packages/wardline/ packages/wardline/
 COPY packages/ward/ packages/ward/
 RUN uv sync --frozen --no-dev --package ward

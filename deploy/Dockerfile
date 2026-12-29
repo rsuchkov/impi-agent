@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # impi engine image: Python 3.13 (engine) + Node 22 (the runtimes: pi, and the
 # Claude Code and Codex ACP adapters) + the pi
-# CLI, installed from the workspace sources. Built locally by the installer
+# CLI; the engine installed from the workspace sources, the library it is
+# built on (crucible-kit) from PyPI by the lock. Built locally by the installer
 # (`compose build impi`); context = repo root.
 #
 # Node comes as a binary copy from the official image — both bases are Debian
@@ -131,7 +132,6 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 # Dependency layer first (cached until the lock changes), sources second.
 COPY pyproject.toml uv.lock .python-version ./
-COPY packages/crucible/pyproject.toml packages/crucible/
 COPY packages/impi/pyproject.toml packages/impi/
 # `--extra mongo` brings another inventory backend. A few hundred kilobytes,
 # paid once here so that choosing MongoDB is a setting an operator flips rather
@@ -149,7 +149,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-workspace \
         --package impi --extra mongo --extra postgres --extra mysql --extra connections --extra otel \
         --package wardline
-COPY packages/crucible/ packages/crucible/
+# The pages of the library the engine is built on, for its own support agent
+# ($IMPI_ROOT/docs/crucible): out of the source distribution of the version
+# uv.lock names, checked against the hash the lock holds for it. Before the
+# sources, so that a change to them does not fetch it again.
+COPY deploy/library_pages.py /tmp/library_pages.py
+RUN python3 /tmp/library_pages.py uv.lock crucible-kit docs/crucible \
+    && rm /tmp/library_pages.py
 COPY packages/impi/ packages/impi/
 COPY packages/wardline/ packages/wardline/
 RUN --mount=type=cache,target=/root/.cache/uv \

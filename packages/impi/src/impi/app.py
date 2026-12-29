@@ -141,7 +141,7 @@ from impi.deployment_report import (
 )
 from impi.engine_tools import engine_tool_registry
 from impi.gateways import resolve_gateways
-from impi.profiles import IMPI_ROOT, open_profile_stores
+from impi.profiles import engine_agent_env, open_profile_stores
 from impi.provisioning import ensure_receiver_secret
 from impi.registry import RegistryService
 from impi.runtimes import (
@@ -255,7 +255,7 @@ class App:
     # its heartbeat (alive while it beats) and its client for their hubs.
     heartbeat: ReplicaHeartbeat | None = None
     forwarder: HubForwarder | None = None
-    # Where the engine tells what it did (packages/crucible/docs/telemetry.md); None tells nothing.
+    # Where the engine tells what it did (the library's docs/telemetry.md); None tells nothing.
     telemetry: Telemetry | None = None
     # The trace exporter among the receivers, when TELEMETRY_OTLP_ENDPOINT names
     # a collector: flushed and closed at stop.
@@ -493,12 +493,10 @@ def _build_units(
             tools.enroll(spec, None, gateway=GATEWAY_TRUSTED_DELEGATION)
         if spec.name in engine_names:
             # Engine-owned agents (support) get the agents directory path (their
-            # editable workspace) and the engine source root (read-only) so their
-            # builder tools + SYSTEM.md can locate both.
-            tools.add_env(
-                spec.name,
-                {"AGENTS_PATH": settings.agents_path, "IMPI_ROOT": str(IMPI_ROOT)},
-            )
+            # editable workspace), the engine source root and the library's
+            # installed directory (both read-only) so their builder tools +
+            # SYSTEM.md can locate all three.
+            tools.add_env(spec.name, engine_agent_env(settings.agents_path))
         try:
             profile = profiles.build(spec)
         except ValueError as exc:
@@ -575,7 +573,7 @@ def build_app(settings: ImpiSettings) -> App:
     # that needs one gets a secret minted on its first start.
     receiver_needed = needs_receiver(cfg for cfgs in configs.values() for cfg in cfgs)
     settings = ensure_receiver_secret(settings, needs_receiver=receiver_needed)
-    # Where every event the engine tells goes (packages/crucible/docs/telemetry.md): the log, by
+    # Where every event the engine tells goes (the library's docs/telemetry.md): the log, by
     # default, and an OTLP collector when one is named — both when both are;
     # an application with a receiver of its own passes that instead.
     trace_exporter = _trace_exporter(settings)

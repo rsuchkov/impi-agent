@@ -216,8 +216,8 @@ on a message in that conversation does the same. The slash command still has
 to be declared on the platform like any other (`/stop` on Mattermost, a
 `/stop` command in the Slack app) — the engine answers it, the platform
 delivers it. A service on the ws gateway sends a `cancel` frame, one on the
-http gateway calls `/cancel` ([ws-gateway.md](../packages/crucible/docs/ws-gateway.md),
-[http-gateway.md](../packages/crucible/docs/http-gateway.md)). In Slack's Agents panel the session shows
+http gateway calls `/cancel` ([ws-gateway.md](https://github.com/impi-lab/crucible/blob/main/docs/ws-gateway.md),
+[http-gateway.md](https://github.com/impi-lab/crucible/blob/main/docs/http-gateway.md)). In Slack's Agents panel the session shows
 a working indicator and a native **Stop** button while the agent works
 (`agent_view` in the app's manifest, `SLACK_AGENT_SESSIONS=true`, and
 `DM_REPLIES=thread` for the panel's shape — see
@@ -260,7 +260,7 @@ produced — not "produced if the model remembers to call the right tool".
 Both properties come from the same move: **let your own code handle the
 command** and use the runtime as a one-shot function. This is app-level code —
 `crucible` gives you the pieces, your composition root wires them (see
-[building-an-app.md](../packages/crucible/docs/building-an-app.md)); the engine ships no such handler
+[building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md)); the engine ships no such handler
 itself.
 
 **The pattern.** Register the platform's command with *your* HTTP endpoint (not
@@ -293,7 +293,7 @@ async def summarize_thread(runtime, profile, chat, admin, *,
 Where the four collaborators come from in your composition root: `runtime` is
 the `PiRuntime` you already built, `profile` comes from `build_pi_profile(spec)`,
 and `chat` / `admin` are `handle.chat` / `handle.admin` from
-`GatewayFactory.create` — see [building-an-app.md](../packages/crucible/docs/building-an-app.md) and
+`GatewayFactory.create` — see [building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md) and
 `packages/impi/src/impi/app.py`.
 
 **Why this beats instructing the agent to do it.** Delivery is deterministic:

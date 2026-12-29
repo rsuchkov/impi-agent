@@ -68,7 +68,9 @@ Everything is summarized before anything is written. The full log lands in
 The engine runs as the `impi` compose service built from `deploy/Dockerfile`
 (Python 3.13 + Node 22 + `ripgrep` and `fd` for pi's `grep`/`find` + the `pi` CLI, installed from `deploy/pi/package.json`
 and its lockfile with every dependency pinned by hash and install scripts
-ignored; the base images are pinned by digest). Engine state lives in the
+ignored; the library the engine is built on, `crucible-kit`, from PyPI at the
+version `uv.lock` names, by hash like every other Python dependency; the base
+images are pinned by digest). Engine state lives in the
 `impi-data` volume; pi's home — the model credential — is `~/.impi/pi` on the
 host, so that an agent's container can be handed the one file out of it. With a co-deployed
 Mattermost, the `mattermost` + `db` services join the same compose project and
@@ -133,6 +135,10 @@ is no engine here, so they are dropped from the allowlist and the agent is told
 so. Nor any credential of the deployment:
 chat tokens, tool tokens and the secret broker's variables stay in the
 container, so `secret-exec` on the host answers "not available" whoever asks.
+Nor the library the engine is built on: its source and its pages are inside
+the engine's image, `CRUCIBLE_ROOT` is not set, and the agent is told to read
+them at github.com/impi-lab/crucible under the tag of the version the
+checkout holds `crucible-kit` to — which needs the network.
 The agent on your host is *you*, with whatever `bash` can do as your user, and
 nothing gates its commands but your eyes — a per-command policy is pi's own
 `.pi/agent/pi-permissions.jsonc` in the profile, which works in a terminal.

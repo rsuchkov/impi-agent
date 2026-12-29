@@ -16,15 +16,16 @@ directly: every agent turn is delegated to the external
 
 | Command | What it does |
 |---|---|
-| `make install` | `uv sync` — install the workspace |
+| `make install` | `uv sync --all-extras` — the workspace with every extra, and the library at the version it is held to — then `make library-pages` |
+| `make library-pages` | the pages of that version of the library into `docs/crucible` (ignored by git), from its source distribution, by the hash in `uv.lock` |
+| `make dev-crucible` | put a checkout of the library beside this repository (`../crucible`) in the pinned release's place, editable — then run targets with `UV_NO_SYNC=1`; `make install` returns to the pin |
 | `make run` | run the engine (`python -m impi.main`) |
 | `make run-bg` | run in the background, logging to `data/logs/engine.log` |
 | `make stop` | stop the engine and sweep orphaned `pi` children |
 | `make reload` | hot-reload agent profiles (re-read every `agent.yaml` + `.pi/`) |
-| `make test` | the library's suite (`packages/crucible`: the runtime extensions' `node --test`, needs Node 22.6+, then its pytest), then the applications' under `tests/` — each in parallel, a worker per core |
-| `make test-serial` | the same suites in one process each with `-v`: for chasing a failure, or a test that fails only beside another |
-| `make test-mongo`, `make test-postgres`, `make test-mysql` | the library's store suite against a real server in a throwaway container |
-| `make lint` | the library's lint, then ruff + import-linter (the contracts that name an application) + the facade and test-port checks + pyright for the rest |
+| `make test` | the applications' suite under `tests/`, in parallel, a worker per core |
+| `make test-serial` | the same suite in one process with `-v`: for chasing a failure, or a test that fails only beside another |
+| `make lint` | ruff + import-linter (the contracts that name an application) + the facade and test-port checks + pyright |
 | `make relay-lint` | `go vet` + `gofmt` over the browser relay (skipped without Go) |
 | `make relay-test` | `go test -race` over the browser relay (skipped without Go) |
 | `make installer-lint` | shellcheck + `bash -n` over `install.sh` / `installer/` |
@@ -35,8 +36,8 @@ directly: every agent turn is delegated to the external
 | `make e2e-install UPDATE_FROM=v0.24.0` | install that release, then `impi update` to the newest tag and assert the stack moved |
 
 Three project review commands live in `.claude/commands/`: `/arch-review` (the
-architecture rules of `packages/crucible/AGENTS.md` and what this file adds
-to them, applied to a change), `/docs-review` (docs, changelog,
+library's architecture rules and what this file adds to them, applied to a
+change), `/docs-review` (docs, changelog,
 `.env.example` and the `support` agent against the code) and `/global-review`
 (both, plus a security review and the full e2e install, in one report — run it
 before a release).
@@ -50,14 +51,17 @@ on a machine with no Go toolchain — but not before the image is built.
 
 ## Project structure
 
-A [uv](https://docs.astral.sh/uv/) workspace of five Python packages, plus one
-Go program that lives beside them because it is application code like they are:
+A [uv](https://docs.astral.sh/uv/) workspace of four Python packages, plus one
+Go program that lives beside them because it is application code like they
+are. The library they are built on is not here:
 
-- **`packages/crucible`** — the reusable agent-runtime library (gateways, the
-  runtime drivers, tools, interactivity, storage, and the neutral ports).
-  Application-agnostic, and self-contained: its own `Makefile`, tests, checks,
-  docs, changelog, `AGENTS.md` and licence (MPL-2.0) live in its directory, and
-  it is distributed as `crucible-kit` (imported as `crucible`).
+- **`crucible`** — the reusable agent-runtime library (gateways, the runtime
+  drivers, tools, interactivity, storage, and the neutral ports), in a
+  repository of its own, [impi-lab/crucible](https://github.com/impi-lab/crucible),
+  with its tests, docs, changelog and `AGENTS.md`. It is installed from PyPI
+  as `crucible-kit` (imported as `crucible`), held to one exact version by
+  `[tool.uv] constraint-dependencies` in the root `pyproject.toml`
+  ([The library's version](#the-librarys-version)).
 - **`packages/impi`** — the application: multi-agent wiring, the gateway factory,
   inter-agent tools, and the bundled `support` agent.
 - **`packages/ward`** — the secret broker, a second application on the same
@@ -93,23 +97,61 @@ Alongside the packages (deliberately not intertwined with them):
 - **`installer/`** + **`install.sh`** — the curl|bash TUI installer, the host
   `impi` wrapper, and their bats tests. Bash 3.2 compatible (macOS).
 - **`scripts/release.sh`** — cut a release (bump `VERSION`, tag `vX.Y.Z`, push).
+- **`scripts/check_facades.py`**, **`scripts/check_test_ports.py`** — the
+  library's own checks, copied so this repository's sources and tests are held
+  to the same rules; when the library's change, the copies follow.
 
-See [packages/crucible/docs/architecture.md](packages/crucible/docs/architecture.md) and
-[packages/crucible/README.md](packages/crucible/README.md) for detail — don't
+See the library's [architecture.md](https://github.com/impi-lab/crucible/blob/main/docs/architecture.md) and
+[README.md](https://github.com/impi-lab/crucible/blob/main/README.md) for detail — don't
 duplicate architecture here.
+
+### The library's version
+
+`crucible-kit` is pinned exactly: its major version is 0, so any release may
+break. Taking a new one is a change of its own — the number in
+`constraint-dependencies`, `uv lock`, whatever the applications must change
+to meet it, `make library-pages` (the tests check that the pages the support
+agent is sent to exist in it), the two copied checks in `scripts/` if the
+library's changed, and
+a changelog bullet for what an operator will see of it.
+
+- **A feature that needs the library is two releases.** The library's first:
+  change it in its repository, publish a pre-release there
+  (`scripts/release.sh X.Y.ZrcN`), pin it here, and run this repository's gate
+  and `make e2e-install` on it — the library has no end-to-end run of its
+  own, so this is where its release is proved. Then the library's release,
+  the pin moved to it, and the release here.
+- **Both at once, before anything is published**: `make dev-crucible` puts the
+  neighbouring checkout in the pin's place for tests and lint, whatever its
+  version. The images do not see it — they install what the lock names — so
+  the end-to-end run needs a published version.
+- **The library's pages** are taken from the source distribution of the pinned
+  version, by the hash in `uv.lock`, into `docs/crucible`
+  (`deploy/library_pages.py`): the engine's image does it while it is built,
+  `make install` and `make library-pages` do it in a checkout, where git
+  ignores the directory. The support agent reads them there. What only this
+  repository needs of the library is arranged here like this, not by changing
+  what the library ships to everyone.
+- **A release here is cut on a release of the library.** `scripts/release.sh`
+  refuses while the pin is a pre-release, and refuses a lock in which
+  anything from the index changed during the release itself.
+- **The lock is what ships.** The three images install the library from the
+  lock, hashes checked; the agents' image takes the tool bridge and the
+  confinement launcher out of the same locked release
+  (`deploy/locked_requirement.py`).
 
 ## Development principles
 
 The principles are written down with the library, in
-[packages/crucible/AGENTS.md](packages/crucible/AGENTS.md#development-principles),
+[its AGENTS.md](https://github.com/impi-lab/crucible/blob/main/AGENTS.md#development-principles),
 and hold for every package in this repository — read them there: modularity
 through ports, the runtime-neutral core, the library naming no application,
 no module of nothing but imports, English only in code, `_svc` for service
 instances, sorted imports at the top of the file, names that say what the
 thing does and mean one thing, the names an application imports
-(`packages/crucible/tests/public_names.txt`) kept as a promise. One of them
-is the library's alone: the licence notice at the head of every source file —
-the applications' files carry none.
+(`tests/public_names.txt` there) kept as a promise. One of them is the
+library's alone: the licence notice at the head of every source file — the
+applications' files carry none, but for the two checks copied from it.
 
 What this repository adds to them:
 
@@ -118,45 +160,52 @@ What this repository adds to them:
   application wires them by constructor injection.
 - **The applications are held to the library's boundary from their side.** The
   contracts in the root `pyproject.toml` are the ones that name an
-  application — the library imports none of them, the two applications are
-  strangers, the runtime relay and the secret tool stand alone, a runtime
-  driver is named in one module of `impi`. The library's own layers are held
-  by the contracts in `packages/crucible/pyproject.toml`.
-- **A library name an application starts to import joins the list.**
-  `tests/test_library_names.py` fails until
-  `packages/crucible/tests/public_names.txt` has it.
-- **Boundaries are enforced.** `make lint` runs the library's own lint
-  (`make -C packages/crucible lint`), then ruff, import-linter, the facade and
-  test-port checks (the library's scripts, run over the applications' sources
-  and tests) and pyright for the rest. Keep it green.
+  application — the two applications are strangers, the runtime relay and
+  the secret tool stand alone, a runtime driver is named in one module of
+  `impi`. The library's own layers are held by the contracts in its
+  repository.
+- **A library name an application starts to import should be on the
+  library's list** (`tests/public_names.txt` in its repository), where its
+  own test holds the name in place. Nothing here checks that: a name taken
+  past the list works until the library renames it, and the pin is what
+  keeps that from happening unannounced — add the name there in the same
+  piece of work. The tests here do reach past the list, widely — about a
+  hundred public names in four of every ten test files, and four private ones —
+  for what only a test needs to see; nothing announces a rename of those, and
+  what catches one is pyright (it reads `tests/`) and the suite, on the
+  change that moves the pin.
+- **Boundaries are enforced.** `make lint` runs ruff, import-linter, the
+  facade and test-port checks (the library's scripts, copied into `scripts/`
+  and run over the applications' sources and tests) and pyright. Keep it
+  green.
 
 ## Testing
 
 The rules are the library's — offline, a server on port 0, files under
 `tmp_path`, waiting on a condition instead of wall time, a minute per test:
-[packages/crucible/AGENTS.md](packages/crucible/AGENTS.md#testing).
+[the library's AGENTS.md](https://github.com/impi-lab/crucible/blob/main/AGENTS.md#testing).
 
-There are two suites, and `make test` runs both: the library's under
-`packages/crucible/tests/`, the applications' (`impi`, `ward`, `wardline`,
-`runtime-relay`) under `tests/`. Each has a `tests` package of its own, so
-they are two pytest runs, never one. A test goes where the code it tests
-lives; a test of the library imports no application. What both need — a chat
-platform that records what it was told, connected accounts in memory, an MCP
-server, `free_port()` and `serve_app()` — comes from `crucible.testing`, never
-from the other suite's modules.
+The suite here is the applications' (`impi`, `ward`, `wardline`,
+`runtime-relay`), under `tests/`; the library's own — with its runtime
+extensions' tests and the store against MongoDB, PostgreSQL and MySQL — runs
+in its repository, on every push to its `main` and every pull request. A test goes where the code it tests
+lives: one that tests the library alone belongs there, not here. What both
+suites need — a chat platform that records what it was told, connected
+accounts in memory, an MCP server, `free_port()` and `serve_app()` — comes
+from `crucible.testing`, which the library ships.
 
 ## Commits and changes
 
 - **Commit only when explicitly asked.** Otherwise leave changes in the working tree
   and offer a commit — the maintainer reviews the uncommitted diff.
-- **User-visible changes get a bullet in a changelog** under `Unreleased`
-  (features, fixes, behavior changes — not internal refactors). There are two:
-  `packages/crucible/CHANGELOG.md` for what changed in the library, in the
-  words of someone building on it, and `CHANGELOG.md` here for the
-  applications — which is also what `impi update` shows an operator, so a
-  library change an operator will meet (a setting, a default, a refusal, a
-  break) is told here too, in the operator's words. The release script stamps
-  both and refuses to cut a release while both are empty.
+- **User-visible changes get a bullet in the changelog** under `Unreleased`
+  (features, fixes, behavior changes — not internal refactors). `CHANGELOG.md`
+  here is the applications' — and what `impi update` shows an operator. The
+  library keeps its own, in its repository, in the words of someone building
+  on it; when the version held here moves, what an operator will meet of the
+  new one (a setting, a default, a refusal, a break) is told here, in the
+  operator's words, with the version. The release script refuses to cut a
+  release while `Unreleased` is empty.
 - **Before a MINOR or MAJOR release, review the bundled `support` agent**
   (`packages/impi/src/impi/builtin_agents/agents/support/`) against what is
   shipping: its `agent.yaml` allowlist, `SYSTEM.md`, and every `skills/*/SKILL.md`.
@@ -197,13 +246,13 @@ Create a bot account, copy its token, and put it in `.env`. See
   `npm i -g @playwright/cli`. The engine's image installs it; a `make run` on the
   host does not, so an agent that browses would fail there with nothing to point
   at. It also needs a browser to attach to — see [docs/browsing.md](docs/browsing.md).
-- Configuration is pydantic-settings (`crucible/config/`, a part per topic under
+- Configuration is pydantic-settings (the library's `crucible/config/`, a part per topic under
   one flat `Settings`; an application's own in its `config.py`); secrets live in
   `.env` (git-ignored), templated by `.env.example`. Full reference:
   [docs/configuration.md](docs/configuration.md). Settings are flat fields,
   validated as they load; families of keys are the exception, and the rule
   for them is the library's
-  ([packages/crucible/AGENTS.md](packages/crucible/AGENTS.md#development-principles)).
+  ([its AGENTS.md](https://github.com/impi-lab/crucible/blob/main/AGENTS.md#development-principles)).
   impi adds two families of its own: `CONNECTION_<FIELD>__<NAME>`, because the
   providers a deployment connects are named by the operator, open-ended, and
   each needs several fields — and `MODEL_PROXY_<FIELD>__<PROVIDER>` for the

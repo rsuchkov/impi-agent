@@ -21,14 +21,16 @@ FROM docker.io/library/node:22-bookworm-slim@sha256:43ac6c60b8f89723f746e8a92ce9
 
 # The engine's library, installed where nothing runs it. This image takes two
 # things of it — the tool bridge and the confinement launcher, both files of
-# its package — and takes them out of an installation rather than out of the
-# source tree: what is copied is what the package ships, wherever its sources
-# are kept. No dependency of the library is installed, here or below.
+# its package — and takes them out of an installation of the release the lock
+# names, checked against the lock's hashes: the same version, and the same
+# bytes, as the engine's image runs. No dependency of the library is
+# installed, here or below.
 FROM docker.io/library/python:3.13-slim-bookworm@sha256:5024f48ba9441d4b13a95d3945abc6365538e3a31109833367a1923523c6efed AS crucible
 COPY --from=ghcr.io/astral-sh/uv:0.11@sha256:77280f2f771df71f90786c314fe1bbc1e023feac652969bbf139c280babf2eb7 /uv /uvx /usr/local/bin/
-COPY packages/crucible/ /src/crucible/
+COPY uv.lock deploy/locked_requirement.py /src/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --no-deps --target /opt/crucible /src/crucible
+    python3 /src/locked_requirement.py /src/uv.lock crucible-kit > /src/library.txt \
+    && uv pip install --no-deps --require-hashes --only-binary :all: --target /opt/crucible -r /src/library.txt
 
 FROM docker.io/library/python:3.13-slim-bookworm@sha256:5024f48ba9441d4b13a95d3945abc6365538e3a31109833367a1923523c6efed
 
@@ -102,7 +104,6 @@ ENV UV_COMPILE_BYTECODE=1 \
 COPY pyproject.toml uv.lock .python-version ./
 COPY packages/runtime-relay/pyproject.toml packages/runtime-relay/
 COPY packages/wardline/pyproject.toml packages/wardline/
-COPY packages/crucible/pyproject.toml packages/crucible/
 COPY packages/impi/pyproject.toml packages/impi/
 COPY packages/ward/pyproject.toml packages/ward/
 RUN --mount=type=cache,target=/root/.cache/uv \

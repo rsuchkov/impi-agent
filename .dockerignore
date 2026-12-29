@@ -8,10 +8,6 @@
 !.python-version
 !packages
 packages/**/__pycache__
-# The library's own tests and checks: no image runs them. Its docs stay — the
-# support agent reads them beside the application's.
-packages/crucible/tests
-packages/crucible/scripts
 packages/**/*.egg-info
 # What the linters and pytest leave beside a package when they are run from its
 # directory.
@@ -22,3 +18,7 @@ packages/**/.*_cache
 packages/**/data
 !deploy
 !docs
+# The library's pages a `make install` left in the tree: the image fetches its
+# own, by the lock.
+docs/crucible
+docs/.crucible.*

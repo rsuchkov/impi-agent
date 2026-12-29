@@ -6,6 +6,7 @@ the engine would give it.
 
 from __future__ import annotations
 
+from importlib import resources
 from pathlib import Path
 
 from crucible.config import RUNTIME_KINDS
@@ -18,6 +19,18 @@ BUILTIN_AGENTS_PATH = Path(__file__).parent / "builtin_agents"
 # The engine's own checkout root (packages/impi/src/impi/profiles.py -> repo root):
 # forwarded to engine agents so support can read the engine source/docs to diagnose.
 IMPI_ROOT = Path(__file__).resolve().parents[4]
+# The library the engine is built on, where this environment has it installed
+# (the package's own directory): its source, and its pages in `docs/`. It is
+# not in the checkout — it comes from the package index — so an engine agent
+# is told where it is rather than left to guess a site-packages path.
+CRUCIBLE_ROOT = Path(str(resources.files("crucible"))).resolve()
+
+
+def engine_agent_env(agents_path: str) -> dict[str, str]:
+    """The variables the engine gives its own agents (``support``) to say
+    where things are: the agents they edit, the engine they read, the library
+    under it."""
+    return {"AGENTS_PATH": agents_path, "IMPI_ROOT": str(IMPI_ROOT), "CRUCIBLE_ROOT": str(CRUCIBLE_ROOT)}
 
 
 def build_model_env(settings: ImpiSettings, agent: str = "") -> dict[str, str]:

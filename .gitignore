@@ -10,3 +10,6 @@ dist/
 build/
 data/
 .vscode/
+# The library's pages, fetched by `make library-pages` at the pinned version.
+docs/crucible/
+docs/.crucible.*/

@@ -23,7 +23,7 @@ from impi.escape import (
     render_nul,
     render_text,
 )
-from impi.profiles import IMPI_ROOT
+from impi.profiles import CRUCIBLE_ROOT, IMPI_ROOT
 
 AGENT_YAML = """\
 name: assistant
@@ -146,6 +146,12 @@ def test_an_engine_owned_agent_gets_the_engines_two_paths_in_host_terms(tmp_path
     plan = build_plan(_spec(settings), settings, engine_owned=True, agents_path=settings.agents_path, maps=maps)
     assert plan.env["AGENTS_PATH"] == "/host/agents"
     assert plan.env["IMPI_ROOT"] == "/host/repo"
+    # The library is installed in the engine's image, not on the host: the
+    # session is not handed a path that leads nowhere there. With nothing
+    # mapped — a source checkout — it is on this machine, and is named.
+    assert "CRUCIBLE_ROOT" not in plan.env
+    unmapped = build_plan(_spec(settings), settings, engine_owned=True, agents_path=settings.agents_path)
+    assert unmapped.env["CRUCIBLE_ROOT"] == str(CRUCIBLE_ROOT)
     without = build_plan(_spec(settings), settings, engine_owned=False, agents_path=settings.agents_path, maps=maps)
     assert "IMPI_ROOT" not in without.env and "AGENTS_PATH" not in without.env
 

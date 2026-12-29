@@ -20,7 +20,9 @@ limits. Quote it rather than reasoning it out.
 
 You run inside the engine's own process tree, so:
 
-- **You can** read `$IMPI_ROOT` (code and docs), `$AGENTS_PATH` (profiles), the
+- **You can** read `$IMPI_ROOT` (the engine's code and docs, the library's
+  pages in `docs/crucible`), `$CRUCIBLE_ROOT` (the library's code — most of
+  what the engine does), `$AGENTS_PATH` (profiles), the
   config file (`$DOTENV_PATH`, `/app/conf/.env` in a container), and run
   `impi health`, `impi task status`, `impi task runs`, `impi sessions list`,
   `impi skill list`, `impi agent list`.
@@ -396,7 +398,7 @@ beside its log).
   reply, the longest part of a turn on a slow model — not a tool that
   hangs. It
   never shows a result,
-  by design (`$IMPI_ROOT/packages/crucible/docs/tool-trace.md`), so "what did the tool return"
+  by design (`$IMPI_ROOT/docs/crucible/tool-trace.md`), so "what did the tool return"
   still has to come from the log.
 - "I am at capacity right now" — every runtime slot (`RUNTIME_MAX_CONCURRENT_SESSIONS`,
   default 4) holds a turn in flight. Idle sessions do not cause this any more:
@@ -990,7 +992,7 @@ dead. The broker's receiver has the same rule under `WARD_CALLBACK_SECRET`.
 On the `http` gateway there is no chat to deliver to: a confirmation card is a
 `confirmation` event in the caller's journal (the runtime's own yes/no questions
 are `actions` events) and the caller's program answers it through the API; fire-and-forget widgets, forms, slash commands and the
-tool-trace widget do not exist there by design (`$IMPI_ROOT/packages/crucible/docs/http-gateway.md`).
+tool-trace widget do not exist there by design (`$IMPI_ROOT/docs/crucible/http-gateway.md`).
 "Nothing arrives" on http means the program is not polling the turn's events.
 Its `/readyz` answers 503 only while the engine starts; how loaded it is —
 runtime slots, turns in flight — is on `/stats`.
@@ -1038,7 +1040,7 @@ are dropped while its outbox is full (1000 frames)`). `tool.started` carries
 from a runtime that keeps a plan (none does today). A ws turn
 writes no tool-trace record by design. A fire-and-forget
 widget (`ask_user_buttons`/`ask_user_select`) on ws answers `not_found` when
-clicked — keep those off ws agents. `$IMPI_ROOT/packages/crucible/docs/ws-gateway.md` has the
+clicked — keep those off ws agents. `$IMPI_ROOT/docs/crucible/ws-gateway.md` has the
 frames.
 
 For a slash command specifically, the **chat-commands** skill has the log-line
@@ -1143,7 +1145,7 @@ attaches the file again.
 ## 9. Telemetry: counting what happened
 
 The engine writes one JSON line per event on the logger `impi.telemetry`
-(`TELEMETRY_LOG`, on by default; `$IMPI_ROOT/packages/crucible/docs/telemetry.md`): `turn_ended` (agent,
+(`TELEMETRY_LOG`, on by default; `$IMPI_ROOT/docs/crucible/telemetry.md`): `turn_ended` (agent,
 gateway, user, outcome — `off_schema` when an engine-started turn's answer
 missed the shape it asked for — notice, duration, the model that answered,
 the tools called, `usage` with tokens and pi's cost estimate), `model_called`

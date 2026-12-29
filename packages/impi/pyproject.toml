@@ -28,9 +28,6 @@ otel = ["crucible-kit[otel]"]
 [project.scripts]
 impi = "impi.cli:main"
 
-[tool.uv.sources]
-crucible-kit = { workspace = true }
-
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

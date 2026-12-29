@@ -8,7 +8,7 @@ a code: it names a provider and a path, and gets back what the provider
 answered.
 
 This page is the deployment's side. The library behind it is
-`crucible.connections` ([building-an-app.md](../packages/crucible/docs/building-an-app.md)).
+`crucible.connections` ([building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md)).
 
 ## How a connect goes
 
@@ -32,14 +32,14 @@ The panel is the other way in, and the place to see or end a connection:
 3. They consent at the provider, which sends their browser back to the
    engine's callback page (`<CONNECTIONS_PUBLIC_URL>/oauth/callback`). The page
    says how it went — the engine's plain one, or the application's own
-   (`CallbackServer(page=)`, [building-an-app.md](../packages/crucible/docs/building-an-app.md)) — and the
+   (`CallbackServer(page=)`, [building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md)) — and the
    message they clicked Connect in is redrawn to say they are connected.
 4. The agent can now use `connected_api_read` and `connected_api_write`.
 
 A connection belongs to the chat user on one gateway (`mattermost:<id>`): the
 same person on Mattermost and Slack connects twice — unless the application
 keys people by the account itself (see "owner" in
-[building-an-app.md](../packages/crucible/docs/building-an-app.md)), in which case one person connects
+[building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md)), in which case one person connects
 once, from whichever chat. With
 `CONNECTION_MATCH_EMAIL__<NAME>` (on by default) the account's email must be
 the one the chat profile shows — so nobody binds someone else's account, or
@@ -145,7 +145,7 @@ once, in the form's body, to the engine and on to the system, and is kept
 sealed like an OAuth token; it is never shown again (to replace it, connect
 again), never logged, never in the audit. The form and the outcome page are
 the application's to draw (`CallbackPage`,
-[building-an-app.md](../packages/crucible/docs/building-an-app.md)) — the plain ones serve a
+[building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md)) — the plain ones serve a
 deployment with none of its own. Keep the link private: the form cannot tell
 whose browser opened it, so the engine shows it only where one person reads,
 and the form names whom the link was made for — a person handed somebody
@@ -169,12 +169,12 @@ replaced under its version. A `keep` the system refuses ends the connection,
 as a refused refresh token does. A system whose `keep` lapses when unused is
 renewed on the application's schedule with `Connections.renew_idle(idle)`.
 The bundled provider kinds do not renew; this is for a provider the
-application writes ([building-an-app.md](../packages/crucible/docs/building-an-app.md)).
+application writes ([building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md)).
 
 The bundled `connected_api_read`/`connected_api_write` carry a credential as
 a bearer; a system that takes it otherwise (`basic`) gets a tool of the
 application's own, which reads `grant()` and shapes the request as the
-system wants ([building-an-app.md](../packages/crucible/docs/building-an-app.md)).
+system wants ([building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md)).
 
 ## Tokens the application obtained itself
 
@@ -207,7 +207,7 @@ provider, at a moment the engine keeps (`Connections.connected_at(owner,
 provider)` — the connect, not the latest refresh, which a tool does without
 them). An application that wants the chat held to a provider's own bar — a
 chat session lives for months, the provider signs people in every day — asks
-that moment in a `TurnAdmission` ([building-an-app.md](../packages/crucible/docs/building-an-app.md#composition-notes-from-the-field))
+that moment in a `TurnAdmission` ([building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md#composition-notes-from-the-field))
 and, when the connect is too old or there is none, answers with the person's
 own `begin(owner, provider)` link; the flow delivers it to them alone, in the
 channel or the thread they wrote in (on Mattermost the bot needs the
@@ -230,7 +230,7 @@ to `on_connected`; the audit says `sign_in`. The callback hands such a connect t
 (`CallbackServer(sign_ins=)`, a `SignIns` whose `signed_in(connected,
 request)` answers the browser — a redirect to its next step) rather than to
 the connected page; the MCP gateway's authorization server signs people in
-this way ([mcp-gateway.md](../packages/crucible/docs/mcp-gateway.md)).
+this way ([mcp-gateway.md](https://github.com/impi-lab/crucible/blob/main/docs/mcp-gateway.md)).
 
 ## What the provider says of the person, beyond who they are
 
@@ -245,7 +245,7 @@ and `connected()` after. An identity provider's groups claim is the case:
 who may do what, decided by the groups the person was given there. impi's
 bundled rule compares the email only; the fields are for an application
 built on the engine with a rule of its own
-([building-an-app.md](../packages/crucible/docs/building-an-app.md)). The engine reads the userinfo
+([building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md)). The engine reads the userinfo
 answer, not the ID token, so a claim must be in userinfo to be kept. The
 fields are as of the connect; a reconnect refreshes them, a refresh of the
 token does not.
@@ -353,7 +353,7 @@ the provider that issued it. With the proxy off, a conversation entitled to
 such a model does not run (`model_not_allowed`): without the proxy the
 process would call the provider with the deployment's key, as the person's.
 Each model call's record says whose spend it is (`ModelCalled.credential`,
-[telemetry.md](../packages/crucible/docs/telemetry.md)).
+[telemetry.md](https://github.com/impi-lab/crucible/blob/main/docs/telemetry.md)).
 
 ## What it does not do
 

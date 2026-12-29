@@ -1,3 +1,11 @@
+# The library the applications are built on is not in this repository: it is
+# crucible-kit from PyPI (github.com/impi-lab/crucible), held to one exact
+# version here, for every package that names it. The major version is 0, so
+# any release may break; a new one is taken in a change of its own, with the
+# lock, after the gate and the end-to-end run pass on it.
+[tool.uv]
+constraint-dependencies = ["crucible-kit==0.79.1"]
+
 [tool.uv.workspace]
 members = ["packages/*"]
 # The relay is Go. It lives beside the Python packages because it is application
@@ -60,13 +68,13 @@ known-first-party = ["crucible", "impi", "runtime_relay", "ward", "wardline"]
 [tool.pyright]
 typeCheckingMode = "basic"
 pythonVersion = "3.13"
-# The library is checked by its own configuration (packages/crucible).
+# The library is checked in its own repository; here it is an installed package.
 include = [
     "packages/runtime-relay/src", "packages/impi/src",
     "packages/ward/src", "packages/wardline/src", "tests",
 ]
 extraPaths = [
-    "packages/crucible/src", "packages/runtime-relay/src", "packages/impi/src",
+    "packages/runtime-relay/src", "packages/impi/src",
     "packages/ward/src", "packages/wardline/src",
 ]
 venvPath = "."
@@ -75,16 +83,12 @@ venv = ".venv"
 # Layer boundaries enforced mechanically (make lint). One change = one module;
 # a contract breach fails the lint instead of surfacing at review. The
 # contracts here are the ones that name an application: the library's own
-# layers are held by the contracts in packages/crucible/pyproject.toml.
+# layers are held by the contracts in its repository. The library is a root
+# package all the same, read from where it is installed: a contract that
+# names one of its subpackages needs its modules, not just its name.
 [tool.importlinter]
 root_packages = ["crucible", "impi", "runtime_relay", "ward", "wardline"]
 include_external_packages = true
-
-[[tool.importlinter.contracts]]
-name = "The library never imports an application, or the tools they deploy"
-type = "forbidden"
-source_modules = ["crucible"]
-forbidden_modules = ["impi", "runtime_relay", "ward", "wardline"]
 
 # Both ways. The engine not being able to reach ward is the code saying what the
 # deployment says: the credential, and the deciding that guards it, are not the
@@ -126,7 +130,7 @@ ignore_imports = [
 # image, which is the thing a separate image exists to avoid — so it re-declares
 # the handful of constants it shares, and a contract test compares the copies.
 [[tool.importlinter.contracts]]
-name = "The runtime relay stands alone — it imports nothing else in the workspace"
+name = "The runtime relay stands alone — it imports neither the library nor anything else in the workspace"
 type = "forbidden"
 source_modules = ["runtime_relay"]
 forbidden_modules = ["crucible", "impi", "ward", "wardline"]
@@ -135,7 +139,7 @@ forbidden_modules = ["crucible", "impi", "ward", "wardline"]
 # image so they can run it, and the broker imports its vocabulary — that is the
 # whole of its coupling to anything here.
 [[tool.importlinter.contracts]]
-name = "The secret tool stands alone — it imports nothing else in the workspace"
+name = "The secret tool stands alone — it imports neither the library nor anything else in the workspace"
 type = "forbidden"
 source_modules = ["wardline"]
 forbidden_modules = ["crucible", "impi", "ward"]

@@ -464,7 +464,7 @@ async def test_an_engine_turn_nobody_waits_in_says_so_to_its_tools_and_returns_w
 def test_an_engine_agent_is_told_where_the_engine_is_even_with_tools_off(
     tmp_path: Path,
 ) -> None:
-    # add_env carries IMPI_ROOT/AGENTS_PATH for the engine's own agents. Losing
+    # add_env carries the engine's paths (engine_agent_env) for its own agents. Losing
     # it when the typed-tool server is off would leave support with no idea
     # where the docs and the source are — the one thing it always needs.
     from crucible.config import ToolSettings
@@ -494,6 +494,34 @@ def test_an_engine_agent_is_told_where_the_engine_is_even_with_tools_off(
     assert wiring.profile_env(
         dataclasses.replace(spec, name="assistant")
     ) is None  # an ordinary agent still gets nothing
+
+
+def test_the_composed_engine_tells_its_own_agent_where_the_engine_and_its_library_are(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The library is an installed package, not a directory of the checkout:
+    # support reads its source and its pages where this environment has it.
+    from impi.profiles import CRUCIBLE_ROOT, IMPI_ROOT, engine_agent_env
+
+    settings = _settings(tmp_path)
+    assert engine_agent_env(settings.agents_path) == {
+        "AGENTS_PATH": settings.agents_path, "IMPI_ROOT": str(IMPI_ROOT), "CRUCIBLE_ROOT": str(CRUCIBLE_ROOT),
+    }
+    assert (CRUCIBLE_ROOT / "__init__.py").is_file() and (CRUCIBLE_ROOT / "flows").is_dir()
+    assert (IMPI_ROOT / "packages" / "impi").is_dir()
+
+    monkeypatch.setenv("AGENTS_MM_TOKEN__SUPPORT", "support-token")
+    app = build_app(settings)
+    try:
+        by_name = {unit.spec.name: unit.flow._profile for unit in app.units}
+        assistant, support = by_name["assistant"], by_name["support"]
+        assert isinstance(assistant, PiProfile) and isinstance(support, PiProfile)
+        for name, value in engine_agent_env(settings.agents_path).items():
+            assert support.env[name] == value, name
+            assert name not in assistant.env, name  # a user's agent is not handed the engine's paths
+    finally:
+        assert isinstance(app.sessions, SqlStore)
+        asyncio.run(app.sessions.close())
 
 
 # --- the tool widget under a reply --------------------------------------------

@@ -11,7 +11,7 @@
 [![python](https://img.shields.io/badge/python-3.13-2e2d36)](.python-version)
 [![runs on](https://img.shields.io/badge/agent-pi-2e2d36)](https://github.com/earendil-works/pi)
 
-[Install](#install) · [Docs](docs/README.md) · [Architecture](packages/crucible/docs/architecture.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [Docs](docs/README.md) · [Architecture](https://github.com/impi-lab/crucible/blob/main/docs/architecture.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -20,6 +20,15 @@
 Each agent is a bot account on a chat platform (Mattermost or Slack) with its
 own personality and tools. One deployment runs many of them and routes
 conversations between people and agents — and between agents.
+
+> [!NOTE]
+> **The `crucible` library has moved to a repository of its own:
+> [impi-lab/crucible](https://github.com/impi-lab/crucible).** It was `packages/crucible` here up to
+> v0.79.0; its history and release tags went with it. This repository installs
+> it from PyPI as [`crucible-kit`](https://pypi.org/project/crucible-kit/).
+> Issues and pull requests about the library — the gateways, the runtime
+> drivers, the tools, the store — belong there; about `impi`, `ward`, the
+> installer and the deployment, here.
 
 ## What it does
 
@@ -52,7 +61,7 @@ conversations between people and agents — and between agents.
   agents send back. → [files.md](docs/files.md)
 - **Your own services.** Plug a program in over WebSocket as if it were another
   chat platform, or over a request/turn HTTP API when it cannot hold a socket.
-  → [ws-gateway.md](packages/crucible/docs/ws-gateway.md), [http-gateway.md](packages/crucible/docs/http-gateway.md)
+  → [ws-gateway.md](https://github.com/impi-lab/crucible/blob/main/docs/ws-gateway.md), [http-gateway.md](https://github.com/impi-lab/crucible/blob/main/docs/http-gateway.md)
 
 ## How it works
 
@@ -110,15 +119,17 @@ a checkout.
 
 ## Repository layout
 
-This is a [uv](https://docs.astral.sh/uv/) workspace of six packages:
+This is a [uv](https://docs.astral.sh/uv/) workspace of four Python packages
+and, beside them, one Go program — built on a library that lives elsewhere:
 
-- **`packages/crucible`** — a reusable agent-runtime library: platform gateways,
+- **[`crucible`](https://github.com/impi-lab/crucible)** — a reusable agent-runtime library: platform gateways,
   the runtime drivers (`pi`, and Claude Code, Codex and Antigravity over ACP), typed tools,
   interactivity, session storage, and the
   neutral ports everything is built against. Knows nothing about any specific
-  application, and stands by itself in its directory: its own tests, checks,
-  docs and changelog, distributed as `crucible-kit` under the Mozilla Public
-  License 2.0. See [`packages/crucible/README.md`](packages/crucible/README.md).
+  application. It is not in this repository: it has its own
+  ([impi-lab/crucible](https://github.com/impi-lab/crucible), Mozilla Public License 2.0), is installed
+  from PyPI as `crucible-kit`, and is held here to one exact version (the
+  root `pyproject.toml`). See [its README](https://github.com/impi-lab/crucible/blob/main/README.md).
 - **`packages/impi`** — the application: multi-agent wiring, the Mattermost/Slack
   gateway factory, inter-agent choreography tools, and the bundled `support`
   agent. It composes crucible into a running engine.
@@ -187,14 +198,16 @@ To add your own agent (its profile, tools, and personality), see
 
 | Command | What it does |
 |---|---|
-| `make install` | `uv sync` — install the workspace |
+| `make install` | `uv sync --all-extras` — install the workspace, and the library at the version it is held to — then `make library-pages` |
+| `make library-pages` | fetch the pages of that version of the library into `docs/crucible` (ignored by git), where the support agent reads them |
+| `make dev-crucible` | work on the library too: a checkout of it at `../crucible` takes the pinned release's place (then `UV_NO_SYNC=1 make test`) |
 | `make run` | run the engine in the foreground |
 | `make run-bg` | run in the background, logging to `data/logs/engine.log` |
 | `make stop` | signal the engine to stop and sweep orphaned `pi` children |
 | `make reload` | hot-reload agent profiles (re-read every `agent.yaml`; idle processes pick up `SYSTEM.md` and skills) |
-| `make test` | the library's suite (`packages/crucible`), then the applications' (`tests/`), each in parallel (a worker per core) |
-| `make test-serial` | the same suites, each in one process, every test named: for chasing a failure |
-| `make lint` | the library's lint, then ruff + import-linter (the contracts that name an application) + the facade and test-port checks + pyright for the rest |
+| `make test` | the suite (`tests/`), in parallel (a worker per core); the library's own runs in its repository |
+| `make test-serial` | the same suite in one process, every test named: for chasing a failure |
+| `make lint` | ruff + import-linter (the contracts that name an application) + the facade and test-port checks + pyright |
 | `make installer-lint` | shellcheck + syntax check for the installer scripts |
 | `make installer-test` | bats unit tests for the installer libraries |
 | `make relay-lint` / `make relay-test` | `go vet` + tests for the browser relay (skipped without Go) |
@@ -206,12 +219,12 @@ To add your own agent (its profile, tools, and personality), see
 ## Documentation
 
 - [docs/installation.md](docs/installation.md) — the installer, the `impi` wrapper, updates.
-- [packages/crucible/docs/architecture.md](packages/crucible/docs/architecture.md) — how the engine works, the layers, and the request flows.
-- [packages/crucible/docs/building-an-app.md](packages/crucible/docs/building-an-app.md) — a bot of your own on the `crucible` library.
+- [crucible: architecture.md](https://github.com/impi-lab/crucible/blob/main/docs/architecture.md) — how the engine works, the layers, and the request flows.
+- [crucible: building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md) — a bot of your own on the `crucible` library.
 - [docs/creating-agents.md](docs/creating-agents.md) — write and register an agent.
 - [docs/skills.md](docs/skills.md) — the shared skill library and `/skills`.
 - [docs/mcp.md](docs/mcp.md) — tools from MCP servers, declared once and named like any other.
-- [packages/crucible/docs/mcp-gateway.md](packages/crucible/docs/mcp-gateway.md) — the engine as an MCP server for an agent outside (a library gateway).
+- [crucible: mcp-gateway.md](https://github.com/impi-lab/crucible/blob/main/docs/mcp-gateway.md) — the engine as an MCP server for an agent outside (a library gateway).
 - [docs/tasks.md](docs/tasks.md) — scheduled and recurring work, and why a run didn't happen.
 - [docs/secrets.md](docs/secrets.md) — credentials an agent can use but never read.
 - [docs/connections.md](docs/connections.md) — people's own accounts at an OAuth provider, for tools acting as them.
@@ -219,17 +232,17 @@ To add your own agent (its profile, tools, and personality), see
 - [docs/gvisor.md](docs/gvisor.md) — a gVisor sandbox per runtime process instead of Landlock rules, and gVisor around a Kubernetes pod.
 - [docs/browsing.md](docs/browsing.md) — a real browser the agents drive, and what isolates it.
 - [docs/agent-containers.md](docs/agent-containers.md) — a container per agent, and what that isolates.
-- [packages/crucible/docs/tool-trace.md](packages/crucible/docs/tool-trace.md) — the progress message a turn running tools shows, and the button that lists the calls afterwards.
-- [packages/crucible/docs/telemetry.md](packages/crucible/docs/telemetry.md) — what the engine tells about itself as events: turns with tokens and cost, tool calls, cards, MCP, tasks, the engine's state; as traces to Phoenix, Langfuse and the like.
+- [crucible: tool-trace.md](https://github.com/impi-lab/crucible/blob/main/docs/tool-trace.md) — the progress message a turn running tools shows, and the button that lists the calls afterwards.
+- [crucible: telemetry.md](https://github.com/impi-lab/crucible/blob/main/docs/telemetry.md) — what the engine tells about itself as events: turns with tokens and cost, tool calls, cards, MCP, tasks, the engine's state; as traces to Phoenix, Langfuse and the like.
 - [docs/files.md](docs/files.md) — files and photos, in both directions.
 - [docs/commands.md](docs/commands.md) — slash commands, shortcuts and reactions as commands, and how to answer one privately.
-- [packages/crucible/docs/ws-gateway.md](packages/crucible/docs/ws-gateway.md) — plug your own service in over WebSocket.
-- [packages/crucible/docs/http-gateway.md](packages/crucible/docs/http-gateway.md) — the request/turn HTTP API for programs that cannot hold a socket.
+- [crucible: ws-gateway.md](https://github.com/impi-lab/crucible/blob/main/docs/ws-gateway.md) — plug your own service in over WebSocket.
+- [crucible: http-gateway.md](https://github.com/impi-lab/crucible/blob/main/docs/http-gateway.md) — the request/turn HTTP API for programs that cannot hold a socket.
 - [docs/storage.md](docs/storage.md) — where the engine's state lives, and what a backend does not move.
 - [docs/configuration.md](docs/configuration.md) — every `.env` / config knob.
 - [docs/runtime-notes.md](docs/runtime-notes.md) — what the engine passes to each runtime (`pi`, Claude Code, Codex, Antigravity) and the facts it relies on.
 - [docs/troubleshooting.md](docs/troubleshooting.md) — common issues and how to diagnose them.
 
-The `docs/` tree — and the library's pages under `packages/crucible/docs/` — is
-deliberately also a runtime knowledge base: the bundled `support` agent reads
+The `docs/` tree — and the library's pages, which are copied
+from its release into `docs/crucible` — is deliberately also a runtime knowledge base: the bundled `support` agent reads
 it to answer questions about the engine and build agents.

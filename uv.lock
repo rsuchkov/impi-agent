@@ -4,12 +4,12 @@ requires-python = ">=3.13"
 
 [manifest]
 members = [
-    "crucible-kit",
     "impi",
     "runtime-relay",
     "ward",
     "wardline",
 ]
+constraints = [{ name = "crucible-kit", specifier = "==0.79.1" }]
 
 [manifest.dependency-groups]
 dev = [
@@ -525,8 +525,8 @@ wheels = [
 
 [[package]]
 name = "crucible-kit"
-version = "0.79.0"
-source = { editable = "packages/crucible" }
+version = "0.79.1"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "aiohttp" },
@@ -541,6 +541,10 @@ dependencies = [
     { name = "ruamel-yaml" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "tzdata" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8c/79/fae70bed9595f2531f3c550328fd98fdc69bd00df3f82f5e04fa4dd5b639/crucible_kit-0.79.1.tar.gz", hash = "sha256:87a1f82d34e13702c0781ff8ddd290e5d2dc5d1af1d8fce6c2b01f7023ed5ca2", size = 1770359, upload-time = "2026-12-29T19:00:56.383Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/12/77/df236ac158fd0b028f6134f9766a880b18f6f806def1ce690432451ed6a0/crucible_kit-0.79.1-py3-none-any.whl", hash = "sha256:b17a1612fe4faba9cb7ca78806d1fd98471fb403695c6db6a1216cc4f5effdc3", size = 1038729, upload-time = "2026-12-29T19:00:55.284Z" },
 ]
 
 [package.optional-dependencies]
@@ -569,60 +573,6 @@ run-python = [
 ]
 slack = [
     { name = "slack-bolt" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "import-linter" },
-    { name = "opentelemetry-exporter-otlp-proto-http" },
-    { name = "opentelemetry-sdk" },
-    { name = "pyright" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-timeout" },
-    { name = "pytest-xdist" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "agent-client-protocol", specifier = ">=1.1,<1.2" },
-    { name = "aiohttp", specifier = ">=3.10" },
-    { name = "aiosqlite", specifier = ">=0.20" },
-    { name = "alembic", specifier = ">=1.14,<2" },
-    { name = "asyncmy", marker = "extra == 'mysql'", specifier = ">=0.2.10" },
-    { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.30" },
-    { name = "croniter", specifier = ">=3.0" },
-    { name = "cryptography", marker = "extra == 'connections'", specifier = ">=43.0" },
-    { name = "cryptography", marker = "extra == 'mysql'", specifier = ">=43.0" },
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "jsonschema", specifier = ">=4.23" },
-    { name = "mattermostautodriver", marker = "extra == 'mattermost'", specifier = ">=2.0" },
-    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = ">=1.27" },
-    { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.27" },
-    { name = "pydantic-monty", marker = "extra == 'run-python'", specifier = ">=1.7,<2" },
-    { name = "pydantic-settings", specifier = ">=2.6" },
-    { name = "pymongo", marker = "extra == 'mongo'", specifier = ">=4.9" },
-    { name = "python-dotenv", specifier = ">=1.0" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "ruamel-yaml", specifier = ">=0.18" },
-    { name = "slack-bolt", marker = "extra == 'slack'", specifier = ">=1.20" },
-    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
-    { name = "tzdata", specifier = ">=2024.1" },
-]
-provides-extras = ["slack", "mattermost", "mongo", "postgres", "mysql", "connections", "otel", "run-python"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "import-linter", specifier = ">=2.0" },
-    { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.27" },
-    { name = "opentelemetry-sdk", specifier = ">=1.27" },
-    { name = "pyright", specifier = ">=1.1" },
-    { name = "pytest", specifier = ">=8.3" },
-    { name = "pytest-asyncio", specifier = ">=0.24" },
-    { name = "pytest-timeout", specifier = ">=2.3" },
-    { name = "pytest-xdist", specifier = ">=3.6" },
-    { name = "ruff", specifier = ">=0.6" },
 ]
 
 [[package]]
@@ -958,12 +908,12 @@ postgres = [
 
 [package.metadata]
 requires-dist = [
-    { name = "crucible-kit", extras = ["connections"], marker = "extra == 'connections'", editable = "packages/crucible" },
-    { name = "crucible-kit", extras = ["mongo"], marker = "extra == 'mongo'", editable = "packages/crucible" },
-    { name = "crucible-kit", extras = ["mysql"], marker = "extra == 'mysql'", editable = "packages/crucible" },
-    { name = "crucible-kit", extras = ["otel"], marker = "extra == 'otel'", editable = "packages/crucible" },
-    { name = "crucible-kit", extras = ["postgres"], marker = "extra == 'postgres'", editable = "packages/crucible" },
-    { name = "crucible-kit", extras = ["run-python", "slack", "mattermost"], editable = "packages/crucible" },
+    { name = "crucible-kit", extras = ["connections"], marker = "extra == 'connections'" },
+    { name = "crucible-kit", extras = ["mongo"], marker = "extra == 'mongo'" },
+    { name = "crucible-kit", extras = ["mysql"], marker = "extra == 'mysql'" },
+    { name = "crucible-kit", extras = ["otel"], marker = "extra == 'otel'" },
+    { name = "crucible-kit", extras = ["postgres"], marker = "extra == 'postgres'" },
+    { name = "crucible-kit", extras = ["run-python", "slack", "mattermost"] },
 ]
 provides-extras = ["mongo", "postgres", "mysql", "connections", "otel"]
 
@@ -2161,7 +2111,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "crucible-kit", extras = ["slack", "mattermost"], editable = "packages/crucible" },
+    { name = "crucible-kit", extras = ["slack", "mattermost"] },
     { name = "cryptography", specifier = ">=43.0" },
     { name = "wardline", editable = "packages/wardline" },
 ]

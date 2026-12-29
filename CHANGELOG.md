@@ -6,7 +6,59 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **The `crucible` library has moved out of this repository**, to one of its
+  own: [impi-lab/crucible](https://github.com/impi-lab/crucible), with its
+  history and its release tags. The engine, the broker and the agents' image
+  now install it from PyPI as `crucible-kit`, at the one version the root
+  `pyproject.toml` holds it to (`[tool.uv] constraint-dependencies`) — this
+  release runs on **crucible-kit 0.79.1**, the same code as before. Nothing
+  changes for a running deployment: `impi update` builds the images as it
+  did, and the build already reached PyPI for everything else. From here on
+  the library has its own version numbers and its own changelog; what a new
+  version of it changes for an operator is told in this one, with the
+  version.
+- **The support agent is told where the library is.** The engine hands its
+  own agents `CRUCIBLE_ROOT` beside `IMPI_ROOT`: the installed package's
+  directory, with the library's source. The library's pages are in the
+  engine's image as `$IMPI_ROOT/docs/crucible`, taken while it is built from
+  the source distribution of the version in use and checked against the hash
+  in `uv.lock`; the agent's instructions and skills read them there, and the
+  engine's pages link to them by their address in the library's repository.
+  Under `impi escape` the variable is not set: on the operator's host the
+  library's source and pages are no longer on disk — they are inside the
+  engine's image — and the session is told to read them on GitHub under the
+  pinned version's tag, which needs the network.
+- **Breaks:** `$IMPI_ROOT/packages/crucible` — the library's source and its
+  seven pages — is no longer in the image or in the checkout. A skill or a
+  script of your own that read it reads, inside the engine, `$CRUCIBLE_ROOT/…`
+  for the source and `$IMPI_ROOT/docs/crucible/<page>` for a page; a link to
+  `packages/crucible/docs/<page>` in this repository is dead, and the page is
+  at `https://github.com/impi-lab/crucible/blob/main/docs/<page>`.
+- **Breaks:** for someone developing in this repository, `packages/crucible`
+  is gone, and with it `make extension-test`, `make test-mongo`,
+  `make test-postgres` and `make test-mysql` — the library's suites run in
+  its repository, on every push to its `main` and every pull request.
+  `make test` and `make lint` are the applications' alone;
+  `tests/test_library_names.py` is gone with the list it read
+  (`tests/public_names.txt` is the library's, in its repository), so nothing
+  here checks that a library name an application imports is on it. In a
+  checkout that had the library, git leaves `packages/crucible` behind with
+  the caches the tools wrote there (`.pytest_cache`, `.ruff_cache`,
+  `.import_linter_cache`): delete the directory. A change to the library is made in its repository and
+  reaches this one as a new version; `make dev-crucible` puts a checkout of
+  it at `../crucible` in the pinned release's place for working on both at
+  once (run targets with `UV_NO_SYNC=1` while it is in; `make install`
+  returns to the pin). The library's two checks the applications are held to
+  (`check_facades.py`, `check_test_ports.py`) are copies in `scripts/`.
+- **`make install` installs every extra** (`uv sync --all-extras`): a bare
+  sync took the stores' and the exporters' libraries out, and the lint and
+  the tests need them.
+- **The agents' image takes the tool bridge and the confinement launcher from
+  the locked release of the library**, checked against the lock's hashes
+  (`deploy/locked_requirement.py`) — the same version, and the same bytes,
+  as the engine's image runs.
+- **The release script stamps one changelog.** The library's is no longer
+  here; a release needs notes in this one.
 
 ## v0.79.0 — 2026-12-29
 
@@ -14,7 +66,7 @@ _Nothing yet._
   behaviour of the engine is different.** This release makes the library the
   engine is built on, `crucible`, stand by itself in `packages/crucible` —
   what it gained is in
-  [its own changelog](packages/crucible/CHANGELOG.md), which from this
+  [its own changelog](https://github.com/impi-lab/crucible/blob/main/CHANGELOG.md), which from this
   release on tells the library's changes; this one tells the applications',
   and what an operator meets of the library's.
 - **The library is installed as `crucible-kit`** (imported as `crucible`, as
@@ -121,7 +173,7 @@ _Nothing yet._
   The source takes the
   person's grant at the turns that list — a store read, and a `grant`
   telemetry event where grants are reported. See
-  [building-an-app.md](packages/crucible/docs/building-an-app.md).
+  [building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md).
 - An agent's `tools_by_gateway` is read from the profile a reload put in
   place: before, a conversation's entitlement by gateway kept the map the
   engine started with until a restart.
@@ -320,7 +372,7 @@ for `impi`):
   options. A runtime's built-in has no fields. `CardAnswered` names the
   card's fields on a yes (`input_names`), and the application's `Refuse` is
   the `ToolCalled` outcome `answers_refused`. `impi` adds none
-  ([packages/crucible/docs/building-an-app.md](packages/crucible/docs/building-an-app.md)).
+  ([docs/building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md)).
 - **An application can hold every call of a tool to rules of its own**
   (`ToolWiring.build_runner(call_policies=)`, `crucible.ports.tool_policy`):
   before the call a `ToolCallPolicy` lets it go, refuses it, or rewrites its
@@ -332,7 +384,7 @@ for `impi`):
   the call comes first, so a card shows the call as the policy left it. A
   runtime's built-ins and an MCP server the runtime reaches itself are
   outside it. The telemetry says `call_refused`
-  and `result_refused` ([packages/crucible/docs/building-an-app.md](packages/crucible/docs/building-an-app.md)).
+  and `result_refused` ([docs/building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md)).
 - A task's turn gets every attribute of the asker's turn, whatever its name,
   and so does the asker's turn on the answer, however late (unless the
   application's `answer_scope` gives one anew; the engine's own keys win over
@@ -378,7 +430,7 @@ for `impi`):
   reach one. While one is set, a followed turn's text and reasoning deltas are
   not sent, and a stopped turn posts only what the judge lets go; each writing
   judged is an `AnswerJudged` telemetry event. None by default; `impi` sets
-  none ([packages/crucible/docs/building-an-app.md](packages/crucible/docs/building-an-app.md)).
+  none ([docs/building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md)).
 - A `notice` a ws service gets for one person alone (a sign-in link, an
   answer held back for them) carries `for_user_id`: a conversation there may be
   a room, and the service shows it to that person only.
@@ -1908,7 +1960,7 @@ for `impi`):
 - **The engine as an MCP server: the `mcp` gateway.** An agent on the
   outside — a person's assistant in their IDE, a workflow elsewhere — calls
   the agents here over MCP (`crucible.gateways.mcp`,
-  [mcp-gateway.md](packages/crucible/docs/mcp-gateway.md); a library gateway, which `impi`
+  [mcp-gateway.md](https://github.com/impi-lab/crucible/blob/main/docs/mcp-gateway.md); a library gateway, which `impi`
   does not run). `McpHub` answers `POST /mcp` in the stateless revision
   (2026-07-28): `server/discover`, `tools/list`, `tools/call` — with
   `notifications/progress` over an event stream for a client that asks —
@@ -2157,7 +2209,7 @@ for `impi`):
   Ids derive from `turn_id`, so spans leave as their events come and the same
   turn has the same ids on every replica. `Telemetries(a, b)` joins receivers.
   In `impi`: `TELEMETRY_OTLP_ENDPOINT`, `TELEMETRY_OTLP_HEADERS`,
-  `TELEMETRY_SERVICE_NAME` ([telemetry.md](packages/crucible/docs/telemetry.md)).
+  `TELEMETRY_SERVICE_NAME` ([telemetry.md](https://github.com/impi-lab/crucible/blob/main/docs/telemetry.md)).
 - **A person's message can join the running turn.** With
   `JOIN_RUNNING_TURNS=true` (`MessageCoalescer(join_running_turns=)`,
   `HttpHub(join_running_turns=)`) a message into a conversation whose turn is
@@ -2789,7 +2841,7 @@ for `impi`):
   application built, with its own listeners on it — Bolt asks the first
   listener that matches, in order of registration, so those come before the
   gateway's; what the gateway registers is written down in
-  [packages/crucible/docs/building-an-app.md](packages/crucible/docs/building-an-app.md). The gateway now takes
+  [docs/building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md). The gateway now takes
   the agent panel's events: `app_home_opened` and `app_context_changed` are
   acknowledged (no "unhandled request" in the log) and handed to a `SlackHome`
   the application may give (`slack_home=`), `agent_session_stopped` — the
@@ -2853,7 +2905,7 @@ for `impi`):
   receiver to every producer; `EngineState` — sessions alive and busy, the
   runtime's capacity, turns waiting, http turns in flight — is told every
   `TELEMETRY_STATE_S` seconds (60; `0` never). See
-  [packages/crucible/docs/telemetry.md](packages/crucible/docs/telemetry.md). The `AgentResult` port now names
+  [docs/telemetry.md](https://github.com/impi-lab/crucible/blob/main/docs/telemetry.md). The `AgentResult` port now names
   `model`, `stop_reason` and `usage` (`TokenUsage`: input, output, cache
   read/write, total, and pi's own cost estimate in USD) for every runtime to
   fill.
@@ -3404,7 +3456,7 @@ for `impi`):
   its process idles out. A forgotten conversation's manifest goes with its
   memory (`purge_idle(manifests_dir=…)`, done by `prepare_runtime_storage`
   and the sessions CLI). `impi` wires no source yet; the recipe is in
-  [building-an-app.md](packages/crucible/docs/building-an-app.md). **Breaks:** `MANIFEST_ENV`
+  [building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md). **Breaks:** `MANIFEST_ENV`
   imports from `crucible.tool_manifests`, not `crucible.tools`; the card row
   labels `ACTION_LABEL`/`TOOL_LABEL` from `crucible.approvals.card`, not
   `crucible.interactions.toolgate`; a turn the engine starts with no scope of
@@ -4316,7 +4368,7 @@ for `impi`):
   message. Arguments are shown and results never are — a result is the one
   place a value an agent was granted could surface, and this is not a place
   one may. `TOOL_TRACE_ENABLED` turns it off; traces are kept for
-  `TOOL_TRACE_RETENTION_DAYS`. See [packages/crucible/docs/tool-trace.md](packages/crucible/docs/tool-trace.md).
+  `TOOL_TRACE_RETENTION_DAYS`. See [docs/tool-trace.md](https://github.com/impi-lab/crucible/blob/main/docs/tool-trace.md).
 
   Under it, the runtime now reports its tool activity to the flow per turn, in
   a neutral shape. It used to bind that listener when a conversation's session

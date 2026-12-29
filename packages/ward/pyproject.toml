@@ -21,7 +21,6 @@ dependencies = [
 ward = "ward.cli:main"
 
 [tool.uv.sources]
-crucible-kit = { workspace = true }
 wardline = { workspace = true }
 
 [build-system]

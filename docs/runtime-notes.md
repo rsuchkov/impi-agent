@@ -130,8 +130,11 @@ not installed yet.
 - `RUNTIME_FALLBACK_ON` — the failure texts that move a turn on as well
   (`runtime.fallback_on`), a JSON list of regular expressions; only beside a
   chain, and only when the profile names any (the default does).
-- For engine-owned agents (`support`): `AGENTS_PATH` (their editable workspace) and
-  `IMPI_ROOT` (the engine checkout, read-only, so `support` can diagnose the engine).
+- For engine-owned agents (`support`): `AGENTS_PATH` (their editable workspace),
+  `IMPI_ROOT` (the engine checkout, read-only, so `support` can diagnose the engine)
+  and `CRUCIBLE_ROOT` (the directory the library is installed in, read-only: its
+  source; its pages are in `$IMPI_ROOT/docs/crucible`). The last is not set under `impi escape` —
+  the library is inside the engine's image, not on the host.
 
 ### Fallback models
 

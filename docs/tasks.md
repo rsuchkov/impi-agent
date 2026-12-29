@@ -79,10 +79,10 @@ Three modes — two a person chooses per task, one a program opens:
   model as data — the task's name, who set it and when — not as the person's
   words, since the model wrote it when the task was set. The reply lands
   there, and you can just answer it. Before the turn, the application may be
-  asked who the person is now (a hook; [building-an-app.md](../packages/crucible/docs/building-an-app.md))
+  asked who the person is now (a hook; [building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md))
   and may refuse. For an agent on the http gateway the
   turn opens on the hub like a posted message would, with a journal the client
-  reads (`startedBy: "engine"`) — see [http-gateway.md](../packages/crucible/docs/http-gateway.md).
+  reads (`startedBy: "engine"`) — see [http-gateway.md](https://github.com/impi-lab/crucible/blob/main/docs/http-gateway.md).
 - **`prompt`** — a fresh run with no history, whose answer the scheduler posts.
   Cheaper and repeatable; use it for polls and digests that shouldn't drag the
   whole thread into the model. The prompt goes to the runtime as written: on
@@ -101,7 +101,7 @@ Three modes — two a person chooses per task, one a program opens:
   the task ends with a `gone` row and no turn; when the wait runs out
   (`until`), the agent gets a turn saying nothing happened. The person sees
   it in the list (`impi task show` prints what it watches and until when); see
-  "Turns the engine starts" in [building-an-app.md](../packages/crucible/docs/building-an-app.md) for
+  "Turns the engine starts" in [building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md) for
   the application side.
 
 Tasks are spread out by a small per-task offset derived from the task's id, so a
@@ -173,7 +173,7 @@ after a restart, so a restart cannot turn into a burst.
   one on its next tick. A due task runs where its conversation lives: a replica
   takes a task whose conversation is free, lapsed or its own, and leaves a live
   replica's to it (`owns`, the application's rule, in
-  [building-an-app.md](../packages/crucible/docs/building-an-app.md)); a task nobody owned for three
+  [building-an-app.md](https://github.com/impi-lab/crucible/blob/main/docs/building-an-app.md)); a task nobody owned for three
   ticks runs wherever it is seen, so no rule can starve it.
 - **`impi update`.** Tasks and their history live in the same volume as the rest
   of the engine's state.

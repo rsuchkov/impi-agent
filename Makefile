@@ -1,31 +1,48 @@
-.PHONY: install test test-serial extension-test test-mongo test-postgres test-mysql run run-bg stop reload lint relay-lint relay-test installer-lint installer-test e2e-install pi-lock acp-lock
+.PHONY: install library-pages dev-crucible test test-serial run run-bg stop reload lint relay-lint relay-test installer-lint installer-test e2e-install pi-lock acp-lock
 
+# Every extra: the stores' and the exporters' libraries are imported by the
+# tests and read by pyright, and a bare sync would take them out.
 install:
-	uv sync
+	uv sync --all-extras
+	$(MAKE) --no-print-directory library-pages
 
-# The library's suite (packages/crucible, with its runtime extensions' tests),
-# then the applications' — two runs, since each has a `tests` package of its
-# own. In parallel, one worker per core (pytest-xdist): a test that binds a
+# The pages of the library, at the version uv.lock names, into docs/crucible
+# (ignored by git): where the support agent of an engine run from this tree
+# reads them, and where a link from docs/ to a page of the library can be
+# checked. The engine's image does the same while it is built.
+library-pages:
+	uv run --no-sync python deploy/library_pages.py uv.lock crucible-kit docs/crucible
+
+# Work on the library and the applications at once: a checkout of the library
+# beside this repository takes the pinned release's place in this environment,
+# as an editable install. `uv run` would put the release back on its next
+# call, so run the targets with UV_NO_SYNC=1 while the checkout is in
+# (`UV_NO_SYNC=1 make test`); `make install` returns to the pin. --no-config:
+# the checkout is usually ahead of the pin, and the constraint that holds the
+# release's version would refuse it. docs/crucible keeps the pinned
+# release's pages; the checkout's own are in its docs/.
+CRUCIBLE_CHECKOUT ?= ../crucible
+dev-crucible:
+	@test -f $(CRUCIBLE_CHECKOUT)/pyproject.toml || { \
+		echo "no checkout of the library at $(CRUCIBLE_CHECKOUT) — clone impi-lab/crucible there, or set CRUCIBLE_CHECKOUT"; exit 1; }
+	uv pip install --no-config --editable $(CRUCIBLE_CHECKOUT)
+	@echo "the library is now $(CRUCIBLE_CHECKOUT), editable — run targets with UV_NO_SYNC=1; make install puts the pin back"
+
+# The applications' suite; the library's own (with its runtime extensions'
+# tests, and the store against real servers) runs in its repository. In
+# parallel, one worker per core (pytest-xdist): a test that binds a
 # server asks the system for a port (port 0, then .port), so workers never
 # collide — `make lint` refuses a fixed one. worksteal: a worker that runs dry
 # takes tests queued on a busy one, since the slow tests sit together in a few
 # files. -q because -v lines from many workers interleave into noise; a failure
 # still prints in full.
-CRUCIBLE_DIR = packages/crucible
 test:
-	$(MAKE) -C $(CRUCIBLE_DIR) test
 	uv run pytest -n auto --dist worksteal -q
 
-# The same suites in one process each, in file order, with every test named:
-# for chasing a failure, or a test that passes alone and fails beside another.
+# The same suite in one process, in file order, with every test named: for
+# chasing a failure, or a test that passes alone and fails beside another.
 test-serial:
-	$(MAKE) -C $(CRUCIBLE_DIR) test-serial
 	uv run pytest -v
-
-# The library's own: its runtime extensions' tests, and the store conformance
-# suite against a real Mongo, PostgreSQL or MySQL in a throwaway container.
-extension-test test-mongo test-postgres test-mysql:
-	$(MAKE) -C $(CRUCIBLE_DIR) $@
 
 run:
 	uv run python -m impi.main
@@ -58,16 +75,15 @@ stop:
 reload:
 	@pkill -HUP -n -f '[i]mpi\.main' && echo "reload signalled" || echo "no engine process found"
 
-# The library by its own rules (its layers, its names, its tests), then the
-# applications: their layers against the library's, and the same checks of
-# modules and test ports, run over their sources by the library's scripts.
-APP_SOURCES = $(filter-out $(CRUCIBLE_DIR)/src,$(wildcard packages/*/src))
+# The applications: their layers against the library's, and the library's own
+# checks of modules and test ports (scripts/, copies of its scripts), run over
+# the sources and the tests here.
+APP_SOURCES = $(wildcard packages/*/src)
 lint:
-	$(MAKE) -C $(CRUCIBLE_DIR) lint
-	uv run ruff check packages tests scripts
+	uv run ruff check packages tests scripts deploy/locked_requirement.py deploy/library_pages.py
 	uv run lint-imports
-	uv run python $(CRUCIBLE_DIR)/scripts/check_facades.py $(APP_SOURCES)
-	uv run python $(CRUCIBLE_DIR)/scripts/check_test_ports.py --requires-port=WardServer,HostConfig tests
+	uv run python scripts/check_facades.py $(APP_SOURCES)
+	uv run python scripts/check_test_ports.py --requires-port=WardServer,HostConfig tests
 	uv run pyright
 
 # The browser relay is Go, so it sits outside ruff/pyright/pytest. The image
