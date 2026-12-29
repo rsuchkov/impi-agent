@@ -525,7 +525,7 @@ wheels = [
 
 [[package]]
 name = "crucible-kit"
-version = "0.78.0"
+version = "0.79.0"
 source = { editable = "packages/crucible" }
 dependencies = [
     { name = "agent-client-protocol" },
@@ -933,7 +933,7 @@ wheels = [
 
 [[package]]
 name = "impi"
-version = "0.78.0"
+version = "0.79.0"
 source = { editable = "packages/impi" }
 dependencies = [
     { name = "crucible-kit", extra = ["mattermost", "run-python", "slack"] },
@@ -2004,7 +2004,7 @@ wheels = [
 
 [[package]]
 name = "runtime-relay"
-version = "0.78.0"
+version = "0.79.0"
 source = { editable = "packages/runtime-relay" }
 dependencies = [
     { name = "aiohttp" },
@@ -2151,7 +2151,7 @@ wheels = [
 
 [[package]]
 name = "ward"
-version = "0.78.0"
+version = "0.79.0"
 source = { editable = "packages/ward" }
 dependencies = [
     { name = "crucible-kit", extra = ["mattermost", "slack"] },
@@ -2168,7 +2168,7 @@ requires-dist = [
 
 [[package]]
 name = "wardline"
-version = "0.78.0"
+version = "0.79.0"
 source = { editable = "packages/wardline" }
 dependencies = [
     { name = "httpx" },

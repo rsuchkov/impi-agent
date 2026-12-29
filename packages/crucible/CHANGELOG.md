@@ -11,6 +11,10 @@ and `ward` too.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.79.0 — 2026-12-29
+
 - **The library is distributed as `crucible-kit`.** The package you import is
   still `crucible`; what you install and depend on is `crucible-kit`, with
   the same extras (`crucible-kit[slack]`, `[mattermost]`, `[mongo]`,

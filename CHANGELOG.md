@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.79.0 — 2026-12-29
+
 - **Nothing changes for a deployment: no setting, default, command or
   behaviour of the engine is different.** This release makes the library the
   engine is built on, `crucible`, stand by itself in `packages/crucible` —

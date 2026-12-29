@@ -1,6 +1,6 @@
 [project]
 name = "crucible-kit"
-version = "0.78.0"
+version = "0.79.0"
 description = "A library for building agent applications on coding-agent runtimes: gateways, runtime drivers, typed tools, interactivity, storage — each behind a neutral port."
 readme = "README.md"
 license = "MPL-2.0"
