@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.78.0 — 2026-12-29
+
 - **An MCP server that lists its tools to a person gives each conversation
   that person's tools.** A `list_as: person` server (one that answers only a
   person's token, or a gateway that gives different people different tools)
