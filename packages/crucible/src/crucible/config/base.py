@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """What the parts of the settings stand on, and the settings that belong to no
 one topic: where the configuration is read from, the deployment's agents and
 their skill library, its data directory, the gateways an application adds,

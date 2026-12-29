@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The McpTurnStore facet of the MongoDB backend: the turns MCP clients' calls
 opened, one document per turn, with a date beside the ISO expiry for the TTL
 index (the gateway checks the expiry itself, since the TTL monitor runs when

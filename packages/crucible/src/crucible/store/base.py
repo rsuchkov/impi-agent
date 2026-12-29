@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Session-inventory port + the deterministic session-id rule.
 
 The id is derived, never invented: ``<agent>--<conversation_id>``, coerced to the

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Asking the engine before a built-in call runs: for the built-ins the agent's
 // profile names in runtime.confirm (TOOL_CONFIRM, CSV), the bridge's tool_call
 // hook posts the call to the tool server's confirm route — the same token,

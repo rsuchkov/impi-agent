@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // The tool server's request, without a runtime: node --test, Node's own type stripping.
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server } from "node:http";

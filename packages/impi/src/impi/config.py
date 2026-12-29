@@ -45,11 +45,11 @@ class ImpiSettings(Settings):
     support_model: str = ""
 
     # Whether the engine's telemetry (a turn ended, a tool ran — see
-    # docs/telemetry.md) is written to the log as JSON lines, impi's own
+    # packages/crucible/docs/telemetry.md) is written to the log as JSON lines, impi's own
     # receiver. Off for a deployment that reads the events some other way.
     telemetry_log: bool = True
     # The engine's telemetry as traces, to an OTLP/http collector (Arize
-    # Phoenix, Langfuse, Jaeger — docs/telemetry.md): the traces URL
+    # Phoenix, Langfuse, Jaeger — packages/crucible/docs/telemetry.md): the traces URL
     # (``…/v1/traces``); empty = no traces. Headers on every request as
     # ``name=value`` CSV (an API key); the service the spans belong to.
     telemetry_otlp_endpoint: str = ""

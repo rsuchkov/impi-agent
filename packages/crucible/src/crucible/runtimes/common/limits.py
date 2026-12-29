@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The limits a turn is held to, and the loop that holds it to them.
 
 Four clocks run beside a turn, whichever runtime runs it. The ceiling: a turn

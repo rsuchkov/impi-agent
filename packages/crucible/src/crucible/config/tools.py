@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The settings of what an agent acts through: the tool server and its
 confirmation windows, the model proxy, the MCP servers, the receiver of
 widget callbacks and the record of a turn's calls — with the grouped views

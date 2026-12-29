@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The three answers a human can give, as controls on a card.
 
 Allow once, allow for a while, deny. The ladder of windows is filtered by

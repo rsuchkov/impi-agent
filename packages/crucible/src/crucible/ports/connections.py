@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """What a tool sees of a person's connected accounts: the account, a token to
 call with, and the port that hands them out — nothing about whose they are or
 where they came from.

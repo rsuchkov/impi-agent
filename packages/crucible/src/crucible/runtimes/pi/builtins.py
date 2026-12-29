@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """pi's built-in tools as the port sees them: what kind of call each makes, the
 files a call names, and what a finished call comes to as tool output.
 

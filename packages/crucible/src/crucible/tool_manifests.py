@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Where the engine keeps tool manifests, and nothing about what is in them.
 
 A manifest is the list of tools a runtime process advertises to its model,

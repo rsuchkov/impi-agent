@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """ToolServer: a localhost HTTP door to the engine's tools, the one a runtime's
 tool extension posts to and a runtime that speaks MCP is pointed at.
 

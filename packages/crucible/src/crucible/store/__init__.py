@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Bot-side persistent state: the session inventory, the agent registry,
 scheduled work, approvals and processed-post dedup.
 
@@ -111,7 +115,7 @@ def open_store(
     except ImportError as exc:  # pragma: no cover - depends on how it was installed
         raise RuntimeError(
             "the mongo store backend needs the 'mongo' extra: "
-            "install crucible[mongo] (or add pymongo>=4.9)"
+            "install crucible-kit[mongo] (or add pymongo>=4.9)"
         ) from exc
     return MongoSessionStore(url, str(name), prefix=prefix)
 

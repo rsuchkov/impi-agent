@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The SessionStore facet of the relational store, with the small tables that
 live beside it: the agent registry snapshot (AgentStore), the answered-post
 dedup, and the widgets and forms awaiting a click (InteractionStore,

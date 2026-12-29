@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """What an application says of a call of a tool, before it runs and after.
 
 A tool's call reaches the engine's tool runner whichever way it was made — the

@@ -25,12 +25,12 @@ from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.runtime import PiRuntime
 from crucible.runtimes.pi.session import PiResult
 from crucible.store.sql import SqlStore, sqlite_url
+from crucible.testing.chat import FakeChat
 from impi.app import App, build_app
 from impi.config import ImpiSettings as Settings
 from impi.engine_tools import engine_tool_registry
 from impi.profiles import build_model_env
 from impi.runtimes import RuntimeRouter, build_pi_extensions
-from tests.fakes.fake_chat import FakeChat
 
 AGENT_YAML = """\
 name: assistant
@@ -346,8 +346,8 @@ async def test_the_scheduler_dispatches_through_the_agents_own_sink(tmp_path: Pa
     from crucible.interactions import AgentSink
     from crucible.ports.chat.flow import TurnOutcome
     from crucible.ports.engine_turn import DispatchError, TurnRequest
+    from crucible.testing.chat import FakeChat
     from impi.scheduling import SinkTurnDispatcher
-    from tests.fakes.fake_chat import FakeChat
 
     class Answering:
         def __init__(self) -> None:
@@ -387,8 +387,8 @@ async def test_an_engine_turn_whose_answer_is_asked_back_posts_nothing_and_retur
     from crucible.interactions import AgentSink
     from crucible.ports.chat.flow import TurnOutcome
     from crucible.ports.engine_turn import REPLY_RETURN, TurnRequest
+    from crucible.testing.chat import FakeChat
     from impi.scheduling import SinkTurnDispatcher
-    from tests.fakes.fake_chat import FakeChat
 
     class Answering:
         async def handle_batch(self, msgs, chat) -> TurnOutcome:
@@ -428,8 +428,8 @@ async def test_an_engine_turn_nobody_waits_in_says_so_to_its_tools_and_returns_w
         TurnRequest,
     )
     from crucible.ports.turn import TurnScope
+    from crucible.testing.chat import FakeChat
     from impi.scheduling import SinkTurnDispatcher
-    from tests.fakes.fake_chat import FakeChat
 
     waited = Awaiting(kind=AWAITING_CONFIRMATION, tool="transition_issue", args={"issue": "IPA-7"})
     seen: list[bool] = []
@@ -1164,19 +1164,6 @@ def test_the_fallback_report_covers_running_agents_with_a_chain(tmp_path: Path) 
     assert fine == []
 
 
-def test_configured_providers_are_the_logins_and_the_definitions(tmp_path: Path) -> None:
-    from crucible.runtimes.pi.auth_file import configured_providers
-
-    (tmp_path / "auth.json").write_text('{"openai-codex": {"type": "oauth"}, "anthropic": {"type": "api_key"}}')
-    (tmp_path / "models.json").write_text('{"providers": {"gateway": {"baseUrl": "http://g"}}}')
-    assert configured_providers(tmp_path) == {"openai-codex", "anthropic", "gateway"}
-    # What a process handed the credential file alone can use.
-    assert configured_providers(tmp_path, definitions=False) == {"openai-codex", "anthropic"}
-    (tmp_path / "models.json").write_text("not json")
-    (tmp_path / "auth.json").unlink()
-    assert configured_providers(tmp_path) == frozenset()
-
-
 async def test_an_engine_turn_for_an_http_agent_goes_through_the_hub(tmp_path: Path) -> None:
     from crucible.ports.chat.flow import TurnOutcome
     from crucible.ports.engine_turn import TurnRequest, TurnResult
@@ -1209,8 +1196,8 @@ async def test_a_request_with_a_scope_of_its_own_keeps_it_on_a_chat_agent(tmp_pa
     from crucible.ports.chat.types import EventReport
     from crucible.ports.engine_turn import TurnRequest
     from crucible.ports.turn import ENGINE_TURN_ATTRIBUTE, TurnScope
+    from crucible.testing.chat import FakeChat
     from impi.scheduling import SinkTurnDispatcher
-    from tests.fakes.fake_chat import FakeChat
 
     class Answering:
         def __init__(self) -> None:
@@ -1341,8 +1328,8 @@ async def test_an_engine_turn_goes_to_the_default_gateway_or_where_the_conversat
     from crucible.ports.chat.types import KIND_THREAD
     from crucible.ports.engine_turn import TurnRequest
     from crucible.store.base import GatewayAddress
+    from crucible.testing.chat import FakeChat
     from impi.scheduling import SinkTurnDispatcher
-    from tests.fakes.fake_chat import FakeChat
 
     class Recording:
         def __init__(self) -> None:

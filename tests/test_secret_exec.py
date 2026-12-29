@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from aiohttp import web
 
-from tests.conftest import free_port, serve_app
+from crucible.testing.servers import free_port, serve_app
 from ward.ca import CertificateAuthority
 from wardline import exec_cli
 

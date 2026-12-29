@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Markdown as a gateway reads it: prose, fenced code and tables, told apart.
 
 An agent writes plain Markdown for every gateway; a gateway that renders some

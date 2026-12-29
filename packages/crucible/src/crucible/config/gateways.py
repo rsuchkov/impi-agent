@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The settings of the ways in: Mattermost and Slack, the ws and http hubs
 with the services and callers registered on them, how a conversation is kept
 and answered, the command words, and the replicas an engine shares its

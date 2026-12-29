@@ -134,7 +134,7 @@ Enforced by: a per-agent **token** (which agent is calling) and a per-session
 as headers; the server checks the token against the agent's allowlist and
 believes the session id only beside its proof, compared in constant time. The
 proof is revoked when the process goes, so a copy that outlived it buys
-nothing. See the tool section of [architecture.md](architecture.md).
+nothing. See the tool section of [architecture.md](../packages/crucible/docs/architecture.md).
 
 Does not hold against: an **unconfined** process that can read another
 process's environment. Both secrets live in the runtime's environment, and a
@@ -599,7 +599,7 @@ Whoever holds the chat holds the agent's hands for as long as the chat does.
 Enforced by: nothing in the engine by itself — the platform's session is the
 platform's. An application that wants the agent held to the systems' bar
 puts a `TurnAdmission` in front of its turns (`ports.admission`,
-[building-an-app.md](building-an-app.md#composition-notes-from-the-field)): no turn runs
+[building-an-app.md](../packages/crucible/docs/building-an-app.md#composition-notes-from-the-field)): no turn runs
 for a person whose sign-in at the identity provider — a connection, with the
 moment it was made — is older than the rule allows, and the person is sent to
 sign in by a link that reaches them alone, wherever they wrote. The rule may
@@ -620,7 +620,7 @@ platform's session short.
 
 What crosses: an MCP client's call — another model's program, in a person's
 IDE or in a system of its own — into an agent here, as that person
-([mcp-gateway.md](mcp-gateway.md)). The client holds a token the person signed
+([mcp-gateway.md](../packages/crucible/docs/mcp-gateway.md)). The client holds a token the person signed
 in for and consented to; it speaks for them while the grant stands — twelve
 hours unused, a week at most.
 
@@ -715,7 +715,7 @@ deployment configured; the engine makes no model calls itself.
 | messages the agent is given (its own conversation, replayed history, the sender's name) | the provider, inside the prompt | the runtime's session file, per conversation | until deleted (`impi sessions`), or `SESSION_RETENTION_DAYS` when set |
 | attachments people send | the provider only if the runtime shows them (images, inline); otherwise the path | the engine's data volume | `ATTACHMENT_RETENTION_DAYS` idle days of the conversation, 14 by default; at most `ATTACHMENT_CONVERSATION_MAX_MB` per conversation |
 | tool results (a channel's posts, a ticket, a file's content) | the provider, as the model reads them | the session file, as part of the conversation | as above |
-| tool **arguments** | nowhere beyond the engine | the inventory, as the [tool trace](tool-trace.md) | `TOOL_TRACE_RETENTION_DAYS`, 14 by default |
+| tool **arguments** | nowhere beyond the engine | the inventory, as the [tool trace](../packages/crucible/docs/tool-trace.md) | `TOOL_TRACE_RETENTION_DAYS`, 14 by default |
 | tool **results** | — | **never stored** by the engine | — |
 | a built-in call's `title` and `locations` on `tool.started` — the runtime's own line for the call, which may be a whole command line (Claude Code's `Bash`) or the URL it fetches, and the paths it names | an http caller or a ws service (protocol 2) following the conversation — journaled like a card's arguments, which its `confirmation` event carries | the turn's journal, in the engine's memory | ten minutes past the turn (500 events per conversation on ws) |
 | telemetry (a turn ended, a tool ran, what it cost — names, ids, numbers, outcome words) | the log, and with `TELEMETRY_OTLP_ENDPOINT` the tracing collector named | the collector's | the collector's retention |
@@ -723,7 +723,7 @@ deployment configured; the engine makes no model calls itself.
 | the text as the model writes it, and the model's reasoning (`TextDelta`, `ThoughtDelta`) | a ws service that speaks protocol 2 and was granted them — each kind only as far as the operator allows the service (`WS_SERVICE_DELTAS__<NAME>`: `text`, `thoughts`; none by default); never a chat, a journal, the tool trace, the telemetry, OTLP or the history | nowhere: not journaled, not replayed, dropped while the service is away | — |
 | telemetry **content** — what the person wrote, what the agent answered, tool arguments — only with `TELEMETRY_CONTENT=text`, scrubbed of the turn's secrets and of what looks like one (a heuristic, as the log scrub is: a secret in prose or under an innocent name passes), cut at 8000 characters; tool results and the model's thinking never as fields, though an answer may quote one | the same log and collector | the collector's | the collector's retention |
 | a scheduled task's prompt, who set it, the application's note on it (`data`) | the provider, at each run (the prompt) | the inventory | until the task is removed, or thirty days after a one-off finished |
-| an MCP client's call: what was asked of the agent (as a digest), the turn's steps, and the agent's answer to it ([mcp-gateway.md](mcp-gateway.md)) | the client's model, as the call's result | the inventory (`mcp_turns`), so any replica answers a poll or a wait | ten minutes after the turn ends |
+| an MCP client's call: what was asked of the agent (as a digest), the turn's steps, and the agent's answer to it ([mcp-gateway.md](../packages/crucible/docs/mcp-gateway.md)) | the client's model, as the call's result | the inventory (`mcp_turns`), so any replica answers a poll or a wait | ten minutes after the turn ends |
 | who said what to whom (conversation ↔ session, last user; for a `claude`, `codex` or `antigravity` conversation the runtime's own session id and the mode a client chose) | nowhere | the inventory | until the session is deleted |
 | the broker's ledger (which agent asked for which secret, the command, the decision) | nowhere | the broker's own database | until removed by hand; never holds a value |
 | people's connected accounts: tokens (sealed), and the account's id, username, name, email and the userinfo fields `CONNECTION_ACCOUNT_EXTRA__<NAME>` names (a groups claim), readable | the provider, on each call a tool makes as them | the inventory | until they disconnect, reconnect, or a 401 ends it |

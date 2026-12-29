@@ -25,8 +25,8 @@ from crucible.interactions.screens import (
 )
 from crucible.ports.chat.interactions import form_from_json
 from crucible.ports.chat.types import ConversationRef, Form
-from tests.fakes.fake_chat import FakeChat as PostingChat
-from tests.fakes.presence import presence_of
+from crucible.testing.chat import FakeChat as PostingChat
+from crucible.testing.presence import presence_of
 from ward.approvers import Approvers
 from ward.chatops import (
     HANDLER,

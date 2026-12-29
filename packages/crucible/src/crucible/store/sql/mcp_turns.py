@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The turns MCP clients' calls opened — the McpTurnStore facet of the
 relational store: one row per turn, read by its id (a task's) or as its
 conversation's newest.

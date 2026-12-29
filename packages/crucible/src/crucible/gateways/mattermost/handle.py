@@ -1,6 +1,10 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """One agent's Mattermost handle, built for ``GatewayFactory`` — which loads
 this module only when an agent is given the Mattermost gateway, so the driver
-library (``crucible[mattermost]``) is imported by nobody else."""
+library (``crucible-kit[mattermost]``) is imported by nobody else."""
 
 from mattermostautodriver import AsyncTypedDriver
 

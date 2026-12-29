@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """AgentDirectory port: who our agents are, platform-neutrally.
 
 Gateways use it for dispatch decisions (e.g. "is this channel's only resident

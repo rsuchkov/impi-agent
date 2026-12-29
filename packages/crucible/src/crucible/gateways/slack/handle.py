@@ -1,6 +1,10 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """One agent's Slack handle, built for ``GatewayFactory`` — which loads this
 module only when an agent is given the Slack gateway, so Bolt and the SDK
-(``crucible[slack]``) are imported by nobody else."""
+(``crucible-kit[slack]``) are imported by nobody else."""
 
 from slack_bolt.async_app import AsyncApp
 

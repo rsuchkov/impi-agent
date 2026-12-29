@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """What the runtime's own settings say, where the engine has to know.
 
 The runtime reads ``settings.json`` from its agent directory (``PI_CODING_AGENT_DIR``)

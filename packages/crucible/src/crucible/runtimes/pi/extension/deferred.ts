@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // A deferred tool called before it was loaded. The runtime answers such a call
 // "Tool <name> not found" before any hook sees it, so the call cannot be run in
 // place; but the answer passes through message_end, where the bridge may

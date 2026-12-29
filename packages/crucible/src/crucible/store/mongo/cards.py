@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The HeldCardStore facet of the MongoDB store: one document per card a
 conversation holds outside a turn of its gateway's, ``_id`` the post id."""
 

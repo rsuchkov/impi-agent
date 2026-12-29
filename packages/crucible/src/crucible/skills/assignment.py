@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Assigning a library skill to an agent: editing ``runtime.skills`` in place.
 
 The assignment lives in the agent's own profile — one source of truth, visible

@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Application settings loaded from environment / .env (pydantic-settings).
 
 No module-level singleton on purpose: ``main.py`` builds one Settings and

@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Creating, listing and retiring tasks — the write side an agent or a CLI uses.
 
 Separate from the ticker on purpose: this validates and writes rows, the ticker

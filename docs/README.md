@@ -7,7 +7,12 @@ engine's own **support** agent reads at runtime (its environment carries
 Entries are concise and task-oriented — they are read by an agent, not only by
 people. Keep them accurate to the code.
 
-- **[architecture.md](architecture.md)** — how the engine works: the two
+The pages about the library the engine is built on — its architecture,
+building an application on it, the http, ws and MCP gateways, telemetry, the
+tool trace — live with the library, under
+`$IMPI_ROOT/packages/crucible/docs`. They are indexed here with the rest.
+
+- **[architecture.md](../packages/crucible/docs/architecture.md)** — how the engine works: the two
   packages, the layers and their boundaries, the `pi` runtime, gateways, tools,
   interactivity, and the request flows end to end.
 - **[creating-agents.md](creating-agents.md)** — write and register an agent:
@@ -16,7 +21,7 @@ people. Keep them accurate to the code.
 - **[skills.md](skills.md)** — the shared skill library: installing from a
   directory or a repository, giving skills to agents, `/skills`, and what
   carries over from other tools' skill formats.
-- **[telemetry.md](telemetry.md)** — what the engine tells about itself, as
+- **[telemetry.md](../packages/crucible/docs/telemetry.md)** — what the engine tells about itself, as
   events: turns with the model and tokens, tool calls, cards, MCP, tasks,
   connections, the engine's state; the `Telemetry` port, `impi`'s log
   receiver and the OTLP trace exporter (Phoenix, Langfuse).
@@ -54,7 +59,7 @@ people. Keep them accurate to the code.
   they enter a credential of their own, connected once in a direct message
   and used by tools acting as them: setting a provider up, the panel, the
   tools, keys and their rotation, and what it does not do yet.
-- **[tool-trace.md](tool-trace.md)** — the progress message a turn running
+- **[tool-trace.md](../packages/crucible/docs/tool-trace.md)** — the progress message a turn running
   tools shows (its steps, what it is on), the button that lists the calls
   afterwards (`TOOL_TRACE_AFTER=button`): what it shows (arguments and outcomes), what it never
   shows (results), and why.
@@ -65,13 +70,13 @@ people. Keep them accurate to the code.
   reactions as commands: how a command becomes an ordinary turn, per-platform
   setup (Mattermost / Slack), and the pattern for private, deterministic
   results (a handler beside the agent).
-- **[ws-gateway.md](ws-gateway.md)** — the WebSocket gateway for your own client
+- **[ws-gateway.md](../packages/crucible/docs/ws-gateway.md)** — the WebSocket gateway for your own client
   services: the frame protocol (a reply per turn, or protocol 2: the turn
   followed whole, deltas, catch-up, live cards), the working folder,
   conversation isolation, a minimal client.
-- **[http-gateway.md](http-gateway.md)** — the request/turn HTTP API for programs
+- **[http-gateway.md](../packages/crucible/docs/http-gateway.md)** — the request/turn HTTP API for programs
   that cannot hold a socket: turns, journals, busy, idempotent submits, cards.
-- **[mcp-gateway.md](mcp-gateway.md)** — the engine as an MCP server for an
+- **[mcp-gateway.md](../packages/crucible/docs/mcp-gateway.md)** — the engine as an MCP server for an
   agent on the outside (a library gateway, not run by `impi`): a person signs
   in and consents, the client's token, `ask_agent` and the application's
   tools, conversations by handle, tasks, the read and act doors.
@@ -85,7 +90,7 @@ people. Keep them accurate to the code.
   session, the agent's home, signing in).
 - **[troubleshooting.md](troubleshooting.md)** — common issues and how to diagnose
   them (logs, reload, session cleanup, callback networking).
-- **[building-an-app.md](building-an-app.md)** — for developers: the composition
+- **[building-an-app.md](../packages/crucible/docs/building-an-app.md)** — for developers: the composition
   pattern for building your own app on the `crucible` library (wiring helpers, a
   minimal skeleton).
 

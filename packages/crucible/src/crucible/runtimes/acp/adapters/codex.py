@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """CodexAdapter: OpenAI's Codex behind ``codex-acp``.
 
 The adapter is a node program that starts Codex's app server and speaks ACP

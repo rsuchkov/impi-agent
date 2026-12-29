@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // The fallback extension's own rules, without a runtime: node --test, Node's
 // own type stripping. The runtime's classifier is imported where the runtime is.
 import assert from "node:assert/strict";

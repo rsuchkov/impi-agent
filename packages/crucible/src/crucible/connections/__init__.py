@@ -1,9 +1,13 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """People's own accounts at a provider — an OAuth one, or a system that takes
 a credential the person enters — connected once and used by tools acting as
 them, the token never reaching the model.
 
 ``Connections`` is the service; the stores are ``crucible.store`` slices,
-sealing at rest is ``connections.sealing`` (``crucible[connections]``), and
+sealing at rest is ``connections.sealing`` (``crucible-kit[connections]``), and
 what a tool sees of it all is ``crucible.ports.connections``. See
 ``service.py`` for how a connect, a grant and a refresh go.
 """

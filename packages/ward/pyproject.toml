@@ -8,7 +8,7 @@ requires-python = ">=3.13"
 # runtime, no `pi`, no gateway machinery it does not use.
 dependencies = [
     # It asks its human on Slack or Mattermost, through the library's clients.
-    "crucible[slack,mattermost]",
+    "crucible-kit[slack,mattermost]",
     # The vocabulary its callers speak. Only `wardline.wire` is used here — the
     # two clients in that package are not this program's business, and a
     # contract in the root pyproject keeps it that way.
@@ -21,7 +21,7 @@ dependencies = [
 ward = "ward.cli:main"
 
 [tool.uv.sources]
-crucible = { workspace = true }
+crucible-kit = { workspace = true }
 wardline = { workspace = true }
 
 [build-system]

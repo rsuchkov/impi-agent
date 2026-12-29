@@ -101,7 +101,7 @@ symlink can't lead out of them:
   conversation's: one agent talks to many people, and a path into another
   conversation's directory is refused ("a file of another conversation's");
 - the **folder the turn works in**, when the client named one (`cwd` on
-  [http](http-gateway.md) or [ws](ws-gateway.md)) — for that turn only.
+  [http](../packages/crucible/docs/http-gateway.md) or [ws](../packages/crucible/docs/ws-gateway.md)) — for that turn only.
 
 Not the system temp directory: every process on the machine shares it, so a
 path into it could send what another conversation, or the engine, left there.
@@ -146,7 +146,7 @@ and receive them the same way, one frame per file:
  "name": "chart.png", "mime": "image/png", "data": "<base64>", "text": "caption"}
 ```
 
-See [ws-gateway.md](ws-gateway.md) for the rest of the protocol.
+See [ws-gateway.md](../packages/crucible/docs/ws-gateway.md) for the rest of the protocol.
 
 ## Limits
 
@@ -195,7 +195,7 @@ that hands a person's file on (an MCP tool whose argument the server declares
 as content, see [mcp.md](mcp.md)) asks that record, and gets the bytes only
 while the file is the one that arrived; the flow asks it too, once per turn,
 so a call on the file is captioned by the name the person gave it
-([tool-trace.md](tool-trace.md)).
+([tool-trace.md](../packages/crucible/docs/tool-trace.md)).
 
 Beside it, `<attachments>/.stash/<agent>/<conversation>/` is the
 conversation's stash: a value too long to hand the model whole — a

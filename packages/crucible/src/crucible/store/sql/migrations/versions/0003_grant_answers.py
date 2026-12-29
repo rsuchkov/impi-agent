@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """What a person chose on a card's fields, on the window they opened with it:
 one column on ``approval_grants`` (``ports.card_inputs``) — the answers as
 JSON, which every call under the window runs with. Empty on every row already

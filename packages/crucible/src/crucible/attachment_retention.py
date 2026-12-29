@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Forgetting a conversation's files by the conversation's age, not the file's.
 
 A file is kept as long as its conversation is alive: ``ATTACHMENT_RETENTION_DAYS``

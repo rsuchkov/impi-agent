@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """What differs between the databases the relational inventory runs on, and
 nothing else: how an engine is opened, how the schema is changed under a lock
 and in one piece, which file is the database's when it is one, the one
@@ -128,7 +132,7 @@ def open_engine(url: str) -> AsyncEngine:
     except ModuleNotFoundError as exc:
         raise ValueError(
             f"{driver} is not installed: the {backend} database needs the {extra} extra "
-            f"(crucible[{extra}], or the application's own extra of that name)"
+            f"(crucible-kit[{extra}], or the application's own extra of that name)"
         ) from exc
 
 

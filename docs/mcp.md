@@ -343,7 +343,7 @@ with `list_as: person` in `_mcp/<name>.yaml`. Then:
 
 An application with an entitlement source of its own gets these tools as the
 ceiling it is handed — the exact names the person has, where they lack any of
-the server's — and narrows further; see [building an app](building-an-app.md).
+the server's — and narrows further; see [building an app](../packages/crucible/docs/building-an-app.md).
 
 ## A person's file as an argument
 
@@ -440,4 +440,4 @@ applies what each check says: adds what was pinned since the start
 (`ToolWiring.add_tools`), withdraws (`ToolWiring.withdraw`), hands back
 what a review pinned again (`ToolWiring.restore`) and rewrites the manifests
 when definitions moved (`ToolWiring.refresh_manifests`); see "Tools from MCP
-servers" in [building-an-app.md](building-an-app.md).
+servers" in [building-an-app.md](../packages/crucible/docs/building-an-app.md).

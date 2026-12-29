@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 from crucible.store.sql import SqlStore, sqlite_url
-from tests.fakes.sql import legacy_sqlite, run_sql
+from crucible.testing.sql import legacy_sqlite, run_sql
 from ward.store import SecretPolicyRecord, WardStore
 from wardline.wire import APPROVAL_ALWAYS, APPROVAL_NEVER
 

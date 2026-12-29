@@ -1,4 +1,8 @@
-"""The engine's telemetry as traces, over OTLP (``crucible[otel]``).
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""The engine's telemetry as traces, over OTLP (``crucible-kit[otel]``).
 
 A ``Telemetry`` receiver that turns the events of a turn into spans a tracing
 backend draws as a tree — Arize Phoenix, Langfuse, Jaeger, anything that

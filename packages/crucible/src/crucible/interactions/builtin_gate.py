@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """BuiltinCallGate: the concrete ``BuiltinConfirmation`` port, over the ToolGate.
 
 A built-in tool of the runtime's that the profile asks about

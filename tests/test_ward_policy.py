@@ -4,7 +4,7 @@ Pure functions, so this is the cheap place to be exhaustive about the
 authorization rules — which is the point of keeping them out of the broker.
 """
 
-from crucible.approvals import GRANT_LADDER, humanize, windows
+from crucible.approvals import GRANT_LADDER, windows
 from ward.decisions import (
     DECISION_AUTO,
     DECISION_NO_POLICY,
@@ -72,15 +72,6 @@ def test_the_deployment_ceiling_applies_on_top_of_the_policy() -> None:
 
 def test_a_secret_with_no_policy_allows_no_window() -> None:
     assert ceiling(None, deployment_s=3600) == 0
-
-
-def test_durations_read_the_way_a_person_says_them() -> None:
-    assert humanize(60) == "1 min"
-    assert humanize(300) == "5 min"
-    assert humanize(900) == "15 min"
-    assert humanize(3600) == "1 hour"
-    assert humanize(7200) == "2 hours"
-    assert humanize(45) == "45s"
 
 
 def test_the_brokers_decision_vocabulary_is_closed_and_complete() -> None:

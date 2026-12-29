@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Loop guard: keeps one turn from running in circles. A small model repeats a
 // call that changes nothing, or varies it and gets the same answer back, and
 // reads a refusal only to try again; nothing bounds the number of calls in a

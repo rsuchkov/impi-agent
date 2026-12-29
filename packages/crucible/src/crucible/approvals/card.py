@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Rendering a card a human is about to make a security decision from.
 
 The layout — a title, labelled one-line fields, at most one code block — is the

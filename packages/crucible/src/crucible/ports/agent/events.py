@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Runtime events a flow can read without knowing the runtime.
 
 A runtime streams what it is doing through ``on_event``. Most of that stream is

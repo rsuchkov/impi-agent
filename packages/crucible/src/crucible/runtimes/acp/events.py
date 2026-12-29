@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """One prompt in flight on an ACP session, and what its updates mean to the port.
 
 The adapter reports a turn as session updates — text as the model writes it, a

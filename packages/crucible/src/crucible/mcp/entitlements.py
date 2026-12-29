@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """What a conversation has of the MCP servers that list their tools to a
 person (``list_as: person``): the tools the server lists to the person whose
 turn it is — an ``EntitlementSource`` of the engine's own.

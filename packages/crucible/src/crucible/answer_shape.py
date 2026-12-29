@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """An answer held to a JSON schema — what a program that started a turn asked
 for (``TurnRequest.output_schema``): the agent's final text, read as JSON, is
 the object the schema describes or it is not, and the one word of why.

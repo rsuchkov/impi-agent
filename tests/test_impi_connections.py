@@ -28,6 +28,12 @@ from crucible.ports.turn import (
     TurnScope,
 )
 from crucible.skills import SkillLibrary
+from crucible.testing.connections import (
+    ALICE,
+    FakeOAuthProvider,
+    MemoryConnectionStore,
+    MemoryLinkStore,
+)
 from impi import cli
 from impi.config import ImpiSettings
 from impi.connections import (
@@ -41,8 +47,6 @@ from impi.connections import (
 from impi.connections_config import connection_providers
 from impi.connections_screen import ConnectionsScreen, ConnectReturn
 from impi.deployment_report import connections_report
-from tests.fakes.connections import MemoryConnectionStore, MemoryLinkStore
-from tests.test_connections import ALICE, FakeProvider
 
 GITLAB = {
     "CONNECTION_CLIENT_ID__GITLAB": "client",
@@ -360,7 +364,7 @@ def _text(view) -> str:
     return "\n".join(c.text for c in view.cards)
 
 
-def _screen(provider: FakeProvider, *, providers=("gitlab",), owner="mattermost:u1"):
+def _screen(provider: FakeOAuthProvider, *, providers=("gitlab",), owner="mattermost:u1"):
     service = Connections(
         connections=MemoryConnectionStore(), links=MemoryLinkStore(), providers={"gitlab": provider},
         sealer=FernetSealer([new_sealing_key()]),
@@ -377,18 +381,18 @@ def _state(value: str = "") -> ScreenState:
 
 
 async def test_the_screen_opens_only_in_a_direct_message_and_binds_its_command() -> None:
-    _, screen = _screen(FakeProvider())
+    _, screen = _screen(FakeOAuthProvider())
     assert screen.direct_only is True and screen.command == "accounts"
 
 
 async def test_an_agent_with_no_provider_says_so() -> None:
-    _, screen = _screen(FakeProvider(), providers=())
+    _, screen = _screen(FakeOAuthProvider(), providers=())
     view = await screen.render(_state(), user_id="u1")
     assert "uses no connected accounts" in _text(view) and not view.cards[0].actions
 
 
 async def test_connect_hands_the_link_to_the_clicker_alone() -> None:
-    provider = FakeProvider()
+    provider = FakeOAuthProvider()
     service, screen = _screen(provider)
 
     index = await screen.render(_state(), user_id="u1")
@@ -409,7 +413,7 @@ async def test_connect_hands_the_link_to_the_clicker_alone() -> None:
 
 
 async def test_a_provider_the_agent_may_not_use_is_not_acted_on() -> None:
-    service, screen = _screen(FakeProvider(), providers=("jira",))
+    service, screen = _screen(FakeOAuthProvider(), providers=("jira",))
     view = await screen.render(_state("connect:gitlab"), user_id="u1")
     assert view.private_note == "" and "gitlab" not in _text(view)
 
@@ -419,7 +423,7 @@ async def test_a_provider_the_agent_may_not_use_is_not_acted_on() -> None:
     (ConnectionsError("down"), "did not confirm the revoke"),
 ])
 async def test_disconnect_says_whether_the_provider_confirmed(revoke_error, says: str) -> None:
-    provider = FakeProvider()
+    provider = FakeOAuthProvider()
     service, screen = _screen(provider)
     state, code = provider.consent(await service.begin("mattermost:u1", "gitlab"))
     await service.finish(state, code)
@@ -432,7 +436,7 @@ async def test_disconnect_says_whether_the_provider_confirmed(revoke_error, says
 
 
 async def test_a_disconnect_from_a_credential_provider_says_it_still_works_there() -> None:
-    from tests.test_connections import FakeCredentialProvider
+    from crucible.testing.connections import FakeCredentialProvider
 
     provider = FakeCredentialProvider()
     service = Connections(
@@ -454,7 +458,7 @@ async def test_a_disconnect_from_a_credential_provider_says_it_still_works_there
 
 
 async def test_a_provider_that_does_not_answer_is_a_note_not_a_crash() -> None:
-    service, screen = _screen(FakeProvider())
+    service, screen = _screen(FakeOAuthProvider())
 
     async def down(owner, provider, **kwargs):
         raise ConnectionsError("down")
@@ -530,7 +534,7 @@ def test_a_new_key_goes_first_and_the_old_ones_keep_opening(
 
 
 async def test_an_offer_shows_one_provider_and_its_connect_remembers_the_message() -> None:
-    provider = FakeProvider()
+    provider = FakeOAuthProvider()
     service, screen = _screen(provider, providers=("gitlab", "jira"))
     begun: list[str] = []
     real_begin = service.begin
@@ -559,7 +563,7 @@ async def test_an_offer_shows_one_provider_and_its_connect_remembers_the_message
 
 
 async def test_connected_is_said_only_when_the_store_agrees() -> None:
-    provider = FakeProvider()
+    provider = FakeOAuthProvider()
     service, screen = _screen(provider)
     said = ScreenState(screen="accounts", agent="assistant", data={"focus": "gitlab", "value": "connected:gitlab"})
 
@@ -618,7 +622,7 @@ async def test_a_redraw_the_owner_is_not_admitted_to_is_skipped_not_raised(caplo
 
 def _connections(**gateways: str):
     service = Connections(
-        connections=MemoryConnectionStore(), links=MemoryLinkStore(), providers={"gitlab": FakeProvider()},
+        connections=MemoryConnectionStore(), links=MemoryLinkStore(), providers={"gitlab": FakeOAuthProvider()},
         sealer=FernetSealer([new_sealing_key()]),
     )
     return ConnectedAccounts(

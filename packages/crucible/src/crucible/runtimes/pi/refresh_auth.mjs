@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Refresh every OAuth login in the runtime's credential file that expires
 // within a margin, with the runtime's own code: its credential store (which
 // locks the file and re-reads it before it writes) and its providers.

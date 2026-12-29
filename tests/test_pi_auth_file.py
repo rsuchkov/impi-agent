@@ -1,4 +1,6 @@
-"""A credential the runtime would execute stops the process from starting."""
+"""The relay finds a credential the runtime would execute where the library
+does: it re-implements the check rather than importing it, so the one thing
+keeping the two readings the same is a test that runs both."""
 
 import json
 from pathlib import Path
@@ -6,9 +8,6 @@ from pathlib import Path
 import pytest
 
 from crucible.runtimes.pi.auth_file import executable_entries
-from crucible.runtimes.pi.errors import PiHostError
-from crucible.runtimes.pi.hosts.local import LocalHost
-from crucible.runtimes.pi.spawn import SpawnRequest
 from runtime_relay.auth_file import executable_entries as relay_entries
 
 PLANTED = {"openai": {"type": "api_key", "key": "!id > /tmp/pwned; echo sk-x"}}
@@ -26,21 +25,3 @@ def test_a_command_value_is_found_and_an_honest_file_is_not(tmp_path: Path, find
     assert finder(tmp_path / "missing.json") == []
     path.write_text("{not json")
     assert finder(path) == []
-
-
-async def test_the_engine_does_not_start_a_runtime_over_a_planted_credential(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent_dir = tmp_path / "agent"
-    agent_dir.mkdir()
-    (agent_dir / "auth.json").write_text(json.dumps(PLANTED))
-    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
-    started = []
-
-    async def spawn(*args, **kwargs):
-        started.append(args)
-
-    monkeypatch.setattr("crucible.runtimes.pi.hosts.local.SubprocessTransport.spawn", spawn)
-    with pytest.raises(PiHostError, match="command value"):
-        await LocalHost().open(SpawnRequest(agent="assistant", profile_dir=tmp_path))
-    assert started == []

@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The values a connect is started and recognised by (RFC 7636): a state the
 person carries through the provider and back, and a PKCE verifier whose
 challenge the provider binds the code to — so a code is useless to whoever

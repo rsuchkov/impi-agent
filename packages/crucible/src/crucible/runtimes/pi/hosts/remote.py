@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """RemoteHost: a runtime host that is not this process.
 
 The agent's runtime runs in a container of its own; this end opens a WebSocket

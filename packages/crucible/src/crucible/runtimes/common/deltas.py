@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """DeltaStretches: a turn's text and reasoning as they are written.
 
 A turn that asked for deltas (``Deltas``) is told each piece of the model's

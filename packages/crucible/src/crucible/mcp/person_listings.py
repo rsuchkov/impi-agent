@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """What a server that lists its tools to a person (``list_as: person``) lists
 to each one: taken with their own token before a turn of theirs, and kept for
 a while.

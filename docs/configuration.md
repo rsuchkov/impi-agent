@@ -110,8 +110,8 @@ command in that message's conversation, as a slash command or a shortcut would
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `GATEWAY` | `mattermost` | the gateways agents are reached through (`mattermost` \| `slack` \| `ws` \| `http`), as a CSV when several; override per agent with `AGENTS_GATEWAY__<AGENT>`. The library's fifth kind, `mcp` ([mcp-gateway.md](mcp-gateway.md)), `impi` does not run: an agent put on it is skipped with a word in the log |
-| `JOIN_RUNNING_TURNS` | `false` | a person's message into a conversation whose turn is running joins that turn, on every gateway (`http` included) — read by the model before its next call, answered in it — instead of waiting for the next turn (chat) or being refused with 409 (`http`); one the turn ends without reading runs next ([http-gateway.md](http-gateway.md)) |
+| `GATEWAY` | `mattermost` | the gateways agents are reached through (`mattermost` \| `slack` \| `ws` \| `http`), as a CSV when several; override per agent with `AGENTS_GATEWAY__<AGENT>`. The library's fifth kind, `mcp` ([mcp-gateway.md](../packages/crucible/docs/mcp-gateway.md)), `impi` does not run: an agent put on it is skipped with a word in the log |
+| `JOIN_RUNNING_TURNS` | `false` | a person's message into a conversation whose turn is running joins that turn, on every gateway (`http` included) — read by the model before its next call, answered in it — instead of waiting for the next turn (chat) or being refused with 409 (`http`); one the turn ends without reading runs next ([http-gateway.md](../packages/crucible/docs/http-gateway.md)) |
 | `CHANNEL_CONVERSATION_PER_AUTHOR` | `false` | a channel, or a thread in one, is a conversation of its own per person who speaks to the agent there (`AuthorKey`, on every gateway — a ws frame of kind `thread`/`channel` with a `user_id` too): their session and memory, the thread's replies as context either way; the answer still goes in the thread. The turn is then the author's own, and a tool that acts as the person — a connection tool, an MCP server's tool with `${connection:…}` — acts there as it does in a direct message ([security.md](security.md)) |
 
 Gateway kinds mix freely in one engine process — agent A on Slack, agent B on
@@ -140,7 +140,7 @@ a channel or a thread with `CHANNEL_CONVERSATION_PER_AUTHOR`.
 ## ws gateway (custom client services)
 
 A duplex WebSocket hub for your own programs — see
-[ws-gateway.md](ws-gateway.md). Started only when some agent has
+[ws-gateway.md](../packages/crucible/docs/ws-gateway.md). Started only when some agent has
 `AGENTS_GATEWAY__<AGENT>=ws`.
 
 | Variable | Default | Purpose |
@@ -173,7 +173,7 @@ stop the engine.
 
 A request/turn HTTP API for programs that cannot hold a socket open — a browser
 behind someone else's server, a caller spread over several nodes; see
-[http-gateway.md](http-gateway.md). Started when some agent has
+[http-gateway.md](../packages/crucible/docs/http-gateway.md). Started when some agent has
 `AGENTS_GATEWAY__<AGENT>=http`, or the engine is a replica (below).
 
 | Variable | Default | Purpose |
@@ -483,7 +483,7 @@ whose turn it is ([connections.md](connections.md)).
 | `INTEGRATIONS_PUBLIC_URL` | `""` | URL a containerized Mattermost calls back to; default `http://host.containers.internal:{port}`; `auto` = detect the host LAN IP at startup |
 | `INTEGRATIONS_SECRET` | minted on first start | a segment of every callback path (`<public url>/<secret>/interact`, `/dialog`, `/command/<agent>`): the receiver answers 403 off it, so only the Mattermost that was handed the URL can click, submit or run a command. At least 16 of `[A-Za-z0-9_-]`. Changing it means re-registering every slash command — see [commands.md](commands.md) |
 | `INTEGRATIONS_UI_TIMEOUT` | `90` | seconds to await a human on a blocking confirm/select (and on a tool's confirmation card) before default-reject. Must stay below 270: the runtime's tool extension gives up on a call after 300 s, and an answer arriving later would run a call the model was already told had failed |
-| `TOOL_TRACE_ENABLED` | `true` | the progress message while a turn runs tools (its steps so far; never results) — in the thread, or in a thread under the message the turn answered — and the http journal's record of the calls; see [tool-trace.md](tool-trace.md); needs interactivity |
+| `TOOL_TRACE_ENABLED` | `true` | the progress message while a turn runs tools (its steps so far; never results) — in the thread, or in a thread under the message the turn answered — and the http journal's record of the calls; see [tool-trace.md](../packages/crucible/docs/tool-trace.md); needs interactivity |
 | `TOOL_TRACE_AFTER` | `nothing` | what becomes of the progress message when the turn ends: `nothing` — deleted, the reply stands alone; `button` — it settles into the button that opens the list of calls |
 | `TOOL_TRACE_RETENTION_DAYS` | `14` | drop traces older than this at startup; `0` keeps them all |
 | `USAGE_RETENTION_DAYS` | `90` | drop rows of the `usage` ledger (what turns cost, for `runtime.budget`) older than this at startup; `0` keeps them all |
@@ -596,7 +596,7 @@ person about — a read-only command runs unasked).
 |---|---|---|
 | `TOOL_APPROVERS` | `""` | who may answer a tool's confirmation card (CSV of platform user ids). Empty = the person whose message the turn answers: in a burst merged into one turn the newest one's author, for a scheduled task the person who scheduled it; a conversation that names no person is answered by anyone in it. One set for every agent and gateway — name ids from each platform in use (an application with a `PersonKey` names persons). A click from anyone else is told so privately and the card stays live |
 | `TOOL_MAX_GRANT_S` | `900` | longest window a human may open for a gated tool (`0` = ask every time). A window covers that tool in the conversation where it was opened — another thread or direct message with the same agent is asked afresh |
-| `APP_GATEWAYS` | `""` | the kinds of the gateways an application on the library builds itself (CSV of lowercase words, none of the engine's): only then may a profile's `runtime.tools_by_gateway` and `TOOL_MAX_GRANT_S_BY_GATEWAY` name them. `impi` builds none; see [building-an-app.md](building-an-app.md) |
+| `APP_GATEWAYS` | `""` | the kinds of the gateways an application on the library builds itself (CSV of lowercase words, none of the engine's): only then may a profile's `runtime.tools_by_gateway` and `TOOL_MAX_GRANT_S_BY_GATEWAY` name them. `impi` builds none; see [building-an-app.md](../packages/crucible/docs/building-an-app.md) |
 | `TOOL_MAX_GRANT_S_BY_GATEWAY` | `""` | a ceiling of a gateway's own, CSV of `<gateway>=<seconds>` (`slack=900,mcp=0`); a gateway not named keeps `TOOL_MAX_GRANT_S`. `0` on a gateway where a cloud model asks: no "allow for…" on its cards, and a window opened elsewhere does not let a call from there through |
 | `TOOL_CALL_GRANT_TTL_S` | `86400` | how long a one-call grant an application gives (`ToolGate.grant_call`, to go on with a turn nobody waited in) stays usable, in seconds, more than 0: one call of the tool with exactly those arguments, in that conversation, once. A person read that very call, so neither `TOOL_MAX_GRANT_S`, a gateway's `0` nor a tool that opens no windows stops it |
 
@@ -605,9 +605,9 @@ person about — a read-only command runs unasked).
 | Variable | Default | Purpose |
 |---|---|---|
 | `LOG_LEVEL` | `INFO` | root log level |
-| `TELEMETRY_LOG` | `true` | the engine's telemetry — a turn ended, a tool ran, a card was answered — as INFO lines of JSON on logger `impi.telemetry` ([telemetry.md](telemetry.md)), so `LOG_LEVEL` at `INFO` or lower; off for a deployment that reads the events some other way |
+| `TELEMETRY_LOG` | `true` | the engine's telemetry — a turn ended, a tool ran, a card was answered — as INFO lines of JSON on logger `impi.telemetry` ([telemetry.md](../packages/crucible/docs/telemetry.md)), so `LOG_LEVEL` at `INFO` or lower; off for a deployment that reads the events some other way |
 | `TELEMETRY_STATE_S` | `60` | how often (s) the engine's state (sessions alive and busy, turns waiting) is told; `0` never |
-| `TELEMETRY_OTLP_ENDPOINT` | `` | an OTLP/http collector's traces URL (`…/v1/traces`, Arize Phoenix, Langfuse, Jaeger): every turn's events go there as a tree of spans ([telemetry.md](telemetry.md)); empty = no traces; needs the `otel` extra (in the image) |
+| `TELEMETRY_OTLP_ENDPOINT` | `` | an OTLP/http collector's traces URL (`…/v1/traces`, Arize Phoenix, Langfuse, Jaeger): every turn's events go there as a tree of spans ([telemetry.md](../packages/crucible/docs/telemetry.md)); empty = no traces; needs the `otel` extra (in the image) |
 | `TELEMETRY_OTLP_HEADERS` | `` | headers on every request to the collector, `name=value` CSV (an API key) |
 | `TELEMETRY_SERVICE_NAME` | `impi` | the service the spans belong to |
 | `TELEMETRY_CONTENT` | `none` | `text` makes the telemetry carry a turn's input and answer and tool arguments (scrubbed of secrets, cut at 8000 characters) — on the spans as `input.value`/`output.value`, and in the log; `none` keeps the events to facts |

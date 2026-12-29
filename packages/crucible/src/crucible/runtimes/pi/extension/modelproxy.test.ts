@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // The model proxy extension's own reading of its variable: node --test.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -5,8 +9,8 @@ import { test } from "node:test";
 import { readRoute } from "./modelproxy.ts";
 
 test("the route is the variable's url and provider; anything else is no route", () => {
-  assert.deepEqual(readRoute('{"url":"http://impi:8422/models/openai","provider":"openai"}'), {
-    url: "http://impi:8422/models/openai",
+  assert.deepEqual(readRoute('{"url":"http://engine:8422/models/openai","provider":"openai"}'), {
+    url: "http://engine:8422/models/openai",
     provider: "openai",
   });
   assert.equal(readRoute(undefined), null);

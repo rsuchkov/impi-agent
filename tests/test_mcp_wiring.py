@@ -7,25 +7,11 @@ import pytest
 
 from crucible.config import Settings
 from crucible.mcp import McpLibrary, McpServer, Snapshot, ToolDefinition
-from crucible.profiles import FsProfileStore, ProfileError
+from crucible.testing.mcp_http import ECHO, WIPE
 from crucible.tools.wiring import ToolWiring, declared
 from impi.app import build_app
 from impi.engine_tools import engine_tool_registry
-from tests.fakes.mcp_http import ECHO, WIPE
 from tests.test_main_wiring import _settings
-from tests.test_profile_loader import GOOD_YAML, _write_agent
-
-STDIO_SERVER = str(Path(__file__).parent / "fakes" / "mcp_stdio_server.py")
-
-
-def test_the_loader_takes_a_whole_servers_tools_and_no_other_pattern(tmp_path: Path) -> None:
-    _write_agent(tmp_path, "assistant", GOOD_YAML.replace("tools: [list_agents]", "tools: [read, mcp__github__*, mcp__stands__list]"))
-    spec = FsProfileStore(tmp_path, library=None).get("assistant")
-    assert spec.tools == ("read", "mcp__github__*", "mcp__stands__list")
-    for entry in ("mcp__*", "mcp__GitHub__*", "list_*", "mcp__github__*x"):
-        _write_agent(tmp_path / entry.replace("*", "s"), "assistant", GOOD_YAML.replace("[list_agents]", f"[{entry}]"))
-        with pytest.raises(ProfileError, match="name each tool"):
-            FsProfileStore(tmp_path / entry.replace("*", "s"), library=None).get("assistant")
 
 
 def _pinned_library(root: Path, name: str = "github", **server) -> McpLibrary:
@@ -273,4 +259,3 @@ def test_a_withdrawn_tool_is_not_held_back_by_its_servers_pattern(tmp_path: Path
     assert held.env[DEFERRED_ENV] == "mcp__github__echo"
     assert held.append_system_prompt.endswith(DEFERRED_NOTE % "mcp__github__echo")
     assert "mcp__github__wipe" not in held.append_system_prompt
-

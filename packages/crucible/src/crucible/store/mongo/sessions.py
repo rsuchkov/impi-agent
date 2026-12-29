@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The MongoDB backend: the session inventory, plus the interaction, form,
 dedup and agent facets, composed with the task and approval mixins into the one
 class an application constructs.

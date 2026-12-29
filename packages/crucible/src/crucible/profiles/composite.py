@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """CompositeProfileStore: merge several profile stores into one.
 
 Lets an application load its own engine-bundled agents alongside the user's agents

@@ -523,7 +523,7 @@ locally instead of attempting a post.
 ## A ws service's hello, folder or click is refused
 
 A ws service is told why in an `error` frame with a `code`
-([ws-gateway.md](ws-gateway.md)):
+([ws-gateway.md](../packages/crucible/docs/ws-gateway.md)):
 
 - `protocol` — a `hello` with another protocol number than 2, or `features`
   that are not a list of strings; or `subscribe`/`action` on a connection

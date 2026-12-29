@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Fallback models: when a run fails on its model, switch the session to the
 // next model of the chain, so the runtime's own automatic retry continues the
 // turn there — no prompt is sent again, the conversation's memory holds the

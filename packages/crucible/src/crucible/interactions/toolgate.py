@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """ToolGate: the "are you sure?" in front of a tool call.
 
 A tool may declare ``requires_confirmation``; this is the one place that asks.

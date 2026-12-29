@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """A ``CredentialProvider`` over HTTP: a system whose people make a credential
 themselves — a personal token, an API key — and whose API says whose it is
 when asked with it: a self-hosted log store, a dashboard. ``identify`` asks

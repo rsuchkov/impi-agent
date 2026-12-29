@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The settings of the agents' runtime processes: which runtime and model an
 agent runs on, how many sessions and for how long, where a conversation's
 memory lives, what confines a process

@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """MattermostReactions: an emoji on a post as a command, over the WebSocket.
 
 The Mattermost half of what ``gateways/reactions.py`` describes: a

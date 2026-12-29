@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """What the MCP gateway's authorization server issues (``gateways.mcp``):
 an authorization a client asked for and a person signed in and consented to,
 and the grant — the tokens — it came to. Vocabulary over nothing: the store

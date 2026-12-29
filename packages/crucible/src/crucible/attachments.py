@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """AttachmentStore: where files that arrive with a message land on local disk.
 
 A plain file store, like the skill library — no engine machinery, no database.

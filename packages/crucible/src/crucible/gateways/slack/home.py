@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The application's half of a Slack app's Home and agent panel.
 
 Slack sends ``app_home_opened`` when a person opens the app's Home or its agent

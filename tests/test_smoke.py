@@ -12,7 +12,7 @@ def test_package_version_is_the_installed_one():
     import crucible
 
     assert impi.__version__ == metadata.version("impi")
-    assert crucible.__version__ == metadata.version("crucible")
+    assert crucible.__version__ == metadata.version("crucible-kit")
 
 
 def test_settings_defaults():

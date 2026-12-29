@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Sealing at rest with Fernet (AES-128-CBC + HMAC-SHA256), over a list of keys.
 
 The first key seals; every key opens. So a new key is put first and the old
@@ -5,7 +9,7 @@ one kept after it until everything sealed under the old one has been resealed
 or has ended — nobody is logged out by the change. A value no key opens
 answers None, and the service treats that connection as gone.
 
-Needs the ``cryptography`` package: ``crucible[connections]``.
+Needs the ``cryptography`` package: ``crucible-kit[connections]``.
 """
 
 from collections.abc import Sequence

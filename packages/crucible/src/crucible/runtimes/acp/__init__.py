@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """ACP driver: runs an agent on any runtime that speaks the Agent Client
 Protocol over stdio — Claude Code through ``claude-agent-acp`` and Codex
 through ``codex-acp``, Antigravity by its own ``agy acp``.

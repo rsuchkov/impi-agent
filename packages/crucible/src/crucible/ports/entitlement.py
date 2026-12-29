@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """What one conversation may do, as distinct from what its agent may do.
 
 An agent's profile says which tools it has and what its system prompt is, once,

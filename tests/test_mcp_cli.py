@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from crucible.testing.mcp_http import FakeMcpHttp
+from crucible.testing.servers import free_port
 from impi import cli
-from tests.conftest import free_port
-from tests.fakes.mcp_http import FakeMcpHttp
 
 
 @pytest.fixture
@@ -90,7 +90,7 @@ async def _run(main, argv: list[str]) -> int:
 
 
 async def test_add_marks_a_tool_that_takes_a_persons_file(agents_dir: Path, capsys) -> None:
-    from tests.fakes.mcp_http import ECHO as ECHO_WIRE
+    from crucible.testing.mcp_http import ECHO as ECHO_WIRE
 
     recognise = {"name": "recognise", "description": "Recognise an invoice.",
                  "inputSchema": {"type": "object", "properties": {"document": {"type": "string", "contentEncoding": "base64"}}}}
@@ -189,7 +189,7 @@ async def test_refresh_as_with_add_joins_a_persons_listing_to_the_snapshot(perso
     person at a time: what this one is listed joins what was pinned — a new
     tool added, one listed otherwise replaced — and the tools they are not
     listed stay. Without --add their listing is the whole snapshot."""
-    from tests.fakes.mcp_http import ECHO as ECHO_WIRE
+    from crucible.testing.mcp_http import ECHO as ECHO_WIRE
 
     key, library, declare = person_listed
     server = await _server(token="person-tok")

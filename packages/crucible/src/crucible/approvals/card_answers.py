@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The answers a person gives to the fields an application put on a confirmation
 card (``ports.card_inputs``), as the engine checks and shows them: what a form
 may ask with, where each field starts, whether an answer is one its field

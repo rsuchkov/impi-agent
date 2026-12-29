@@ -668,9 +668,9 @@ def test_agent_add_names_the_runtime_in_the_profile(tmp_path, _isolated_env):
 
 
 def test_runtime_login_runs_the_clis_login_for_a_claude_agent_and_refuses_for_pi(tmp_path, monkeypatch, _isolated_env, capsys):
-    from tests.test_acp_driver import FAKE_CLI, _staged_adapter
+    from crucible.runtimes.acp.testing import FAKE_CLAUDE_CLI, staged_claude_adapter
 
-    root = _staged_adapter(tmp_path / "stage", monkeypatch, cli=FAKE_CLI)
+    root = staged_claude_adapter(tmp_path / "stage", monkeypatch, cli=FAKE_CLAUDE_CLI)
     monkeypatch.setenv("CLAUDE_ACP_BIN", str(root / ".bin" / "claude-agent-acp"))
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     assert cli.main(["agent", "add", "--name", "coder", "--role", "r", "--bot-token", "t", "--runtime", "claude", "--yes"]) == 0
@@ -695,9 +695,9 @@ def test_runtime_login_runs_the_clis_login_for_a_claude_agent_and_refuses_for_pi
 def test_agent_add_on_codex_scaffolds_a_profile_codex_runs_and_login_runs_codexs(tmp_path, monkeypatch, _isolated_env, capsys):
     import yaml
 
-    from tests.test_acp_driver import FAKE_CODEX_CLI, _staged_codex
+    from crucible.runtimes.acp.testing import FAKE_CODEX_CLI, staged_codex_adapter
 
-    root = _staged_codex(tmp_path / "stage", monkeypatch, cli=FAKE_CODEX_CLI)
+    root = staged_codex_adapter(tmp_path / "stage", monkeypatch, cli=FAKE_CODEX_CLI)
     monkeypatch.setenv("CODEX_ACP_BIN", str(root / ".bin" / "codex-acp"))
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.delenv("DISPLAY", raising=False)

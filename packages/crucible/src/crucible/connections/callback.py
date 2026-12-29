@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The pages a person's browser reaches: ``GET /oauth/callback``, where a
 provider sends them back, and ``/connect/{state}``, the form that asks them
 for a credential where a system has no OAuth.

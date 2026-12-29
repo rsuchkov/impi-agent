@@ -23,6 +23,7 @@ from crucible.runtimes.pi.errors import PiHostError
 from crucible.runtimes.pi.profiles import PiProfile
 from crucible.runtimes.pi.runtime import PiRuntime
 from crucible.store.sql import SqlStore
+from crucible.testing.servers import free_port, serve_app
 from impi.app import App, build_app
 from impi.config import ImpiSettings as Settings
 from impi.runtimes import (
@@ -33,7 +34,6 @@ from impi.runtimes import (
 )
 from runtime_relay.config import HostConfig
 from runtime_relay.server import RelayServer
-from tests.conftest import free_port, serve_app
 
 ASSISTANT_YAML = """\
 name: assistant
@@ -372,9 +372,9 @@ def _blank_spec():
 
 
 def _staged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    from tests.test_acp_driver import FAKE_CLI, _staged_adapter
+    from crucible.runtimes.acp.testing import FAKE_CLAUDE_CLI, staged_claude_adapter
 
-    root = _staged_adapter(tmp_path / "stage", monkeypatch, cli=FAKE_CLI)
+    root = staged_claude_adapter(tmp_path / "stage", monkeypatch, cli=FAKE_CLAUDE_CLI)
     return root / ".bin" / "claude-agent-acp"
 
 
@@ -565,17 +565,17 @@ async def test_outside_the_engine_a_codex_conversation_is_forgotten_on_its_adapt
     assert runtime_lookup(specs.get)("scribe") == "codex"
 
 
-def _staged_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    from tests.test_acp_driver import FAKE_CODEX_CLI, _staged_codex
+def _codex_adapter_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from crucible.runtimes.acp.testing import FAKE_CODEX_CLI, staged_codex_adapter
 
-    root = _staged_codex(tmp_path / "stage-codex", monkeypatch, cli=FAKE_CODEX_CLI)
+    root = staged_codex_adapter(tmp_path / "stage-codex", monkeypatch, cli=FAKE_CODEX_CLI)
     return root / ".bin" / "codex-acp"
 
 
 def test_the_report_says_how_each_codex_agent_gets_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from impi.runtimes import codex_report
 
-    adapter = _staged_codex(tmp_path, monkeypatch)
+    adapter = _codex_adapter_bin(tmp_path, monkeypatch)
     monkeypatch.setenv("AGENTS_LLM_API_KEY__KEYED", "sk-keyed")
     agents = {"assistant": ASSISTANT_YAML, "scribe": SCRIBE_YAML, "keyed": SCRIBE_YAML.replace("scribe", "keyed")}
     settings = _settings(tmp_path, agents, codex_acp_bin=str(adapter))
@@ -614,7 +614,7 @@ def test_the_report_says_how_each_codex_agent_gets_in(tmp_path: Path, monkeypatc
 def test_signing_a_codex_agent_in_runs_codexs_login_in_its_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from impi.runtimes import login_command
 
-    adapter = _staged_codex(tmp_path, monkeypatch)
+    adapter = _codex_adapter_bin(tmp_path, monkeypatch)
     settings = _settings(tmp_path, codex_acp_bin=str(adapter))
     cli = str(adapter.parent.parent / "@openai" / "codex" / "bin" / "codex.js")
     for name in ("DISPLAY", "WAYLAND_DISPLAY"):

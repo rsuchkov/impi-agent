@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // A JSON post to the engine's tool server, by node:http rather than fetch.
 //
 // The runtime installs one HTTP client for the whole process and gives it its

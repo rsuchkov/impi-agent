@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """ws adapter — a duplex WebSocket gateway for custom client services.
 
 A service (the user's own program) dials the engine's WsHub, authenticates

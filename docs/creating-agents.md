@@ -270,7 +270,7 @@ a person takes minutes over — is not cut by it.
 
 An agent runs on its own model for everyone — unless the application says a
 conversation runs on another: its `Entitlement(model=…)`, asked every turn as
-the tools are ([building-an-app.md](building-an-app.md) "What a conversation
+the tools are ([building-an-app.md](../packages/crucible/docs/building-an-app.md) "What a conversation
 may do"). The profile is the ceiling: `runtime.models` lists what a
 conversation may be entitled to beside the agent's own, each a
 `provider/model` or `{model: provider/model, credential: …}`, and a model
@@ -289,7 +289,7 @@ person's account falls back to nothing by itself (`fallback_models` would run
 on the platform's key); the entitlement may name fallbacks of its own. The
 process is started with the model as with its tools, so a change restarts it
 and the conversation's memory goes on. Each model call's record
-(`ModelCalled.credential`, [telemetry.md](telemetry.md)) says what it was
+(`ModelCalled.credential`, [telemetry.md](../packages/crucible/docs/telemetry.md)) says what it was
 called with — whose spend it is.
 
 `runtime.tools_by_credential` keeps a conversation on a person's own account
@@ -355,7 +355,7 @@ to put a package in. The same goes for a `Dockerfile.include` beside
 ### What a project says (`runtime.project_instructions`)
 
 A program beside the engine may give a conversation a folder to work in (`cwd`,
-[ws-gateway.md](ws-gateway.md#the-folder-the-agent-works-in)). With
+[ws-gateway.md](../packages/crucible/docs/ws-gateway.md#the-folder-the-agent-works-in)). With
 `project_instructions: true` the agent is told what that folder says to whoever
 works on it: the text of its `AGENTS.md` and `CLAUDE.md`, in the system prompt
 after `SYSTEM.md`. Off by default, and the same on every runtime. (An agent in a
@@ -426,7 +426,7 @@ runs with a profile narrowed to that list — the runtime's allowlist, the
 manifest the process advertises and the tool server's door all agree — and a
 tool outside it is refused there whatever the process claims. The engine does
 this through the same entitlement mechanism an application uses for its own
-rules ([building-an-app.md](building-an-app.md)) — the mechanism an
+rules ([building-an-app.md](../packages/crucible/docs/building-an-app.md)) — the mechanism an
 application also uses to hold a tool's declaration back until the model asks
 for it (`Entitlement(deferred=…)`): such a conversation's process gets the
 runtime's `tool_search` beside its list, whether or not the agent named it.
@@ -614,9 +614,9 @@ With it on:
   turn of a process, and whenever either changes. A client chooses a mode
   with a `set_mode` frame on ws or `POST …/conversations/{conversation}/mode`
   on http
-  ([ws-gateway.md](ws-gateway.md#protocol-2-following-turns-whole),
-  [http-gateway.md](http-gateway.md#post-v1agentsagentconversationsconversationmode)),
-  an application through `ModeSetter` ([building-an-app.md](building-an-app.md)).
+  ([ws-gateway.md](../packages/crucible/docs/ws-gateway.md#protocol-2-following-turns-whole),
+  [http-gateway.md](../packages/crucible/docs/http-gateway.md#post-v1agentsagentconversationsconversationmode)),
+  an application through `ModeSetter` ([building-an-app.md](../packages/crucible/docs/building-an-app.md)).
   Every mode the runtime offers is accepted — the engine keeps no list of its
   own — and only on a live session: before the conversation's first turn
   (or after its process was reaped) the answer is `no_session`; run a turn
@@ -749,7 +749,7 @@ by_owner
   when its server is `trusted`, marks it `readOnlyHint`, `confirm:` does not
   name it and it takes no person's file — `safe:` never makes a tool callable
   from a program ([mcp.md](mcp.md)); your own tool says `read_only = True`
-  ([building-an-app.md](building-an-app.md)).
+  ([building-an-app.md](../packages/crucible/docs/building-an-app.md)).
 - **The language** is a subset of Python 3.14 run by Monty: `json`, `re`,
   `math`, `statistics`, `decimal`, `datetime`, `collections`, `itertools`,
   `functools`, `dataclasses`, `asyncio.gather`; no other imports, no files, no
@@ -935,7 +935,7 @@ running from this conversation and what each agent is on, which is how an
 asker answers "what is the specialist doing?". `cancel_delegation` calls a
 task off, `ask_agent_later`'s as well as `delegate`'s. An application's own panel
 lists a conversation's running tasks and stops one through the engine
-([building-an-app.md](building-an-app.md)).
+([building-an-app.md](../packages/crucible/docs/building-an-app.md)).
 
 An agent asked again and again from one conversation — with `ask_agent` or
 `delegate` — can keep
@@ -988,7 +988,7 @@ every turn that ran tools — in a thread, above the reply; in a direct message
 or a channel, in a thread under the message the turn answers — a live progress
 message with the steps so far (Slack's own plan block), gone when the reply
 comes, or settling into a button listing the calls (`TOOL_TRACE_AFTER`).
-Nothing in a profile turns it on; see [tool-trace.md](tool-trace.md).
+Nothing in a profile turns it on; see [tool-trace.md](../packages/crucible/docs/tool-trace.md).
 
 ### Form field types
 
@@ -1083,8 +1083,8 @@ the runtime's own dollar estimate (a price table, not a bill):
   a turn already running is not.
   A turn one agent hands another counts for the person behind the task and the
   agent that ran it. Telemetry says `BudgetHit` each time
-  ([telemetry.md](telemetry.md)). An application with an admission rule of its
-  own is asked after the budget admits ([building-an-app.md](building-an-app.md)).
+  ([telemetry.md](../packages/crucible/docs/telemetry.md)). An application with an admission rule of its
+  own is asked after the budget admits ([building-an-app.md](../packages/crucible/docs/building-an-app.md)).
 
 Tokens are counted as the runtime reports them (input, output and cache
 included in the total); the dollar figure is only as good as the runtime's
@@ -1196,7 +1196,7 @@ reply whose blocks could not be built. A `ws` agent talks to your own
 programs over the engine's WebSocket hub, an `http` agent over a request/turn
 API for programs that cannot hold a socket — neither has a per-agent token;
 access is authorized by the callers' own tokens (see
-[ws-gateway.md](ws-gateway.md), [http-gateway.md](http-gateway.md)). Kinds mix
+[ws-gateway.md](../packages/crucible/docs/ws-gateway.md), [http-gateway.md](../packages/crucible/docs/http-gateway.md)). Kinds mix
 freely in one engine.
 
 ## Commands (slash commands / shortcuts)
@@ -1231,7 +1231,7 @@ the bundled `support` agent can do the same via its `create_agent` tool
      — `im:read`. A bot that answers in channels subscribes to the
      `app_mention` event (scope `app_mentions:read`) and reads the thread it
      was mentioned in with `channels:history`/`groups:history`
-     ([configuration.md](configuration.md#slack-gateway)). For the bot to be an
+     ([configuration.md](configuration.md#slack-gateway-socket-mode)). For the bot to be an
      agent in Slack's Agents panel — a working indicator and a Stop button
      while it works — the manifest needs `features.agent_view`, the scopes
      `assistant:write` and `chat:write`, and the events `message.im`,

@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """An OAuth 2.0 provider over HTTP: authorization code with PKCE (S256), the
 token endpoint for the exchange and the refresh, RFC 7009 revocation, and a
 userinfo call for who the account is.

@@ -18,7 +18,7 @@ import pytest
 from aiohttp import web
 
 from crucible.server_port import bound_port
-from tests.conftest import free_port
+from crucible.testing.servers import free_port
 from ward import cli as ward_cli
 from ward.ports import SecretBackendError, UnlockMaterial
 from ward.vault import VaultBackend

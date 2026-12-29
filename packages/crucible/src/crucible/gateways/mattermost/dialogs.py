@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Neutral Form -> Mattermost interactive-dialog payload.
 
 The ONE place that knows what Mattermost calls each neutral field type. Pure (no

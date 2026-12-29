@@ -91,13 +91,3 @@ async def test_resync_updates_user_id(tmp_path: Path) -> None:
         assert persisted[0].user_id == "uid-new"
     finally:
         await store.close()
-
-
-async def test_mark_processed_dedups_per_agent(tmp_path: Path) -> None:
-    store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
-    try:
-        assert await store.mark_processed("assistant", "p1") is True
-        assert await store.mark_processed("assistant", "p1") is False  # replay
-        assert await store.mark_processed("developer", "p1") is True  # per agent
-    finally:
-        await store.close()

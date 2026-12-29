@@ -12,8 +12,16 @@ from aiohttp import web
 from crucible.connections import Connections
 from crucible.connections.sealing import FernetSealer, new_sealing_key
 from crucible.ports.admission import ClickOrigin
+from crucible.ports.chat.directory import StaticDirectory
 from crucible.ports.chat.types import KIND_CHANNEL, KIND_DM, CallPreview, CannotRun
 from crucible.ports.turn import ONE_PERSONS_ATTRIBUTE, TurnScope
+from crucible.testing.connections import (
+    FakeOAuthProvider,
+    MemoryConnectionStore,
+    MemoryLinkStore,
+)
+from crucible.testing.directory import SAMPLE_AGENTS
+from crucible.testing.servers import serve_app
 from crucible.tools.base import CAP_CONNECTIONS, ToolContext, ToolError
 from crucible.tools.registry import build_registry
 from impi import connection_tools
@@ -26,10 +34,6 @@ from impi.connection_tools import (
     api_target,
 )
 from impi.connections import NarrowedConnections
-from tests.conftest import serve_app
-from tests.fakes.connections import MemoryConnectionStore, MemoryLinkStore
-from tests.test_connections import FakeProvider
-from tests.test_tools import AGENTS, FakeDirectory
 
 # Where a test that sends nothing says the API is; one that sends reads the
 # address of the stand-in it was given (the ``api`` fixture's ``url``).
@@ -86,7 +90,7 @@ def _settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api_url: str = AP
     return ConnectedApiSettings(_env_file=str(env))  # type: ignore[call-arg]
 
 
-async def _connected(provider: FakeProvider, *, connect: bool = True) -> Connections:
+async def _connected(provider: FakeOAuthProvider, *, connect: bool = True) -> Connections:
     service = Connections(
         connections=MemoryConnectionStore(), links=MemoryLinkStore(), providers={"gitlab": provider},
         sealer=FernetSealer([new_sealing_key()]),
@@ -100,7 +104,7 @@ async def _connected(provider: FakeProvider, *, connect: bool = True) -> Connect
 def _ctx(service: Connections, settings: ConnectedApiSettings, *, kind: str = KIND_DM,
          allowed: tuple[str, ...] = ("gitlab",)) -> ToolContext:
     return ToolContext(
-        agent_name="assistant", directory=FakeDirectory(AGENTS), settings=settings,
+        agent_name="assistant", directory=StaticDirectory(SAMPLE_AGENTS), settings=settings,
         conversation_kind=kind, direct=kind == KIND_DM, connections=NarrowedConnections(service.for_owner(OWNER), allowed),
     )
 
@@ -153,7 +157,7 @@ def test_the_tools_are_advertised_only_where_connections_are() -> None:
 async def test_a_read_carries_the_persons_token_to_the_api(
     api: ProviderApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await _connected(FakeProvider())
+    service = await _connected(FakeOAuthProvider())
     result = await ConnectedApiRead().execute(
         _ctx(service, _settings(tmp_path, monkeypatch, api.url)), {"provider": "gitlab", "path": "user"},
     )
@@ -165,7 +169,7 @@ async def test_a_read_carries_the_persons_token_to_the_api(
 async def test_a_write_sends_its_method_and_body(
     api: ProviderApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await _connected(FakeProvider())
+    service = await _connected(FakeOAuthProvider())
     ctx = _ctx(service, _settings(tmp_path, monkeypatch, api.url))
     result = await ConnectedApiWrite().execute(
         ctx, {"provider": "gitlab", "method": "post", "path": "projects/1/issues", "body": {"title": "t"}},
@@ -180,7 +184,7 @@ async def test_a_write_sends_its_method_and_body(
 async def test_outside_a_direct_message_nothing_is_called(
     api: ProviderApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await _connected(FakeProvider())
+    service = await _connected(FakeOAuthProvider())
     ctx = _ctx(service, _settings(tmp_path, monkeypatch, api.url), kind=KIND_CHANNEL)
     for tool, args in (
         (ConnectedApiRead(), {"provider": "gitlab", "path": "user"}),
@@ -200,7 +204,7 @@ async def test_outside_a_direct_message_nothing_is_called(
 async def test_not_connected_sends_the_person_to_the_screen_never_for_a_token(
     api: ProviderApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await _connected(FakeProvider(), connect=False)
+    service = await _connected(FakeOAuthProvider(), connect=False)
     with pytest.raises(ToolError) as raised:
         await ConnectedApiRead().execute(
             _ctx(service, _settings(tmp_path, monkeypatch, api.url)), {"provider": "gitlab", "path": "user"},
@@ -212,7 +216,7 @@ async def test_not_connected_sends_the_person_to_the_screen_never_for_a_token(
 async def test_a_provider_the_agent_may_not_use_is_refused_before_any_call(
     api: ProviderApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await _connected(FakeProvider())
+    service = await _connected(FakeOAuthProvider())
     ctx = _ctx(service, _settings(tmp_path, monkeypatch, api.url, CONNECTION_API_URL__JIRA=api.url), allowed=("jira",))
     with pytest.raises(ToolError, match="not a provider you may use"):
         await ConnectedApiRead().execute(ctx, {"provider": "gitlab", "path": "user"})
@@ -226,7 +230,7 @@ async def test_a_provider_the_agent_may_not_use_is_refused_before_any_call(
 async def test_a_401_ends_the_connection_and_asks_for_a_new_one(
     api: ProviderApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await _connected(FakeProvider())
+    service = await _connected(FakeOAuthProvider())
     with pytest.raises(ToolError, match="connect again with /connections"):
         await ConnectedApiRead().execute(
             _ctx(service, _settings(tmp_path, monkeypatch, api.url)), {"provider": "gitlab", "path": "expired"},
@@ -237,7 +241,7 @@ async def test_a_401_ends_the_connection_and_asks_for_a_new_one(
 async def test_a_redirect_is_answered_not_followed(
     api: ProviderApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await _connected(FakeProvider())
+    service = await _connected(FakeOAuthProvider())
     result = await ConnectedApiRead().execute(
         _ctx(service, _settings(tmp_path, monkeypatch, api.url)), {"provider": "gitlab", "path": "elsewhere"},
     )
@@ -247,7 +251,7 @@ async def test_a_redirect_is_answered_not_followed(
 async def test_a_long_answer_is_cut_and_says_so_and_text_stays_text(
     api: ProviderApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await _connected(FakeProvider())
+    service = await _connected(FakeOAuthProvider())
     ctx = _ctx(service, _settings(tmp_path, monkeypatch, api.url))
     big = await ConnectedApiRead().execute(ctx, {"provider": "gitlab", "path": "big"})
     assert len(big["body"]) == MAX_RESPONSE_CHARS and str(MAX_RESPONSE_CHARS + 5) in big["truncated"]
@@ -258,7 +262,7 @@ async def test_a_long_answer_is_cut_and_says_so_and_text_stays_text(
 async def test_an_api_that_does_not_answer_is_a_retry_later(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await _connected(FakeProvider())
+    service = await _connected(FakeOAuthProvider())
     with pytest.raises(ToolError, match="did not answer"):
         await ConnectedApiRead().execute(
             _ctx(service, _settings(tmp_path, monkeypatch)), {"provider": "gitlab", "path": "user"},
@@ -268,7 +272,7 @@ async def test_an_api_that_does_not_answer_is_a_retry_later(
 async def test_the_accounts_list_says_who_is_connected_and_how_to_connect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await _connected(FakeProvider())
+    service = await _connected(FakeOAuthProvider())
     settings = _settings(tmp_path, monkeypatch)
     listed = await ConnectedAccounts().execute(_ctx(service, settings, allowed=("gitlab", "jira")), {})
     assert listed == {
@@ -283,7 +287,7 @@ async def test_the_accounts_list_says_who_is_connected_and_how_to_connect(
 async def test_the_card_shows_where_the_call_goes_and_as_whom(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await _connected(FakeProvider())
+    service = await _connected(FakeOAuthProvider())
     ctx = _ctx(service, _settings(tmp_path, monkeypatch))
     preview = await ConnectedApiWrite().describe(
         ctx, {"provider": "gitlab", "method": "delete", "path": "projects/1", "body": {"why": "old"}},
@@ -309,7 +313,7 @@ async def test_the_card_shows_where_the_call_goes_and_as_whom(
 async def test_the_card_says_when_there_is_no_account_to_act_as(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await _connected(FakeProvider(), connect=False)
+    service = await _connected(FakeOAuthProvider(), connect=False)
     preview = await ConnectedApiWrite().describe(
         _ctx(service, _settings(tmp_path, monkeypatch)), {"provider": "gitlab", "method": "PUT", "path": "x"},
     )
@@ -331,13 +335,13 @@ async def test_not_connected_posts_the_connect_offer_and_the_connect_redraws_it(
     from crucible.interactions.screens import ScreenRegistry
     from crucible.interactions.service import InteractionService
     from crucible.store.sql import SqlStore, sqlite_url
+    from crucible.testing.chat import FakeChat
+    from crucible.testing.presence import presence_of
     from impi.connections import RedrawOnConnect
     from impi.connections_screen import ConnectionsScreen
-    from tests.fakes.fake_chat import FakeChat
-    from tests.fakes.presence import presence_of
 
     store = SqlStore(sqlite_url(tmp_path / "db.sqlite"))
-    provider, chat, redraw = FakeProvider(), FakeChat(), RedrawOnConnect()
+    provider, chat, redraw = FakeOAuthProvider(), FakeChat(), RedrawOnConnect()
     service = Connections(
         connections=store, links=store, providers={"gitlab": provider},
         sealer=FernetSealer([new_sealing_key()]), on_connected=redraw,
@@ -353,7 +357,7 @@ async def test_not_connected_posts_the_connect_offer_and_the_connect_redraws_it(
     try:
         dm, _ = await store.get_or_create("assistant", "dm1", "dm1", KIND_DM, user_id="u1")
         ctx = ToolContext(
-            agent_name="assistant", directory=FakeDirectory(AGENTS), settings=_settings(tmp_path, monkeypatch),
+            agent_name="assistant", directory=StaticDirectory(SAMPLE_AGENTS), settings=_settings(tmp_path, monkeypatch),
             conversation_kind=KIND_DM, direct=True, runtime_session_id=dm.runtime_session_id, user_id="u1",
             interaction_svc=interactions, connections=NarrowedConnections(service.for_owner(OWNER), ("gitlab",)),
         )
@@ -385,7 +389,7 @@ async def test_not_connected_posts_the_connect_offer_and_the_connect_redraws_it(
 async def test_without_a_way_to_post_the_model_sends_the_person_to_the_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    service = await _connected(FakeProvider(), connect=False)
+    service = await _connected(FakeOAuthProvider(), connect=False)
 
     class Refusing:
         async def open_screen(self, *args, **kwargs) -> bool:

@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The tools an MCP client sees on the gateway, and the two that come with it.
 
 A gateway tool is the application's: a name, a description and a schema for

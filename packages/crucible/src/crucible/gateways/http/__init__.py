@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """http adapter — a request/turn API for programs that cannot hold a socket.
 
 A caller posts a message to an agent's conversation and gets a turn id; it

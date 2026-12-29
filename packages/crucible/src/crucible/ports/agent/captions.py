@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """CallCaptions: the one-line account of a tool call for a person watching.
 
 A turn's trace shows "Running 2 tools…"; a caption makes it "Running 2 tools… ·

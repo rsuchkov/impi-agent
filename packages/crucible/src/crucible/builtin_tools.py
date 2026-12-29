@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """crucible's built-in generic typed tools: the ones that ask with real controls
 — buttons, a menu, a modal form, an engine panel. Each declares `speaks_to_user`,
 so what it posts IS the agent's reply and the turn may end on the call; the note

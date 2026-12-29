@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The McpGrantStore facet of the MongoDB backend: authorizations in progress
 and the grants they came to. A document carries its expiry twice — the ISO
 string every backend keeps, and a date for the TTL index; the server checks

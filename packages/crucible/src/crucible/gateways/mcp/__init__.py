@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """mcp adapter — the engine as an MCP server, for an agent on the outside.
 
 An MCP client with a token a person signed in for lists the gateway's tools

@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Asking a human to authorize something, and remembering that they did.
 
 A general primitive, not a secrets one. Two consumers already: a credential an

@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """What a consumer of the approval primitive exposes to the layer that calls it.
 
 Declared here, with no dependencies of its own, so the tool layer can require an

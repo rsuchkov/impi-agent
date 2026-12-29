@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Opening a conversation's session: the handshake, then the session itself —
 new, or the one remembered resumed — the way the runtime takes one
 (``Adapter.traits``). What of it the engine cannot do without is refused here,

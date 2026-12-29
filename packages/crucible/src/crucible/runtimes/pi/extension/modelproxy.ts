@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // The model proxy, on the agent's side: a process started with RUNTIME_MODEL_PROXY
 // (crucible.model_proxy) calls that model provider through the engine instead of
 // at the provider, with its session and its proof on every request — the engine

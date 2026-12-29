@@ -7,6 +7,10 @@
 # pyproject is kept in lockstep and the annotated tag vX.Y.Z is what the
 # installer and `impi update` discover (sort -V over v* tags). SemVer 0.x:
 # MINOR = features/breaking, PATCH = fixes.
+#
+# Two changelogs are stamped with the version: the applications' at the root
+# and the library's own (packages/crucible). A release needs notes in one of
+# them; the other, when it has none, says so under the same version.
 
 set -euo pipefail
 
@@ -43,11 +47,13 @@ case "$BUMP" in
 esac
 git rev-parse -q --verify "refs/tags/v$NEW" >/dev/null && { echo "tag v$NEW already exists" >&2; exit 1; }
 
-# Release notes gate: the Unreleased section must actually say something.
-NOTES=$(awk '/^## Unreleased/{f=1; next} /^## /{f=0} f' CHANGELOG.md \
+# Release notes gate: an Unreleased section must actually say something.
+CHANGELOGS="CHANGELOG.md packages/crucible/CHANGELOG.md"
+# shellcheck disable=SC2086  # the list is a list: splitting is intended
+NOTES=$(awk 'FNR==1{f=0} /^## Unreleased/{f=1; next} /^## /{f=0} f' $CHANGELOGS \
     | grep -v '^[[:space:]]*$' | grep -v '_Nothing yet._' || true)
 [ -n "$NOTES" ] || {
-    echo "CHANGELOG.md: the 'Unreleased' section is empty — write the release notes first" >&2
+    echo "the 'Unreleased' sections of $CHANGELOGS are empty — write the release notes first" >&2
     exit 1
 }
 
@@ -56,18 +62,23 @@ if [ "$VERIFY" = 1 ]; then
     make test
 fi
 
-# Stamp the notes: Unreleased -> v$NEW with today's date, fresh placeholder on top.
-python3 - CHANGELOG.md "$NEW" "$(date +%Y-%m-%d)" <<'EOF'
+# Stamp the notes: Unreleased -> v$NEW with today's date, fresh placeholder on
+# top. A changelog with nothing to tell says that under the version.
+for f in $CHANGELOGS; do
+    python3 - "$f" "$NEW" "$(date +%Y-%m-%d)" <<'EOF'
 import sys
 path, version, date = sys.argv[1:4]
 text = open(path).read()
-marker = "## Unreleased"
-assert marker in text, "CHANGELOG.md has no Unreleased section"
-text = text.replace(
-    marker, f"## Unreleased\n\n_Nothing yet._\n\n## v{version} — {date}", 1
-)
+marker, placeholder = "## Unreleased", "_Nothing yet._"
+assert marker in text, f"{path} has no Unreleased section"
+head, _, rest = text.partition(marker)
+notes, section, older = rest.partition("\n## ")
+if notes.strip() in ("", placeholder):
+    notes = "\n\n_No changes in this release._\n"
+text = f"{head}{marker}\n\n{placeholder}\n\n## v{version} — {date}{notes}{section}{older}"
 open(path, "w").write(text)
 EOF
+done
 
 printf '%s\n' "$NEW" > VERSION
 # Every package in the workspace, found rather than listed: a new package must
@@ -93,13 +104,13 @@ for pkg in crucible impi; do
     if [ "$reported" != "$NEW" ]; then
         echo "$pkg reports version $reported after stamping $NEW; aborting" >&2
         # shellcheck disable=SC2086  # the list is a list: splitting is intended
-        git checkout -- VERSION CHANGELOG.md $PACKAGES uv.lock
+        git checkout -- VERSION $CHANGELOGS $PACKAGES uv.lock
         exit 1
     fi
 done
 
 # shellcheck disable=SC2086  # the list is a list: splitting is intended
-git add VERSION CHANGELOG.md $PACKAGES uv.lock
+git add VERSION $CHANGELOGS $PACKAGES uv.lock
 git commit -m "release v$NEW"
 git tag -a "v$NEW" -m "impi v$NEW"
 echo "tagged v$NEW"

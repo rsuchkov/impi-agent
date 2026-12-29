@@ -1,5 +1,9 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Gateway adapters: the chat platforms (Slack, Mattermost — each library an
-extra, ``crucible[slack]`` / ``crucible[mattermost]``) and the engine's own
+extra, ``crucible-kit[slack]`` / ``crucible-kit[mattermost]``) and the engine's own
 transports (ws, http, mcp).
 
 Each gateway normalizes its platform events into neutral message/action types and

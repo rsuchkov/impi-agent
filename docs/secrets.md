@@ -29,7 +29,7 @@ Worth reading before you rely on it.
 window, not in the pi session history, not in the engine's logs, not at the
 model provider. Every use leaves a ledger row, including the refused ones, and
 every use is either approved by a human or reported to one. The one surface
-that shows what a turn ran — the [tool trace](tool-trace.md) — shows the
+that shows what a turn ran — the [tool trace](../packages/crucible/docs/tool-trace.md) — shows the
 arguments of each call and never its result, for the same reason: a reference
 is safe to print and a result is where the value it resolved to could appear.
 

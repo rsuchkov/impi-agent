@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """How far a runtime process is confined, and who says which paths are its own.
 
 A runtime process can run under rules that leave it only the paths it needs

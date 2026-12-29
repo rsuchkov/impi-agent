@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The engine's answer when the adapter asks whether a tool may run.
 
 ACP asks the client before a tool use (``session/request_permission``), with

@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The account a provider's "who am I" answer names — what an OAuth userinfo
 endpoint and a credential provider's own endpoint have in common: a JSON
 object whose fields the provider names as it likes, four of which the engine

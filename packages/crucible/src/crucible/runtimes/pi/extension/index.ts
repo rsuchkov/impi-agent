@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Generic bridge: registers whatever tools the engine advertises for THIS agent,
 // then forwards each call to the engine's local tool server. It never changes as
 // tools are added — the tool set is the single source of truth in the engine.

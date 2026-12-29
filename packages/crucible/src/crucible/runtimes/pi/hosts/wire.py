@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The vocabulary the pi driver speaks to a runtime host that runs elsewhere:
 the pieces of a pi command line, as keys, and the lines pi then exchanges.
 

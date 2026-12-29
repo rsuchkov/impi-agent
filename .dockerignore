@@ -8,7 +8,14 @@
 !.python-version
 !packages
 packages/**/__pycache__
+# The library's own tests and checks: no image runs them. Its docs stay — the
+# support agent reads them beside the application's.
+packages/crucible/tests
+packages/crucible/scripts
 packages/**/*.egg-info
+# What the linters and pytest leave beside a package when they are run from its
+# directory.
+packages/**/.*_cache
 # A stray runtime directory in a bundled agent's profile: git ignores `data/`,
 # so it never shows up in a diff, and without this line it is copied into the
 # image of anyone who builds locally after running the engine from the tree.

@@ -7,8 +7,9 @@ Review the documentation of a change for accuracy. Do not edit files; report
 findings.
 
 The docs are not only for people: the bundled `support` agent reads
-`$IMPI_ROOT/docs` at run time and answers operators from it, so a stale
-sentence becomes a wrong answer in chat.
+`$IMPI_ROOT/docs` at run time — and the library's pages it links to, under
+`$IMPI_ROOT/packages/crucible/docs` — and answers operators from them, so a
+stale sentence becomes a wrong answer in chat.
 
 ## Scope
 
@@ -24,7 +25,11 @@ sentence becomes a wrong answer in chat.
 
 Cite `file:line` for every finding and say what the text should say instead.
 
-1. **`CHANGELOG.md` → `## Unreleased` against the code.**
+1. **The changelogs → `## Unreleased` against the code.** There are two:
+   `packages/crucible/CHANGELOG.md` (the library, for someone building on it)
+   and `CHANGELOG.md` (the applications; `impi update` shows it to an
+   operator). A library change an operator will meet is in both, each in its
+   reader's words.
    - Every setting, command, default, URL shape and file path it names exists
      with that name and that default (`grep` the code).
    - Every user-visible change in the diff has a bullet (features, fixes,
@@ -38,12 +43,17 @@ Cite `file:line` for every finding and say what the text should say instead.
    `docs/configuration.md` with the right default, and — if an operator would
    set it — in `.env.example`. Nothing documented there has disappeared from the
    code.
-3. **Stale statements in `docs/*.md`, `README.md`, `packages/*/README.md`.**
+3. **Stale statements in `docs/*.md`, `packages/crucible/docs/*.md`,
+   `README.md`, `packages/*/README.md`, `AGENTS.md`,
+   `packages/crucible/AGENTS.md`.**
    For every name, path, key or behaviour the diff removed or changed, grep the
    docs for the old one. Check examples (commands, URLs, YAML) still work as
    written.
-4. **Indexes.** `docs/README.md` and `README.md` link every page in `docs/`;
-   new pages are listed with a one-line description.
+4. **Indexes and links.** `docs/README.md` and `README.md` link every page in
+   `docs/` and in `packages/crucible/docs/`; `packages/crucible/README.md`
+   links every page of the library's own; new pages are listed with a one-line
+   description. A relative link resolves from the file it is written in — the
+   two directories link to each other through `../`.
 5. **The `support` agent** (`packages/impi/src/impi/builtin_agents/agents/support/`):
    `agent.yaml` allowlist, `SYSTEM.md`, every `skills/*/SKILL.md`.
    Ask the three questions from AGENTS.md:

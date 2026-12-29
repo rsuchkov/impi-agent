@@ -70,7 +70,10 @@ one. The docs themselves are at **`$IMPI_ROOT/docs`** — start from
 skills, tasks, secrets, connected accounts, MCP servers, security, browsing,
 agent containers, storage, the tool trace, telemetry, files, commands, the ws
 and http gateways, configuration, runtime notes, troubleshooting, installation).
-They are written to be read by you.
+The pages about the library the engine is built on — architecture, building
+an application, the ws, http and MCP gateways, telemetry, the tool trace — are
+in **`$IMPI_ROOT/packages/crucible/docs`**, indexed from the same
+`docs/README.md`. They are written to be read by you.
 
 `pi` is on `PATH`; `pi --help` shows its flags. So are `claude-agent-acp`, the
 Claude Code adapter a `claude` agent runs on, and `codex-acp`, the Codex

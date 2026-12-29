@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """A driver's notes of conversations' sessions kept in its own process
 (``ports.agent.session_notes``): what a driver uses when the application gives
 it no store to keep them in. A later process of a conversation in this one —

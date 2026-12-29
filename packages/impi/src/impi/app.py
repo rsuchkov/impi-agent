@@ -191,7 +191,7 @@ def _trace_exporter(settings: ImpiSettings) -> "OtelTelemetry | None":
         from crucible.telemetry_otel import OtelTelemetry  # noqa: PLC0415
     except ImportError as exc:
         raise ValueError(
-            "TELEMETRY_OTLP_ENDPOINT needs the 'otel' extra: install impi[otel] (crucible[otel])"
+            "TELEMETRY_OTLP_ENDPOINT needs the 'otel' extra: install impi[otel] (crucible-kit[otel])"
         ) from exc
     return OtelTelemetry.to_endpoint(
         settings.telemetry_otlp_endpoint, headers=settings.otlp_headers(), service_name=settings.telemetry_service_name,
@@ -255,7 +255,7 @@ class App:
     # its heartbeat (alive while it beats) and its client for their hubs.
     heartbeat: ReplicaHeartbeat | None = None
     forwarder: HubForwarder | None = None
-    # Where the engine tells what it did (docs/telemetry.md); None tells nothing.
+    # Where the engine tells what it did (packages/crucible/docs/telemetry.md); None tells nothing.
     telemetry: Telemetry | None = None
     # The trace exporter among the receivers, when TELEMETRY_OTLP_ENDPOINT names
     # a collector: flushed and closed at stop.
@@ -575,7 +575,7 @@ def build_app(settings: ImpiSettings) -> App:
     # that needs one gets a secret minted on its first start.
     receiver_needed = needs_receiver(cfg for cfgs in configs.values() for cfg in cfgs)
     settings = ensure_receiver_secret(settings, needs_receiver=receiver_needed)
-    # Where every event the engine tells goes (docs/telemetry.md): the log, by
+    # Where every event the engine tells goes (packages/crucible/docs/telemetry.md): the log, by
     # default, and an OTLP collector when one is named — both when both are;
     # an application with a receiver of its own passes that instead.
     trace_exporter = _trace_exporter(settings)

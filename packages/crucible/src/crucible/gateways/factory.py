@@ -1,10 +1,14 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """GatewayFactory: build an agent's chat client + gateway for a configured
 transport, so an application never branches on transport inline: it resolves a
 neutral ``GatewayConfig`` from its own settings and hands it in.
 
 The engine's own transports (ws, http, mcp) are built here. A chat platform's
-library is an extra of the package (``crucible[slack]``,
-``crucible[mattermost]``), so its handle is built by its adapter
+library is an extra of the package (``crucible-kit[slack]``,
+``crucible-kit[mattermost]``), so its handle is built by its adapter
 (``crucible.gateways.<kind>.handle``), loaded the first time an agent is given
 that gateway: an application that runs no Slack agent never imports Slack.
 """
@@ -67,7 +71,7 @@ def _platform_handle_builder(kind: str) -> PlatformHandleBuilder:
         if (exc.name or "").partition(".")[0] == "crucible":
             raise
         raise ImportError(
-            f"the {kind} gateway needs crucible[{kind}]: pip install 'crucible[{kind}]' ({exc})",
+            f"the {kind} gateway needs crucible-kit[{kind}]: pip install 'crucible-kit[{kind}]' ({exc})",
             name=exc.name,
         ) from exc
     return module.gateway_handle

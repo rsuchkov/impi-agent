@@ -20,7 +20,7 @@ from crucible.interactions.pending_ui import PendingUiRequests
 from crucible.interactions.ports import FormHandlers
 from crucible.interactions.screens import ScreenRegistry
 from crucible.ports.chat.types import NOT_AN_APPROVER_TEXT, ConversationRef
-from tests.fakes.slack import FakeApp, FakeWeb, Respond
+from crucible.testing.slack import FakeApp, FakeWeb, Respond
 from tests.test_ward_chatops import FakeBackend, FakeBroker
 from ward.app import OneBot
 from ward.approvers import Approvers

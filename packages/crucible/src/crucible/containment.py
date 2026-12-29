@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Text a person will read that was written by someone who may be hostile.
 
 Everything worth reading on a card, a panel or a notice — a reason, a command,

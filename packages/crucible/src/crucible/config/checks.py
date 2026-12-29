@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """What a setting's raw text must be, checked: each function reads one value
 as the environment spells it — a CSV, a word, a map — and answers it parsed,
 or raises ``ValueError`` naming the key it was given, so the operator is told

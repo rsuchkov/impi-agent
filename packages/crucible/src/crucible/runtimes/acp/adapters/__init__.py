@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """The programs this driver speaks ACP to, one per runtime.
 
 ACP's own word: an *adapter* wraps a runtime's agent loop and speaks the

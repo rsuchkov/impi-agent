@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """run_python: a program the model writes that calls the agent's tools itself.
 
 A loop over a hundred records, a sum, a filter — done by the model one tool

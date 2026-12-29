@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Transport abstraction between :class:`PiRpcSession` and a pi process.
 
 Splitting the byte/stream plumbing from the protocol logic lets tests drive a

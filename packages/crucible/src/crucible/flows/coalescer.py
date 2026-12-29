@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """MessageCoalescer: one worker per conversation, merging piled-up messages.
 
 Without this, several messages sent while the agent is mid-turn become several

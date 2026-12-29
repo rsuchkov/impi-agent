@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Block Kit rendering + the widget token round-trip for Slack.
 
 The neutral interaction machinery round-trips an opaque token (and a chosen value)

@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """PiRuntime: the pi driver's ``AgentRuntime`` — what a pi process is started
 with, and pi's memory on disk.
 

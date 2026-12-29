@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """A conversation's session note on its record: three columns on ``sessions``
 — the id the runtime resumes the conversation's session by, the session mode
 a client chose for it, and when the id was last noted
