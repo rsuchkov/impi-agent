@@ -625,8 +625,10 @@ and nobody can be asked in this turn` from the gate and `nobody can answer a
 question in this turn` from an `ask_user_*` tool — no card was raised, the
 model says what it needs). From the confirmation gate:
 
-- `declined by the user` — the tool declares `requires_confirmation`, the card
-  went out, and a person answered Deny. A human can answer **Allow for…**
+- `declined by the user, so the call did not run and nothing was done…` — the
+  tool declares `requires_confirmation`, the card went out, and a person
+  answered Deny; the text tells the model the call is final and to say it was
+  not done. A human can answer **Allow for…**
   instead, which stops the questions for that agent and that tool **in that
   conversation** until the window closes (`TOOL_MAX_GRANT_S` caps it; a gateway
   named in `TOOL_MAX_GRANT_S_BY_GATEWAY` has a ceiling of its own, and at `0`
@@ -1109,12 +1111,17 @@ platform cannot hand back (tool calls) is not in that history.
 
 The startup log says `mcp: <server>(<n> tools, <trust>[, unreachable][, withdrawn])`
 for every declared server. `withdrawn` means the server's tools differ from the
-reviewed snapshot and none are advertised until `impi mcp refresh` (with
-`--as <user id>` for a `list_as: person` server, see the `mcp` skill) and `impi
-reload`; a server with no snapshot advertises nothing; `unreachable` keeps the
+reviewed snapshot and none are advertised until `impi mcp refresh` and `impi
+reload` (a `list_as: person` server is withdrawn only when its snapshot is
+gone — see the `mcp` skill); a server with no snapshot advertises nothing; `unreachable` keeps the
 tools and answers each call with the error. The check runs again every
 `MCP_RECHECK_S` seconds (300) and when a server says its tools changed, so the
-same `ERROR` can appear mid-life. The **mcp** skill has the whole list.
+same `ERROR` can appear mid-life. A `list_as: person` server is different:
+each person's conversation has the tools the server lists that person (asked
+with their token before the turn), so "a colleague has the tool and I do not"
+is expected there, and a tool nobody pinned is named in the log and shown to
+nobody until the operator pins it.
+The **mcp** skill has the whole list.
 
 ## 8. A file the person sent is gone
 

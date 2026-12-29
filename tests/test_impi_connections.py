@@ -18,7 +18,7 @@ from crucible.connections.sealing import FernetSealer, new_sealing_key
 from crucible.gateways import GatewayConfig
 from crucible.interactions.screens import ScreenState
 from crucible.ports.admission import ClickNotAdmitted, ClickOrigin, NotAdmitted
-from crucible.ports.chat.types import UserProfile
+from crucible.ports.chat.types import ConversationRef, IncomingMessage, UserProfile
 from crucible.ports.delegation import (
     ACCOUNTS_HANDED_ATTRIBUTE,
     ON_BEHALF_OF_GATEWAY_ATTRIBUTE,
@@ -312,6 +312,17 @@ async def test_a_built_service_acts_for_the_chat_user_of_the_agent_asking(
     both = TurnScope(turn_id="t", attributes={ACCOUNTS_HANDED_ATTRIBUTE: "jira,gitlab", ON_BEHALF_OF_GATEWAY_ATTRIBUTE: "mattermost"})
     with_gitlab = access("assistant", "u1", "trusted-delegation", both)
     assert with_gitlab is not None and with_gitlab.providers == ("gitlab",)
+    # Before a turn has started, the engine lists an MCP server's tools as the
+    # person the message is from: the same accounts, by the same rules.
+    def from_(user: str, gateway: str = "mattermost", turn: TurnScope | None = None) -> IncomingMessage:
+        return IncomingMessage(ref=ConversationRef("c", "c", "m"), text="hi", user_id=user, username=user, kind="dm", gateway=gateway, turn=turn)
+
+    listed_as = connections.person_access("assistant", from_("u1"))
+    assert listed_as is not None and listed_as.providers == ("gitlab",)
+    assert connections.person_access("helper", from_("u1")) is None and connections.person_access("idle", from_("u1")) is None
+    assert connections.person_access("assistant", from_("u1", "trusted-delegation", only_jira)) is None
+    handed_on = connections.person_access("assistant", from_("u1", "trusted-delegation", both))
+    assert handed_on is not None and handed_on.providers == ("gitlab",)
     # And a trust naming a provider the deployment lacks, or the specialist may
     # not use, is refused at start.
     from crucible.ports.agent.spec import AgentSpec, TrustedAgent

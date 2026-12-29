@@ -470,7 +470,7 @@ whose turn it is ([connections.md](connections.md)).
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MCP_RECHECK_S` | `300` | how often (s) every server's tools are compared with its snapshot again; `0` = only on `impi reload` and when a server says they changed. A `list_as: person` server is not asked here: a person's call asks it, no more often than this and its ttl (with `0` and no ttl from the server, after every person's call, one listing at a time) |
+| `MCP_RECHECK_S` | `300` | how often (s) every server's tools are compared with its snapshot again; `0` = only on `impi reload` and when a server says they changed. A `list_as: person` server is not asked here: it is asked with a person's token before their turn, a listing kept five minutes (or the server's ttl, when longer) per person, and what one finds on a trusted server is pinned at once, whatever this is |
 | `MCP_<ANYTHING>` | — | whatever a server entry's `${…}` names; by convention `MCP_<SERVER>_TOKEN` (the engine's own `MCP_RECHECK_S` is in the family too, and an entry naming it gets its value) |
 
 ## Interactivity (widget/form callbacks)
@@ -571,7 +571,9 @@ list rather than offered and refused.
 
 A call that is not allowed does not run, and the model is told which of three
 things happened, because they call for different next steps: a person said
-no (`declined by the user`); nobody answered before the card expired
+no (`declined by the user, so the call did not run and nothing was done…` —
+final for that call, and the agent is told to say so rather than retry);
+nobody answered before the card expired
 (`INTEGRATIONS_UI_TIMEOUT`) — not a refusal, so the agent is told to ask the
 person for their approval when they are back, or to go on with what needs
 none, rather than retry; or there was nobody to ask. A scheduled turn with

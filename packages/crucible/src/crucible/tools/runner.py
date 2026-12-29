@@ -104,10 +104,16 @@ logger = logging.getLogger(__name__)
 # approval; nobody to ask is a fact about where the agent runs; a turn nobody
 # waits in ends with what it needed said. A gate that
 # cannot tell these apart teaches the model to read every absence as a refusal.
-DECLINED_ERROR = "declined by the user"
+# Every refusal says the two things a model gets wrong when left to guess:
+# that the call did not run, and what to do next. A bare "declined" has been
+# answered with "done" to the person who had just said no.
+DECLINED_ERROR = (
+    "declined by the user, so the call did not run and nothing was done. That is "
+    "final for this call: do not retry it, and tell the user it was not done"
+)
 UNANSWERED_ERROR = (
-    "nobody answered the confirmation in time, so the call did not run. That is "
-    "not a refusal: do not retry it now, but either tell the user you need their "
+    "nobody answered the confirmation in time, so the call did not run and nothing "
+    "was done. That is not a refusal: do not retry it now, but either tell the user you need their "
     "approval and ask them to say so when they are back, or go on with what "
     "does not need it"
 )

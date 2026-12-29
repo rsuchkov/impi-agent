@@ -492,6 +492,11 @@ takes_a_file() { grep 'mcp__probe__size_of ' "$MCP_ADD_OUT" | grep 'takes a file
 check "impi mcp add marks the tool that takes a file" takes_a_file
 mcp_listed() { compose run --rm -T impi impi mcp list 2>/dev/null | grep -q 'probe  \[untrusted\]'; }
 check "impi mcp list shows it untrusted" mcp_listed
+# The same through the operator's own command, as the docs write it.
+mcp_listed_by_the_wrapper() {
+    env IMPI_HOME="$E2E_HOME" "$HOME/.local/bin/impi" mcp list </dev/null 2>/dev/null | grep -q 'probe  \[untrusted\]'
+}
+check "impi mcp list through the installed wrapper" mcp_listed_by_the_wrapper
 # Under `tools:` — the profile's last key is `skills:`, so an appended line would
 # land there.
 python3 - "$E2E_HOME/agents/agents/assistant/agent.yaml" <<'PY'

@@ -22,7 +22,7 @@ from crucible.ports.chat.types import KIND_DM, PreviewRow
 from crucible.store.base import KIND_TOOL, ApprovalGrant
 from crucible.store.sql import SqlStore, sqlite_url
 from crucible.tools.registry import ToolRegistry
-from crucible.tools.runner import ToolRunner
+from crucible.tools.runner import DECLINED_ERROR, ToolRunner
 from crucible.tools.server import ToolServer, described_call
 from tests.test_tool_gate import (
     CLICKER,
@@ -200,7 +200,7 @@ async def test_a_built_in_call_waits_on_the_card_a_yes_lets_it_run_a_no_does_not
             assert await pending == (200, "")
             pending = asyncio.create_task(_ask(rig, "bash", _RM))
             await _answer(rig, ANSWER_DENY)
-            assert await pending == (403, "declined by the user")
+            assert await pending == (403, DECLINED_ERROR)
     finally:
         await _close(rig)
     card = rig.poster.posts[0].card

@@ -40,6 +40,7 @@ from crucible.ports.admission import ClickNotAdmitted, ClickOrigin
 from crucible.ports.agent.spec import AgentSpec
 from crucible.ports.chat.client import ChatClient
 from crucible.ports.chat.gateway import GATEWAY_DELEGATION, GATEWAY_TRUSTED_DELEGATION
+from crucible.ports.chat.types import IncomingMessage
 from crucible.ports.connections import (
     ConnectionAccess,
     ConnectionAccessFactory,
@@ -223,6 +224,19 @@ class ConnectedAccounts:
             return NarrowedConnections(access, allowed) if access is not None else None
 
         return factory
+
+    def person_access(self, agent: str, msg: IncomingMessage) -> ConnectionAccess | None:
+        """The connections of the person ``msg`` is from, as far as ``agent``
+        may use them, before their turn has started: what the engine lists an
+        MCP server's tools as (``PersonListingEntitlements``). The same
+        accounts a tool of the turn will be handed, without the turn — a
+        missing account is nothing to flag before anything asked for it."""
+        allowed = self.providers_for(agent)
+        handed = handed_accounts(msg.turn)
+        if handed:
+            allowed = tuple(p for p in allowed if p in handed)
+        owner = self.owner_for(agent, msg.user_id, msg.gateway, msg.turn) if allowed else None
+        return NarrowedConnections(self.service.for_owner(owner), allowed) if owner else None
 
     def check_trusts(self, specs: Iterable[AgentSpec]) -> None:
         """Every provider a trust hands a specialist is one configured here

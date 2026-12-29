@@ -283,7 +283,8 @@ token does not.
 - **A new key** goes first: `impi connections key` puts it ahead of the old
   ones, which keep opening what they sealed — nobody connects again. A token
   is resealed under the first key when it is refreshed, and a refresh happens
-  only when a tool uses the connection — so drop an old key only once the
+  only when a tool uses the connection, or a turn lists an MCP server as its
+  person (`list_as: person`, [mcp.md](mcp.md)) — so drop an old key only once the
   connections sealed with it have been used since (GitLab's tokens live two
   hours) or ended; one nobody used since stops opening and is connected again.
   The refresh token is resealed only when the provider issues a new one, as

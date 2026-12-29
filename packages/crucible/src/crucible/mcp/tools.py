@@ -11,6 +11,7 @@ stranger's text and comes wrapped as such.
 import base64
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from fnmatch import fnmatchcase
@@ -59,6 +60,11 @@ _FAILED = {
     PROTOCOL: "{server} answered in a way the engine does not accept",
     UNSUPPORTED: "{server} asked for something the engine does not do (more input mid-call)",
 }
+# JSON-RPC's "invalid params": how a server answers a call of a tool it does
+# not have — or one it no longer gives this person.
+_INVALID_PARAMS = -32602
+# The same, said in a result instead (``isError``), as some servers do.
+_UNKNOWN_TOOL_TEXT = re.compile(r"\b(unknown tool|tool not found|no such tool)\b", re.IGNORECASE)
 # The request reached the server and no answer came: it may have run.
 _UNANSWERED = "{server} did not answer in time; the call may have run — check before repeating it"
 # A server's schema saying "this string is a file's content" — JSON Schema's
@@ -145,10 +151,13 @@ class McpTool:
 
     def __init__(
         self, server: McpServer, definition: ToolDefinition, call: Caller, *, telemetry: Telemetry | None = None,
-        connect_hint: str = CONNECT_HINT,
+        connect_hint: str = CONNECT_HINT, forget_listing: Callable[[tuple[TokenGrant, ...]], None] | None = None,
     ) -> None:
         self.server = server
         self._call = call
+        # Told when a call of a person's changed what the server lists them, or
+        # showed that their listing is no longer true (``McpServers.forget_listing``).
+        self._forget_listing = forget_listing
         self._telemetry = telemetry
         # What the model is told to tell the person when their account at a
         # provider is missing: the application's words for where to connect.
@@ -212,6 +221,10 @@ class McpTool:
             # the log, not to the model — an error text is as much a stranger's
             # as a result, and a tool error is read as the tool's own voice.
             logger.warning("mcp %s: %s failed: %s: %s", self.server.name, self._definition.name, exc.code, exc)
+            if exc.rpc_code == _INVALID_PARAMS:
+                # How a server answers a call of a tool it does not have: what
+                # it lists this person is not what the engine holds.
+                self._listing_moved(grants)
             if exc.code == REFUSED and exc.status == 401 and grants:
                 # A 401 on a call that carried the person's token is read as
                 # the token's: the connection it came from is over, as the
@@ -231,10 +244,20 @@ class McpTool:
         if result.is_error:
             # The server's refusal is data of the server's, wrapped as such by
             # the tool server (``returns_untrusted``), never raised as our own.
+            if _UNKNOWN_TOOL_TEXT.search(result.text or ""):
+                self._listing_moved(grants)
             self._tell(ctx, "is_error", started, file_bytes)
             return {"error": True, "text": result.text}
+        if self.server.relists_after(self._definition.name):
+            self._listing_moved(grants)
         self._tell(ctx, "ok", started, file_bytes)
         return result.structured if result.structured is not None else result.text
+
+    def _listing_moved(self, grants: tuple[TokenGrant, ...]) -> None:
+        """The person's listing of the server is to be taken anew, when the
+        server lists to a person at all."""
+        if self._forget_listing is not None and grants and self.server.listed_by_person:
+            self._forget_listing(grants)
 
     def _tell(self, ctx: ToolContext, outcome: str, started: float, file_bytes: int) -> None:
         if self._telemetry is None:

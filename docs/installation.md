@@ -98,6 +98,7 @@ The installer drops a small CLI into `~/.local/bin/impi`:
 | `impi skill …` | the shared skill library (see [skills.md](skills.md)) |
 | `impi task …` | scheduled and recurring work (see [tasks.md](tasks.md)) |
 | `impi store migrate [--to …]` | move the inventory's tables to a revision — the newest by default; going back or to `base` asks first, `--yes` skips the question (see [storage.md](storage.md#upgrading-and-going-back)) |
+| `impi mcp …` | tools from MCP servers: declare one, pin and review its tools (see [mcp.md](mcp.md)) |
 | `impi ward …` | the secret store and who may reach it (see [secrets.md](secrets.md)) |
 | `impi agent add` | interactive agent creation (bot + profile + `.env`) |
 | `impi agent list` | profiles with token status; a headless agent and one with its own model endpoint are marked |

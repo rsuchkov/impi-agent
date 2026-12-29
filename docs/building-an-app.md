@@ -1484,31 +1484,67 @@ credential, is another user's credential.
   from (`impi`: `Settings.mcp_values()`, the process environment then `.env`);
   `build_registry(builtin_tools, my_tools, mcp.registry_tools())` puts their
   tools beside yours as `mcp__<server>__<tool>`, and `runtime.tools` may name a
-  whole server as `mcp__<server>__*`. At start, before the tool server:
+  whole server as `mcp__<server>__*`. At start,
+  before the tool server:
   `report = await mcp.start()` connects every server and compares its tools
-  with the snapshot; `tools.withdraw(report.withdrawn_tools)` takes the
+  with the snapshot; `tools.add_tools(report.added_tools)` takes tools pinned
+  since the registry was built — first, so the rest can name them —
+  `tools.withdraw(report.withdrawn_tools)` takes the
   changed untrusted ones out of every allowlist and manifest,
   `tools.restore(report.restored_tools)` hands back what a review pinned
   again, `tools.refresh_manifests()` when `report.refreshed` names a trusted
   server whose definitions moved (`report.connected`, `unreachable`,
-  `unpinned`, `skipped`, `left_to_person` are for the log). The same three
+  `unpinned`, `skipped`, `left_to_person` are for the log). The same four
   calls apply every later `CheckReport`: run `mcp.run(interval_s, apply)` as a
   supervised loop (it rechecks on the timer and when a server says its tools
-  changed, and applies what a person's call found on a `list_as: person`
-  server — without the loop that is never applied, and `interval_s` is also
-  the least time such a listing stays fresh) and
+  changed, and pins what a person's listing found on a trusted
+  `list_as: person` server — without the loop that is never pinned) and
   call `mcp.recheck(reviewed=True)` on your reload signal, before the profiles
   are re-read — the one check that reads the snapshots from disk again. At
   stop, `await mcp.stop()`. A tool
   whose header is `${connection:<provider>}` needs `connections` on the tool
   server and acts only where the conversation is one person's own — a direct
-  message, or one kept per author (`acts_for_one_person`). A `list_as: person`
-  server has no tools until it is pinned with a person's account; the library
+  message, or one kept per author (`acts_for_one_person`).
+  **A server that lists its tools to a person** (`list_as: person`) gives each
+  conversation the tools the server lists the person whose turn it is, and
+  that is an `EntitlementSource` of the library's:
+  `PersonListingEntitlements(mcp, spec_of, connections_of, one_persons=…,
+  connect_hint=…, inner=your_source)` (`crucible.mcp`). `connections_of(agent,
+  msg)` is the person's `ConnectionAccess` for the message that opens the turn
+  — the accounts a tool of that turn would be handed, by your rule of who a
+  message is from — or None where it acts for nobody; `one_persons(agent,
+  msg)` says a conversation your keying keeps per author is one person's own.
+  Put it where the flow's source goes — inside `GatewayEntitlements(spec_of,
+  inner=…)` when the profile narrows by gateway — and your own source as its
+  `inner`: where the person lacks any of a server's tools it is handed
+  `tools=` the exact names they have (`mcp__<server>__*` spelled out),
+  otherwise the ceiling as it came; it narrows further, and its instructions
+  come first. Lists of tools met this way keep a server's pattern against names:
+  `("mcp__gl__*",)` and `("mcp__gl__echo",)` allow `mcp__gl__echo`
+  (`shared_entitlement`). Without the source such a server's pinned tools are
+  shown to everybody, and the server refuses the ones a person lacks. The
+  listing itself is `await mcp.listed_to(server, grants)` →
+  `PersonListing(tools, refused, unreviewed)`, should you need it elsewhere
+  (`tools` None: no answer — or a trusted server's tools a moment before
+  they are pinned; `unreviewed`: it listed tools kept from the person until
+  they are pinned); `mcp.forget_listing(server, grants)` has the
+  next turn ask again. Give `spec_of` the agent's profile **as it is at the
+  turn** — the one a reload put there — not the one your wiring started with.
+  Taking the listing calls `access.grant(provider)` once per provider at the
+  turns that list (not while a listing is fresh): a store read, a renewal
+  when the token has run out, and — where your `Connections` reports grants
+  to telemetry — a `grant` event per call.
+  Such a server has no tools until it is pinned with a person's account; the library
   logs that and leaves the command to you: grant the token
   (`Connections.grant(owner, provider, via=crucible.connections.audit.VIA_COMMAND, purpose=…)`, audited),
   fill the headers (`crucible.mcp.tools.connection_headers`), list
   (`crucible.mcp.service.take_snapshot(server, values, headers=…)`) and save
-  the snapshot (`McpLibrary.save_snapshot`).
+  the snapshot (`McpLibrary.save_snapshot`) — joined to the one it had, where
+  the server lists different people different tools and the person you list
+  as sees a part. A tool such a server lists a person that is not pinned as
+  listed is said in the log (WARNING, once per definition) and shown to
+  nobody until then. What you print of a server for the operator is a
+  stranger's text on its way to a terminal: write its control characters out.
 - **Telemetry.** Every producer takes a `Telemetry` (`crucible.ports.telemetry`;
   [telemetry.md](telemetry.md)): `AgentFlow(telemetry=)`,
   `tools.build_runner(telemetry=)`, `InteractionWiring(telemetry=)`,

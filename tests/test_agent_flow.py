@@ -1967,6 +1967,24 @@ async def test_a_batch_from_several_people_gets_what_they_are_jointly_entitled_t
         await store.close()
 
 
+def test_an_entry_for_a_servers_tools_whole_meets_another_answers_names_of_them() -> None:
+    """One answer names a server's tools whole, another some of them by name:
+    both allow those names — in the first answer's place for the pattern."""
+    from crucible.ports.entitlement import shared_entitlement
+
+    whole = Entitlement(tools=("read", "mcp__gl__*", "bash"))
+    some = Entitlement(tools=("mcp__gl__echo", "bash", "mcp__gl__wipe", "mcp__other__x"))
+    assert shared_entitlement([whole, some]).tools == ("mcp__gl__echo", "mcp__gl__wipe", "bash")
+    assert shared_entitlement([some, whole]).tools == ("mcp__gl__echo", "bash", "mcp__gl__wipe")
+    assert shared_entitlement([whole, whole]).tools == ("read", "mcp__gl__*", "bash")
+    assert shared_entitlement([whole, Entitlement(tools=())]).tools == ()
+    assert shared_entitlement([whole, Entitlement(tools=("mcp__gl",))]).tools == ()  # a name, not one of the server's tools
+    unordered = Entitlement(tools=frozenset({"mcp__gl__wipe", "mcp__gl__echo", "mcp__gl__amend"}))  # type: ignore[arg-type]
+    assert shared_entitlement([whole, unordered]).tools == ("mcp__gl__amend", "mcp__gl__echo", "mcp__gl__wipe")
+    three = shared_entitlement([whole, some, Entitlement(tools=("mcp__gl__wipe", "bash"))])
+    assert three.tools == ("mcp__gl__wipe", "bash")
+
+
 def test_a_shared_entitlement_is_the_intersection_and_agreement() -> None:
     from crucible.ports.entitlement import shared_entitlement
 

@@ -1387,6 +1387,10 @@ def test_a_check_of_the_mcp_servers_is_applied_to_what_the_agents_are_shown() ->
         def __init__(self) -> None:
             self.calls: list[tuple[str, tuple[str, ...]]] = []
 
+        def add_tools(self, added) -> None:
+            if added:
+                self.calls.append(("add", tuple(tool.name for tool in added)))
+
         def withdraw(self, names) -> None:
             self.calls.append(("withdraw", tuple(names)))
 
@@ -1402,6 +1406,13 @@ def test_a_check_of_the_mcp_servers_is_applied_to_what_the_agents_are_shown() ->
     tools = _Tools()
     _apply_mcp_check(tools, CheckReport())  # type: ignore[arg-type]
     assert tools.calls == [("withdraw", ()), ("restore", ())]  # nothing moved: no manifest rewritten
+    # A tool pinned since the start joins before anything is withdrawn or rewritten.
+    class _New:
+        name = "mcp__c__z"
+
+    tools = _Tools()
+    _apply_mcp_check(tools, CheckReport(added={"c": (_New(),)}, refreshed=["c"]))  # type: ignore[arg-type]
+    assert tools.calls == [("add", ("mcp__c__z",)), ("withdraw", ()), ("restore", ()), ("refresh", ())]
     assert Settings(_env_file=None, dotenv_path="x").mcp_recheck_s == 300.0  # pyright: ignore[reportCallIssue]
 
 
@@ -1417,6 +1428,9 @@ async def test_a_reload_reviews_the_mcp_servers_before_the_profiles_are_re_read(
             return CheckReport(restored={"a": ("mcp__a__x",)})
 
     class _Tools:
+        def add_tools(self, added) -> None:
+            pass
+
         def withdraw(self, names) -> None:
             order.append(f"withdraw {tuple(names)}")
 
@@ -1594,6 +1608,40 @@ def test_an_agent_with_tools_by_gateway_runs_its_conversations_entitled_and_the_
         flows = {unit.flow._agent_name: unit.flow for unit in app.units}
         assert flows["assistant"]._entitlements is not None and flows["assistant"]._conversation_profiles is not None
         assert flows["scribe"]._entitlements is None  # nothing to narrow: never asked
+        # A reload puts a new profile on the unit: the next turn is entitled by that one.
+        msg = IncomingMessage(ref=ConversationRef("c", "c", "m"), text="hi", user_id="u1", username="u", kind="dm", gateway="slack")
+        source = flows["assistant"]._entitlements
+        assert asyncio.run(source.entitlement("assistant", msg)).tools == ("read",)
+        unit = next(unit for unit in app.units if unit.spec.name == "assistant")
+        unit.spec = dataclasses.replace(unit.spec, tools_by_gateway=(("slack", ("read", "bash")),))
+        assert asyncio.run(source.entitlement("assistant", msg)).tools == ("read", "bash")
+        # And what builds the conversation's profile from the entitlement reads the same one.
+        assert flows["assistant"]._conversation_profiles._spec_of("assistant") is unit.spec  # type: ignore[union-attr]
+    finally:
+        asyncio.run(app.sessions.close())  # type: ignore[attr-defined]
+
+
+def test_an_agent_with_a_channel_tool_list_alone_has_it_applied(tmp_path: Path) -> None:
+    """``runtime.tools_in_channels`` with no ``tools_by_gateway`` beside it:
+    a channel gets the shorter list, a direct message the agent's own."""
+    root = _agents_dir(tmp_path)
+    (root / "agents" / "assistant" / "agent.yaml").write_text(
+        AGENT_YAML + "  tools: [read, bash]\n  tools_in_channels: [read]\n", encoding="utf-8"
+    )
+    (root / "agents" / "assistant" / "SYSTEM.md").write_text("You are a test agent.\n", encoding="utf-8")
+    settings = Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        dotenv_path=str(tmp_path / "no-such.env"), agents_path=str(root), data_dir=str(tmp_path / "data"),
+        mattermost_url="http://localhost:8065", mattermost_token="token",
+    )
+    app = build_app(settings)
+    try:
+        source = app.units[0].flow._entitlements
+        assert source is not None
+        in_channel = IncomingMessage(ref=ConversationRef("c", "c", "m"), text="hi", user_id="u1", username="u", kind="channel", gateway="mattermost")
+        direct = dataclasses.replace(in_channel, kind="dm")
+        assert asyncio.run(source.entitlement("assistant", in_channel)).tools == ("read",)
+        assert asyncio.run(source.entitlement("assistant", direct)).tools is None
     finally:
         asyncio.run(app.sessions.close())  # type: ignore[attr-defined]
 
@@ -1741,3 +1789,35 @@ def test_with_gvisor_chosen_every_place_that_starts_a_process_is_given_it(tmp_pa
         assert app.tool_runner is not None and app.tool_runner._confinement_mechanism == expected
     finally:
         asyncio.run(app.sessions.close())  # type: ignore[attr-defined]
+
+
+def test_person_listings_are_wired_only_where_a_server_lists_to_a_person_and_accounts_exist(tmp_path: Path) -> None:
+    """Any other deployment asks nothing before a turn: no source, and the
+    agents' profiles are the ones they had."""
+    from crucible.mcp import (
+        McpLibrary,
+        McpServer,
+        McpServers,
+        PersonListingEntitlements,
+    )
+    from crucible.ports.agent import AgentSpec
+    from crucible.ports.chat.keying import PlatformKey
+    from impi.app import _person_listing_entitlements
+
+    class _Accounts:
+        def person_access(self, agent, msg):
+            return None
+
+    def servers(root: Path, **server) -> McpServers:
+        library = McpLibrary(root / "_mcp")
+        library.write(McpServer("gl", url="https://gl.example/mcp", **server))
+        return McpServers(library, {})
+
+    keying = PlatformKey()
+    by_person = servers(tmp_path / "a", headers={"Authorization": "${connection:gitlab}"}, list_as="person")
+    assert _person_listing_entitlements(servers(tmp_path / "b"), _Accounts(), keying) is None  # type: ignore[arg-type]
+    assert _person_listing_entitlements(by_person, None, keying) is None
+    make = _person_listing_entitlements(by_person, _Accounts(), keying)  # type: ignore[arg-type]
+    assert make is not None
+    spec = AgentSpec(name="assistant", display_name="A", role="r", description="d", profile_dir=tmp_path)
+    assert isinstance(make(lambda name: spec), PersonListingEntitlements)

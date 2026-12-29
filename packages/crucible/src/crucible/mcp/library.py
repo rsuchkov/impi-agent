@@ -12,14 +12,22 @@ whose turn it is.
 
 A server that lists its tools only to a person — one whose headers carry a
 person's token and that answers nobody without one — says ``list_as: person``:
-it is never listed over the engine's standing connection, its tools stand on
-the snapshot, and a person's call compares them (``McpServers.call``).
+it is never listed over the engine's standing connection. Its tools stand on
+the snapshot, and each person is shown the ones the server lists to them
+(``McpServers.listed_to``): a server that gives different people different
+tools gives each conversation its person's. ``relist_after`` names the tools
+after whose call a person's listing is taken anew — the ones that change what
+the server gives them.
+
+``allow`` narrows a server to the tools whose names it matches: the rest are
+not the engine's tools at all, pinned or not, whoever lists them.
 """
 
 import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +44,7 @@ TRUST_TRUSTED = "trusted"  # the server's word is taken; the snapshot follows it
 TRUST_LEVELS = (TRUST_UNTRUSTED, TRUST_TRUSTED)
 # ``list_as``: who the server's tools are listed as. Left out, the engine lists
 # them over its standing connection, with the server's own headers; ``person``
-# lists them on a person's call, with that person's token.
+# lists them to a person, asked with that person's token.
 LIST_AS_PERSON = "person"
 LIST_AS_VALUES = (LIST_AS_PERSON,)
 # The one family of the engine's environment a server entry may name.
@@ -64,9 +72,11 @@ class McpServer:
     trust: str = TRUST_UNTRUSTED
     confirm: tuple[str, ...] = ()  # tool-name patterns a person must confirm
     safe: tuple[str, ...] = ()  # tool-name patterns the operator reviewed and lets run unconfirmed
+    allow: tuple[str, ...] = ()  # tool-name patterns the server is narrowed to; none = every tool
+    relist_after: tuple[str, ...] = ()  # tool-name patterns whose call changes what a person is listed
     description: str = ""
     timeout_s: float = CALL_TIMEOUT_S  # how long one call to this server may take
-    list_as: str = ""  # "" = the engine's standing connection; LIST_AS_PERSON = a person's call
+    list_as: str = ""  # "" = the engine's standing connection; LIST_AS_PERSON = listed to a person, by their token
 
     @property
     def is_http(self) -> bool:
@@ -74,12 +84,20 @@ class McpServer:
 
     @property
     def listed_by_person(self) -> bool:
-        """Whether the server's tools are listed only on a person's call."""
+        """Whether the server lists its tools to a person, by their token."""
         return self.list_as == LIST_AS_PERSON
 
     @property
     def trusted(self) -> bool:
         return self.trust == TRUST_TRUSTED
+
+    def allows(self, tool: str) -> bool:
+        """Whether a tool of the server's by this name may be the engine's."""
+        return not self.allow or any(fnmatchcase(tool, pattern) for pattern in self.allow)
+
+    def relists_after(self, tool: str) -> bool:
+        """Whether a call of this tool changes what its caller is listed."""
+        return any(fnmatchcase(tool, pattern) for pattern in self.relist_after)
 
     def connection_providers(self) -> tuple[str, ...]:
         """The providers whose tokens the headers ask for, in header order."""
@@ -109,12 +127,16 @@ class McpServer:
             data["confirm"] = list(self.confirm)
         if self.safe:
             data["safe"] = list(self.safe)
+        if self.allow:
+            data["allow"] = list(self.allow)
         if self.description:
             data["description"] = self.description
         if self.timeout_s != CALL_TIMEOUT_S:
             data["timeout"] = self.timeout_s
         if self.list_as:
             data["list_as"] = self.list_as
+        if self.relist_after:
+            data["relist_after"] = list(self.relist_after)
         return data
 
 
@@ -175,11 +197,17 @@ def server_from_yaml(name: str, data: Mapping[str, Any], *, source: str = "") ->
         check_list_as(list_as, url, headers)
     except McpConfigError as exc:
         raise McpConfigError(f"{where}: {exc}") from exc
+    relist_after = strings("relist_after")
+    if relist_after and list_as != LIST_AS_PERSON:
+        raise McpConfigError(
+            f"{where}: relist_after is for a server that lists its tools to a person (list_as: {LIST_AS_PERSON})"
+        )
     return McpServer(
         name=name, url=url, headers=headers, command=command, args=strings("args"),
         env=mapping("env"), cwd=str(data.get("cwd") or ""), trust=trust,
-        confirm=strings("confirm"), safe=strings("safe"),
+        confirm=strings("confirm"), safe=strings("safe"), allow=strings("allow"),
         description=str(data.get("description") or ""), timeout_s=float(timeout), list_as=str(list_as),
+        relist_after=relist_after,
     )
 
 

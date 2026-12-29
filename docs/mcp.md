@@ -36,7 +36,9 @@ confirm: [delete_*, merge_*]
 safe: [get_*, list_*, search_*]
 description: GitHub issues and pull requests
 timeout: 60        # seconds one call may take; 60 when omitted
-# list_as: person  # a server that answers only a person's token (below)
+# allow: [issues_*, search_*]   # the only tools of the server the engine takes; all when omitted
+# list_as: person               # a server that lists its tools to a person, by their token (below)
+# relist_after: [enable_*]      # its tools whose call changes what the person is listed (below)
 ```
 
 and `_mcp/github.lock.json` — the snapshot: every tool's name, title,
@@ -62,14 +64,27 @@ unreachable; the next call opens a new one. Its runtime (`uvx`,
 `npx`, a binary) has to be in the engine's image or on the host the engine
 runs on.
 
+`allow` narrows a server to the tools whose names match one of its patterns
+(the server's own names, `*` for any run of characters): a tool it does not
+match is not the engine's — not advertised, not callable, not kept for
+review — whatever the snapshot holds and whoever lists it. For a server that
+offers far more than the deployment wants. It narrows what agents get, not
+what is checked: the snapshot still holds, `impi mcp show` still prints, and
+the check of a server the engine lists itself still compares everything the
+server lists — a change outside `allow` withdraws an untrusted server like
+any other. (What a `list_as: person` server lists a person is narrowed
+before it is compared.)
+
 `impi mcp list` shows every server, its trust and how many tools are pinned;
 `impi mcp show <name>` the tools; `impi mcp refresh <name>` connects again and
-pins the tools as they are now (with `--as <user id>` for a `list_as: person`
-server, below); `impi mcp remove <name>` forgets the server.
-A refreshed snapshot is read at `impi reload`; a new or removed server, a
-changed entry (`trust`, `confirm`, `safe`, `timeout`, `list_as`), a server's
-first snapshot and a tool a server gained need an engine restart (the servers
-and the registry are read at start).
+pins the tools as they are now (with `--as <user id>`, and `--add`, for a
+`list_as: person` server, below); `impi mcp remove <name>` forgets
+the server.
+A snapshot is read at `impi reload` — a tool it gained included, and the
+first snapshot of a server the engine already knows; a new or removed server
+and a changed entry (`trust`, `confirm`, `safe`, `allow`, `timeout`,
+`list_as`, `relist_after`) need an engine restart (the servers are read at
+start).
 
 ## Give an agent the tools
 
@@ -93,11 +108,12 @@ Every server has a trust level, `untrusted` unless `--trusted` was given:
   tools and compares the digest — at start and again in the life of the
   process (below); a server whose tools differ has **all of them withdrawn**
   from every agent (the log says so, with `ERROR`), until someone reviews the
-  change, runs `impi mcp refresh` (`--as <user id>` for a `list_as: person`
-  server) and then `impi reload`, which hands them back. A server back to its
-  snapshot on its own stays withdrawn: nobody looked (a `list_as: person`
-  server comes back only at the reload after a re-pin). A server nobody pinned
-  (`_mcp/<name>.yaml` without its lock) advertises nothing.
+  change, runs `impi mcp refresh` and then `impi reload`, which hands them
+  back. A server back to its snapshot on its own stays withdrawn: nobody
+  looked. A server nobody pinned (`_mcp/<name>.yaml` without its lock)
+  advertises nothing. (A `list_as: person` server is never withdrawn whole by
+  what one person is listed: the tool that differs is shown to nobody, the
+  rest stay — below.)
 - **trusted** — the server's word is taken: a changed definition rewrites the
   snapshot and the tools follow it, at start and at every recheck (a
   `list_as: person` server: see below). For a server your own team runs.
@@ -179,20 +195,22 @@ alone — the server's standing connection, the one that lists its tools, never
 carries it — and a person who has not connected their account is told so by
 the tool, in words the model repeats (how to connect, never a request for a
 token). A `list_as: person` server is the exception the next section
-describes: it is listed on the connection of a person's call. A `401` on a call that carried the person's token ends their
+describes: it is listed with a person's token, before their turn. A `401` on a call that carried the person's token ends their
 connection, as it does for the connection tools: the engine forgets it and the
 model asks them to connect again (a server whose own `${MCP_…}` credential
 expired answers the same status, and from the status alone the two cannot be
 told apart); a `403` is the server's refusal of a live token and changes nothing.
 The model never sees the token.
 
-### A server that answers only a person
+### A server that lists its tools to a person
 
 Some servers answer nothing without a person's token — not `tools/list`, not
-`initialize`: the standing connection gets a `401`, and the engine would call
-the server unreachable for good, never check its snapshot and never take one.
-Declare such a server `list_as: person` — an `https` server with a
-`${connection:…}` header:
+`initialize` — and some give different people different tools: a gateway in
+front of several backends lists a person the tools of the backends they have
+switched on and may use. With the engine's own standing connection such a
+server is unreachable for good; with one list for everybody the model is shown
+tools the server would only refuse this person. Declare such a server
+`list_as: person` — an `https` server with a `${connection:…}` header:
 
 ```
 impi mcp add tracker --url https://mcp.tracker.example/mcp --header 'Authorization=${connection:tracker}' --list-as person
@@ -202,6 +220,98 @@ impi mcp add tracker --url https://mcp.tracker.example/mcp --header 'Authorizati
 says how to take the first snapshot; an entry written by hand does the same
 with `list_as: person` in `_mcp/<name>.yaml`. Then:
 
+- **Each person's conversation has the tools the server lists them.** Before
+  a turn the engine asks the server for its tools with the token of the person
+  whose turn it is (`initialize` and `tools/list` on a connection of their
+  own, closed after), and the conversation keeps the tools that are **listed
+  to them, pinned in the snapshot exactly as listed, and matched by `allow`**
+  (a trusted server's: pinned by name — below).
+  A listing is kept for five minutes (or the server's own `ttlMs`, when
+  longer) per person — per connection of theirs, so a renewed token reads the
+  same one and connecting again takes a new one. A turn waits for one at
+  most 5 seconds: past that it goes on with the listing the person had, and
+  the one being taken is kept when it lands. (Taking the person's token comes
+  first and is not in the 5 seconds: it is the grant a call makes, and renews
+  a token that has run out the way a call does.) The model is told of,
+  and the engine's tool server serves, those tools and no other of the
+  server's; a conversation whose set changed starts its runtime process again
+  at that turn, as any change of a conversation's tools does.
+- **Where there is nobody to list as, the conversation has none of the
+  server's tools, and the model is told why** — one line in the turn's
+  instructions, in the engine's words, so it says what to do rather than that
+  the deployment cannot do it:
+
+  | Case | What the model is told |
+  |---|---|
+  | the conversation is several people's (a channel, a thread — unless conversations are kept per author) | the tools work in a direct message |
+  | the person has not connected the account the server acts at | to connect it, and how |
+  | the server answered `401` to their token | the connection has ended; connect again (the engine forgets the connection, as a call's `401` does) |
+  | the server did not answer in time, or failed | unavailable right now; ask again in a minute |
+  | the server lists them none of its tools the deployment takes, or answers `403` to the listing | their account there has no access |
+  | the server lists them tools, and none is pinned as listed | the tools wait for the operator's review; nothing the person can fix |
+
+  A server that does not answer leaves a person **the listing they had**, when
+  they had one; it is asked again after a minute, not at every turn. A turn
+  that acts for nobody in a conversation that is one person's — a caller's
+  asserted id, a task handed over without the person's accounts — has none of
+  the tools and no line about it.
+- **A tool nobody reviewed is shown to nobody.** A tool the server lists a
+  person that the snapshot lacks, or holds with another definition, is not
+  theirs: a definition the operator has not read does not reach the model.
+  The rest of the server's tools stay — theirs and everybody's; one person's
+  listing never withdraws the server. A tool whose name is anything but
+  letters, digits, `_`, `.` and `-` (128 at most, a letter, digit or `_`
+  first — what the protocol asks of a name, less a leading `-` or `.`) is
+  not taken at all, and the log says so once. What happens to the
+  new definition depends on trust:
+  - **untrusted** — the log says so, once per definition (WARNING, `mcp
+    <name>: lists a person <tool>, which is not pinned; it is shown to nobody
+    until it is pinned as a person it is listed to` — or `…which is pinned
+    with another definition…`), and it waits for the operator to pin it as
+    somebody the server lists it to:
+
+    ```
+    impi mcp refresh <name> --as <user id> --add    # that person's listing joins the snapshot
+    impi mcp show <name>                            # read what was pinned
+    impi reload                                     # the engine takes the snapshot; the tools reach people
+    ```
+
+    With `--add` the person's listing **joins** the snapshot: a tool it
+    lacks is added, one it holds with another definition takes the listed
+    one, and the tools this person is not listed stay pinned — so a server
+    that gives different people different tools is pinned a person at a
+    time, by whoever has each part, and nobody needs access to all of it.
+    The command prints what the listing brought. The log does not say who
+    was listed the tool — ask the person who misses it. A tool the operator
+    does not want stays unpinned, or out of the log with `allow:`. After 2000
+    unreviewed definitions of one server the log says `no more are told of`
+    until its next review (an `impi reload`), which also has whatever is
+    still not pinned said again.
+  - **trusted** — the server's word is taken: a person has the tools the
+    snapshot holds **by name**, however this listing words them (a server may
+    word a tool differently for different people). A new tool is pinned
+    beside the ones the snapshot had (a person who sees fewer never shrinks
+    it), joins the engine's tools without a restart, and people have it from
+    their next listing; another wording of a pinned tool is pinned too, each
+    wording once per engine process — the latest new one stands, for
+    everybody: a server that words a tool for one person (their name, their
+    project) has those words read in other people's conversations, so do not
+    mark such a server trusted. A listing of nothing but new tools is, for
+    the moment before they are pinned, told to the model as "unavailable
+    right now".
+- **A call may change the listing.** Name in `relist_after` the tools whose
+  call switches something on or off at the server (`relist_after:
+  [enable_backend, disable_*]`): after a successful call of one, the caller's
+  listing is taken anew before their next turn. A call the server answers as
+  a tool it does not know does the same. The tools of a conversation never
+  change in the middle of a turn: what the call opened is there from the
+  person's next message.
+- **With several replicas** the listings kept, and what a call said of them,
+  are each replica's own: a `relist_after` call on one replica leaves another
+  replica's listing of the person standing until it goes stale (five
+  minutes), and a tool a trusted server's listing pinned on one replica
+  reaches the others when their own listing meets it, or at `impi reload`.
+  The snapshot file is shared: a pin adds to the file as it is on disk.
 - **It needs a snapshot to have tools.** Without one it advertises nothing,
   and the log says how to take one:
 
@@ -219,25 +329,21 @@ with `list_as: person` in `_mcp/<name>.yaml`. Then:
   person's token, renewed and written back the way a call renews it, and
   prints the audit line in its own output (`event=grant`, `via=command`, the
   server named in `purpose`). A `401` there is reported and forgets nothing.
-  The first snapshot needs an engine restart (the registry is built at start);
-  a later one, `impi reload`.
-- **Its tools stand on its snapshot.** The check at start says so (`listed by
-  a person's call`) rather than calling it unreachable, and later checks leave
-  it alone.
-- **A person's call checks it.** When the listing is older than the server's
-  ttl (and than `MCP_RECHECK_S`), the connection that carried a person's call
-  asks for `tools/list` after the call has answered; the call never waits on
-  it, and a listing that fails is logged and not tried again before the next
-  period. A person may see fewer tools than the snapshot holds, so a tool
-  missing from their listing changes nothing; a new tool or a changed
-  definition does: an untrusted server's tools are withdrawn until they are
-  reviewed (`refresh --as`, then `impi reload`), a trusted server's snapshot
-  takes the new definitions beside the ones it had — a person's listing never
-  shrinks it. `refresh --as` pins the listing as it is. The withdrawal holds
-  in the process whose call found it: a restart, or another replica, stands
-  on the snapshot again until a person's call there lists the server (the
-  first one is due at once) — so after a withdrawal, re-pin and reload rather
-  than restart.
+  `refresh --as` pins that person's listing **as it is** — it replaces the
+  snapshot, so take it as someone who sees everything the deployment should
+  offer, or add the rest a person at a time with `--add`. What the command
+  prints of a server — a tool's name, its description, the name of a file
+  argument, an error's text — has control characters written out (`\x1b`,
+  `\u202e`), never sent to your terminal. The engine takes the snapshot at
+  `impi reload` (a server declared since the start needs the restart its entry
+  does).
+- **The timed check leaves it alone.** The check at start says so (`lists its
+  tools to a person`) rather than calling the server unreachable; there is no
+  standing connection to it.
+
+An application with an entitlement source of its own gets these tools as the
+ceiling it is handed — the exact names the person has, where they lack any of
+the server's — and narrows further; see [building an app](building-an-app.md).
 
 ## A person's file as an argument
 
@@ -325,10 +431,13 @@ person's connection.
 `crucible.mcp`: `protocol` (the client, HTTP and stdio), `library` (the `_mcp`
 directory), `snapshot` (the pinned definitions and their digest), `tools` (a
 definition as a tool of the engine), `service` (the servers connected, checked
-and called). The composition root builds the registry from the snapshots
+and called), `person_listings` (what a `list_as: person` server lists each
+person, kept a while) and `entitlements` (`PersonListingEntitlements`, which
+gives a conversation its person's tools). The composition root builds the registry from the snapshots
 (`McpServers.registry_tools()`), starts the servers before the tool server,
 rechecks them on a timer and at a reload (`McpServers.run`, `recheck`), and
-applies what each check says: withdraws (`ToolWiring.withdraw`), hands back
+applies what each check says: adds what was pinned since the start
+(`ToolWiring.add_tools`), withdraws (`ToolWiring.withdraw`), hands back
 what a review pinned again (`ToolWiring.restore`) and rewrites the manifests
 when definitions moved (`ToolWiring.refresh_manifests`); see "Tools from MCP
 servers" in [building-an-app.md](building-an-app.md).

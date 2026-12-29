@@ -13,21 +13,28 @@ tools advertised and answers each call with the error, the way any service
 down does.
 
 A server that lists its tools only to a person (``list_as: person``) is not
-asked by a check: its tools stand on the snapshot. A person's call whose
-server's listing is stale lists them on that call's connection once the call
-has answered; the listing is kept as it came, and ``run`` compares it with the
-snapshot and applies what it finds at once, under the lock a check holds, so
-a reload in between is never undone by a listing taken before it. A person
-may see fewer tools than the snapshot holds, so a tool missing from their
-listing is no change; a new tool or a changed definition is — withdrawn on an
-untrusted server, added to the snapshot of a trusted one, which never shrinks
-from a person's listing.
+asked by a check: its tools stand on the snapshot, and which of them a person
+has is asked of the server with that person's token before a turn of theirs
+(``listed_to``, kept a while by ``PersonListings``). A person is shown a tool
+the server listed them when the snapshot holds it exactly as listed. A tool
+the snapshot lacks, or holds with another definition, is shown to nobody on
+that listing's word: on an untrusted server the log says so, for the operator
+to pin it as a person who is listed it, and the server's other tools go on; a
+trusted server's snapshot takes it beside the
+ones it had — it never shrinks from a person's listing — which ``run``
+applies under the lock a check holds, so a reload in between is never undone
+by a listing taken before it.
+
+A tool pinned while the engine runs — a trusted server's new one, a snapshot
+a review refreshed — joins the tools at once (``CheckReport.added``); the
+registry is no longer what it was at startup.
 """
 
 import asyncio
 import logging
+import re
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, cast
@@ -38,6 +45,13 @@ from crucible.mcp.library import (
     McpLibrary,
     McpServer,
     with_values,
+)
+from crucible.mcp.person_listings import (
+    LISTING_TIMEOUT_S,
+    PersonListing,
+    PersonListings,
+    ServerListing,
+    listed_person,
 )
 from crucible.mcp.protocol import (
     UNREACHABLE,
@@ -50,11 +64,25 @@ from crucible.mcp.protocol import (
     Transport,
 )
 from crucible.mcp.snapshot import Snapshot, digest
-from crucible.mcp.tools import CONNECT_HINT, McpTool
+from crucible.mcp.tools import CONNECT_HINT, McpTool, connection_headers
+from crucible.ports.connections import TokenGrant
 from crucible.ports.telemetry import McpChecked, Telemetry
 from crucible.tools.base import Tool
 
 logger = logging.getLogger(__name__)
+
+# How many unreviewed definitions of one server a process says in its log,
+# and remembers having said: past it a server that lists something else every
+# time is no longer told of.
+UNREVIEWED_SAID_MAX = 2000
+# How many listings with something to pin wait for ``run`` at one server: an
+# application that never runs it must not gather them without end.
+_LISTINGS_TO_PIN_MAX = 20
+# The names a tool of a person's listing may have — what the protocol asks of
+# a name, and never '-' or '.' first. A listing reaches the log and an
+# operator's terminal before anybody has read it, so a name of anything else
+# is not taken at all.
+PLAIN_TOOL_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 
 # A server saying its tools changed, unasked (a legacy server on stdio does).
 TOOLS_CHANGED = "notifications/tools/list_changed"
@@ -72,7 +100,7 @@ def default_transport(server: McpServer) -> Transport:
 class CheckReport:
     """What a check of the servers found — at start or on a recheck — for the
     log and for the tool wiring: which tools to withdraw, which a review
-    handed back, whose definitions moved."""
+    handed back, whose definitions moved, which tools are new."""
 
     connected: list[str] = field(default_factory=list)
     unreachable: dict[str, str] = field(default_factory=dict)  # server -> why
@@ -81,7 +109,8 @@ class CheckReport:
     restored: dict[str, tuple[str, ...]] = field(default_factory=dict)  # server -> tool names handed back
     unpinned: list[str] = field(default_factory=list)  # servers whose tools nobody pinned yet
     skipped: list[str] = field(default_factory=list)  # servers not asked: fresh by their own ttl
-    left_to_person: list[str] = field(default_factory=list)  # servers not asked: listed on a person's call
+    left_to_person: list[str] = field(default_factory=list)  # servers not asked: listed to a person alone
+    added: dict[str, tuple[McpTool, ...]] = field(default_factory=dict)  # server -> tools pinned since the registry was built
 
     @property
     def withdrawn_tools(self) -> tuple[str, ...]:
@@ -90,6 +119,11 @@ class CheckReport:
     @property
     def restored_tools(self) -> tuple[str, ...]:
         return tuple(name for names in self.restored.values() for name in names)
+
+    @property
+    def added_tools(self) -> tuple[Tool, ...]:
+        """The new tools, as the registry's port sees them (``McpServers.registry_tools``)."""
+        return tuple(cast(Tool, tool) for tools in self.added.values() for tool in tools)
 
 
 class McpServers:
@@ -101,8 +135,21 @@ class McpServers:
         transport_factory: TransportFactory = default_transport,
         telemetry: Telemetry | None = None,
         connect_hint: str = CONNECT_HINT,
+        person_listing_timeout_s: float = LISTING_TIMEOUT_S,
+        unreviewed_said_max: int = UNREVIEWED_SAID_MAX,
     ) -> None:
         self._library = library
+        # Per untrusted server, the unreviewed (tool, digest) this process
+        # said in the log, and the servers said once to have used their share.
+        self._unreviewed_said: dict[str, set[tuple[str, str]]] = {}
+        self._unreviewed_said_max = unreviewed_said_max
+        self._said_full: set[str] = set()
+        self._odd_names: set[tuple[str, str]] = set()  # (server, tool) said once to have a name not taken
+        # Per trusted server, the wordings (tool, digest) this process pinned
+        # from a person's listing or replaced by one: each is pinned once, so
+        # a server that words a tool differently for different people does not
+        # have the snapshot rewritten at every listing.
+        self._wordings_pinned: dict[str, set[tuple[str, str]]] = {}
         self._telemetry = telemetry  # where a call's and a check's events go (None = nobody listens)
         self._connect_hint = connect_hint  # what a tool tells the model when the person's account is missing
         self._values = values  # what ${NAME} in a server entry is filled from
@@ -119,13 +166,12 @@ class McpServers:
         self._listed_at: dict[str, float] = {}  # when each server last listed its tools (monotonic)
         self._ttl_s: dict[str, float] = {}  # how long that listing is fresh, by the server's word
         self._changed: set[str] = set()  # servers that said their tools changed, not yet rechecked
-        # The latest listing taken on a person's call, per server, as it came
-        # (definitions, server info), not yet compared: ``run`` does that.
-        self._person_listings: dict[str, tuple[tuple[ToolDefinition, ...], Mapping[str, Any]]] = {}
-        # A listing on a person's call while it runs, with the connection it
-        # runs on — closed by the listing, or by ``stop`` if it never ran.
-        self._listing_tasks: dict[str, tuple[asyncio.Task[None], McpClient]] = {}
-        self._recheck_s = 0.0  # the round of ``run``: the least a listing on a person's call stays fresh
+        # What trusted servers listed to people that their snapshots lack, as
+        # it came (definitions, server info), not yet pinned: ``run`` does that.
+        self._listings_to_pin: dict[str, list[tuple[tuple[ToolDefinition, ...], Mapping[str, Any]]]] = {}
+        # Each person's listing of a server that lists to a person alone.
+        # ``listing_timeout_s`` is how long a turn waits for one.
+        self._listings = PersonListings(self._list_as_person, self._shown_to_person, timeout_s=person_listing_timeout_s)
         # Held by a check for its whole body and by ``run`` while it compares
         # and applies a person's listing: one finding at a time.
         self._check_lock = asyncio.Lock()
@@ -135,8 +181,7 @@ class McpServers:
             self._servers[server.name] = server
             snapshot = library.snapshot(server.name)
             self._tools[server.name] = (
-                [McpTool(server, definition, self._caller(server.name), telemetry=telemetry, connect_hint=connect_hint)
-                 for definition in snapshot.tools]
+                [self._tool(server, definition) for definition in snapshot.tools if server.allows(definition.name)]
                 if snapshot is not None
                 else []
             )
@@ -158,6 +203,12 @@ class McpServers:
         registry reads them from the instance either way, and this is the one
         seam where that is said."""
         return tuple(cast(Tool, tool) for tool in self.tools())
+
+    def _tool(self, server: McpServer, definition: ToolDefinition) -> McpTool:
+        return McpTool(
+            server, definition, self._caller(server.name), telemetry=self._telemetry, connect_hint=self._connect_hint,
+            forget_listing=lambda grants: self.forget_listing(server.name, grants),
+        )
 
     def _caller(self, server: str):
         async def call(tool: str, arguments: Mapping[str, Any], headers: Mapping[str, str]) -> CallResult:
@@ -194,20 +245,9 @@ class McpServers:
             spec = with_values(self._servers[server], self._values)
             client = McpClient(self._transport_factory(_with_headers(spec, headers)))
             try:
-                result = await client.call_tool(tool, arguments)
-            except BaseException:
+                return await client.call_tool(tool, arguments)
+            finally:
                 await client.close()
-                raise
-            if self._due_on_call(server):
-                # After the call has answered, on its connection, and without
-                # the call waiting: the result goes back now. Marked listed as
-                # it starts, so a listing that fails is not tried again on
-                # every call.
-                self._listed_at[server] = time.monotonic()
-                self._listing_tasks[server] = (asyncio.ensure_future(self._list_on_call(server, client)), client)
-            else:
-                await client.close()
-            return result
         client = await self.client(server)
         try:
             return await client.call_tool(tool, arguments)
@@ -226,78 +266,166 @@ class McpServers:
             except Exception:
                 logger.debug("mcp %s: close failed", server, exc_info=True)
 
-    def _due_on_call(self, server: str) -> bool:
-        """Whether a person's call to the server lists its tools: one listed
-        only that way, whose listing is stale and is not being taken now."""
-        if not self._servers[server].listed_by_person or server in self._listing_tasks:
-            return False
-        listed_at = self._listed_at.get(server)
-        return listed_at is None or time.monotonic() - listed_at >= max(self._ttl_s.get(server, 0.0), self._recheck_s)
+    async def listed_to(self, server: str, grants: Sequence[TokenGrant]) -> PersonListing:
+        """Which of the server's tools the person the grants are has: the
+        server's own names for the ones it lists to them that stand on the
+        snapshot as listed. Asked of the server with their token, and kept a
+        while (``PersonListings``): a turn asks before it starts, so this
+        waits no longer than the listing's own timeout, and a server that
+        does not answer leaves them the last listing it gave them."""
+        spec = self._servers[server]
+        headers = connection_headers(spec, {grant.provider: grant for grant in grants})
+        return await self._listings.listed_to(listed_person(server, grants), headers)
 
-    async def _list_on_call(self, server: str, client: McpClient) -> None:
-        """List the server's tools on a person's call's connection and keep the
-        listing for ``run``, which compares it. A listing that fails is said
-        in the log and nothing else."""
+    def forget_listing(self, server: str, grants: Sequence[TokenGrant]) -> None:
+        """What the server lists the person changed — a call of theirs said
+        so: their next turn asks it again."""
+        self._listings.forget(listed_person(server, grants))
+
+    async def _list_as_person(self, server: str, headers: Mapping[str, str]) -> ServerListing:
+        """The server's tools as it lists them over a connection carrying a
+        person's headers, opened for the listing and closed after it."""
+        spec = with_values(self._servers[server], self._values)
+        client = McpClient(self._transport_factory(_with_headers(spec, headers)))
         try:
             definitions = await client.list_tools()
-            self._ttl_s[server] = client.list_ttl_s or 0.0
-            self._person_listings[server] = (definitions, dict(client.server_info))
-            self._nudge.set()
-        except Exception as exc:  # noqa: BLE001 - the call has answered; a listing must not cost anything
-            logger.warning("mcp %s: listing on a person's call failed: %s", server, exc)
+            return definitions, dict(client.server_info), client.list_ttl_s
         finally:
-            await self._end_listing(server)
+            await client.close()
 
-    async def _end_listing(self, server: str) -> None:
-        """Close the connection a listing on a person's call ran on, once."""
-        entry = self._listing_tasks.pop(server, None)
-        if entry is None:
-            return
-        try:
-            await entry[1].close()
-        except Exception:  # noqa: BLE001
-            logger.debug("mcp %s: close failed", server, exc_info=True)
+    async def _shown_to_person(
+        self, name: str, definitions: tuple[ToolDefinition, ...], server_info: Mapping[str, Any],
+    ) -> PersonListing:
+        """Of what the server listed a person, the tools they are shown, by
+        the server's trust. Untrusted: the ones the snapshot holds exactly as
+        listed — the rest, new or pinned with another definition, nobody
+        reviewed, and the log says so. Trusted: the ones the snapshot
+        holds by name, however this listing words them (the server's word is
+        taken, and it may word a tool differently for different people) — a
+        new tool or another wording is left for ``run`` to pin."""
+        server = self._servers[name]
+        pinned = {d.name: d.to_wire() for d in self._pinned_tools.get(name, ())}
+        offered = tuple(d for d in definitions if server.allows(d.name) and self._plainly_named(name, d.name))
+        unreviewed = tuple(d for d in offered if pinned.get(d.name) != d.to_wire())
+        if server.trusted:
+            new = any(d.name not in pinned for d in unreviewed)
+            if new or any(self._wording_to_pin(name, d) for d in unreviewed):
+                waiting = self._listings_to_pin.setdefault(name, [])
+                waiting.append((offered, dict(server_info)))
+                del waiting[:-_LISTINGS_TO_PIN_MAX]
+                self._nudge.set()
+            theirs = frozenset(d.name for d in offered if d.name in pinned)
+            # Only tools about to be pinned: not theirs yet, and not for long —
+            # no answer, rather than "none" or a review nobody is asked for.
+            return PersonListing(theirs if theirs or not new else None)
+        if unreviewed:
+            self._say_unreviewed(name, unreviewed, pinned)
+        return PersonListing(
+            frozenset(d.name for d in offered if pinned.get(d.name) == d.to_wire()), unreviewed=bool(unreviewed),
+        )
+
+    def _wording_to_pin(self, name: str, definition: ToolDefinition) -> bool:
+        """Whether another wording of a tool a trusted server has pinned is
+        one to pin: not one this process pinned or replaced before."""
+        met = self._wordings_pinned.get(name, ())
+        return len(met) < self._unreviewed_said_max and (definition.name, digest((definition,))) not in met
+
+    def _plainly_named(self, server: str, tool: str) -> bool:
+        """Whether a listed tool has a name the engine takes; said once of one that has not."""
+        if PLAIN_TOOL_NAME.fullmatch(tool):
+            return True
+        said = (server, tool[:129])
+        if said not in self._odd_names and len(self._odd_names) < self._unreviewed_said_max:
+            self._odd_names.add(said)
+            logger.warning(
+                "mcp %s: lists a tool whose name is not letters, digits, '_', '.' and '-', a letter, digit or '_' "
+                "first (%r); it is not taken", server, tool[:64],
+            )
+        return False
+
+    def _say_unreviewed(self, name: str, definitions: tuple[ToolDefinition, ...], pinned: Mapping[str, Any]) -> None:
+        """Say in the log what an untrusted server listed a person and nobody
+        reviewed, once per definition between two reviews of the server."""
+        said = self._unreviewed_said.setdefault(name, set())
+        for definition in definitions:
+            mark = (definition.name, digest((definition,)))
+            if mark in said:
+                continue
+            if len(said) >= self._unreviewed_said_max:
+                # A server that lists something else every time would fill the
+                # log and this set: enough of it is told of, and that said once.
+                if name not in self._said_full:
+                    self._said_full.add(name)
+                    logger.error(
+                        "mcp %s: more than %d unreviewed definitions were listed to people since its last review; "
+                        "no more are told of until its next review", name, self._unreviewed_said_max,
+                    )
+                return
+            said.add(mark)
+            logger.warning(
+                "mcp %s: lists a person %s, %s; it is shown to nobody until it is pinned as a person it is listed to",
+                name, definition.name,
+                "which is pinned with another definition" if definition.name in pinned else "which is not pinned",
+            )
 
     def _compare_person_listings(self) -> CheckReport | None:
-        """Compare the listings taken on people's calls since the last time
-        with the snapshots, and say what changed; None when there were none.
-        Called under ``_check_lock``."""
-        listings, self._person_listings = self._person_listings, {}
+        """Pin what trusted servers listed to people since the last time and
+        their snapshots lacked, and say what changed; None when there was
+        nothing. Called under ``_check_lock``."""
+        listings, self._listings_to_pin = self._listings_to_pin, {}
         if not listings:
             return None
         report = CheckReport()
-        for name, (definitions, server_info) in listings.items():
+        for name, taken in listings.items():
             report.connected.append(name)
-            self._compare_person_listing(name, definitions, server_info, report)
+            for definitions, server_info in taken:
+                self._compare_person_listing(name, definitions, server_info, report)
         self._tell_checked(report)
         return report
 
     def _compare_person_listing(
         self, name: str, definitions: tuple[ToolDefinition, ...], server_info: Mapping[str, Any], report: CheckReport,
     ) -> None:
-        """A person's listing against the snapshot, tool by tool. A tool the
-        listing lacks is no change — the person may see fewer — while a new
-        tool or a changed definition is: an untrusted server's tools are
-        withdrawn, a trusted server's snapshot takes the new definitions
-        beside the ones it had."""
-        pinned = self._pinned_tools.get(name)
-        if pinned is None:
-            return  # nothing pinned to compare with; the next review says so
-        held = {d.name: d.to_wire() for d in pinned}
-        moved = [d for d in definitions if held.get(d.name) != d.to_wire()]
+        """A person's listing of a trusted server against its snapshot, tool
+        by tool. A tool the listing lacks is no change — the person may see
+        fewer — while a new tool or another wording is: the snapshot takes it
+        beside the ones it had. The snapshot added to is the one on disk,
+        read again: another replica's listing may have added to it since this
+        process read it, and what it added stays. With a new tool every
+        person's listing of the server is taken anew — it is now one they may
+        be shown."""
+        if name not in self._pinned_tools or not self._servers[name].trusted:
+            return  # nothing pinned to add to (the next review says so); or a review made it untrusted meanwhile
+        try:
+            on_disk = self._library.snapshot(name)
+        except McpConfigError as exc:
+            logger.error("mcp %s: %s", name, exc)
+            return
+        if on_disk is not None and on_disk.digest != self._digests.get(name):
+            # Another replica's listing pinned something since: this one's too.
+            self._stand_on(name, on_disk, report)
+        pinned = self._pinned_tools[name]
+        held = {d.name: d for d in pinned}
+        met = self._wordings_pinned.setdefault(name, set())
+        moved: list[ToolDefinition] = []
+        for definition in definitions:
+            was = held.get(definition.name)
+            if was is None:
+                moved.append(definition)
+            elif was.to_wire() != definition.to_wire() and self._wording_to_pin(name, definition):
+                # Pinned once, and the one it replaces never again: the latest
+                # wording the server came up with stands.
+                met.update({(definition.name, digest((definition,))), (was.name, digest((was,)))})
+                moved.append(definition)
         if not moved:
             return
-        if self._servers[name].trusted:
-            names = {d.name for d in moved}
-            self._pin(name, (*(d for d in pinned if d.name not in names), *moved), server_info)
+        names = {d.name for d in moved}
+        self._pin(name, (*(d for d in pinned if d.name not in names), *moved), server_info, report)
+        if name not in report.refreshed:
             report.refreshed.append(name)
-            logger.info("mcp %s: a person's listing has %d new or changed tool(s); pinned (trusted)", name, len(moved))
-        elif name not in self._withdrawn:
-            self._withdraw(name, report)
-            logger.error(
-                "mcp %s: a person's listing has %d new or changed tool(s); %d tool(s) withdrawn "
-                "until they are reviewed and pinned again", name, len(moved), len(report.withdrawn[name]),
-            )
+        if any(d.name not in held for d in moved):
+            self._listings.forget_server(name)
+        logger.info("mcp %s: a person's listing has %d new or changed tool(s); pinned (trusted)", name, len(moved))
 
     def _withdraw(self, name: str, report: CheckReport) -> None:
         self._withdrawn.add(name)
@@ -370,7 +498,7 @@ class McpServers:
         server = self._servers[name]
         if name not in self._digests:
             if server.trusted:
-                self._pin(name, definitions, server_info)
+                self._pin(name, definitions, server_info, report)
                 report.refreshed.append(name)
             else:
                 report.unpinned.append(name)
@@ -387,7 +515,7 @@ class McpServers:
                 logger.info("mcp %s: its tools match the reviewed snapshot again; handed back", name)
             return
         if server.trusted:
-            self._pin(name, definitions, server_info)
+            self._pin(name, definitions, server_info, report)
             report.refreshed.append(name)
             logger.info("mcp %s: tools changed; the snapshot follows (trusted)", name)
         elif name not in self._withdrawn:
@@ -403,7 +531,7 @@ class McpServers:
         report.restored[name] = self._tool_names(name)
 
     def _leave_to_person(self, name: str, report: CheckReport, *, reviewed: bool) -> None:
-        """A check meets a server listed only on a person's call: not asked.
+        """A check meets a server that lists its tools to a person alone: not asked.
         With no snapshot nothing is advertised — nothing could list it — and
         the log says how to take one; with one, its tools stand on it. A
         review that finds a snapshot taken after a withdrawn server was
@@ -414,14 +542,16 @@ class McpServers:
             if name not in self._unpinned:
                 self._unpinned.add(name)
                 logger.error(
-                    "mcp %s: no snapshot of its tools, and it lists them only on a person's call "
+                    "mcp %s: no snapshot of its tools, and it lists them only to a person "
                     "(list_as: person) — nothing is advertised until they are pinned: take its snapshot "
                     "with a person's connection", name,
                 )
             return
         report.left_to_person.append(name)
         if not self._checked:
-            logger.info("mcp %s: listed by a person's call (list_as: person); its tools stand on the snapshot", name)
+            logger.info(
+                "mcp %s: lists its tools to a person (list_as: person); each is shown the pinned tools it lists them", name
+            )
         if reviewed and name in self._withdrawn and self._pinned_since_withdrawn(name):
             self._hand_back(name, report)
             logger.info("mcp %s: a snapshot was pinned after its tools were withdrawn; handed back", name)
@@ -468,10 +598,9 @@ class McpServers:
     async def run(self, interval_s: float, apply: Callable[[CheckReport], None]) -> None:
         """Recheck on a timer (``interval_s``; 0 for no timer) and at once when
         a server says its tools changed; ``apply`` gets what each check found.
-        A listing taken on a person's call wakes it too: compared and applied
-        then, and the round is also the least time such a listing stays fresh.
-        Runs until cancelled."""
-        self._recheck_s = interval_s
+        A trusted server's listing to a person that its snapshot lacks
+        something of wakes it too: pinned and applied then. Runs until
+        cancelled."""
         # The timer keeps its own deadline: a wake for a listing or a change
         # notice must not put the round off, or steady use would starve it.
         due_at = time.monotonic() + interval_s if interval_s else None
@@ -524,46 +653,67 @@ class McpServers:
                     name, len(report.withdrawn[name]),
                 )
         elif snapshot.digest != self._digests.get(name):
-            self._digests[name] = snapshot.digest
-            self._pinned_tools[name] = snapshot.tools
-            self._unpinned.discard(name)
-            self._follow(name, snapshot.tools)
-            report.refreshed.append(name)
+            self._stand_on(name, snapshot, report)
+        # A review: what is still not pinned as listed after it is said
+        # again at its next listing.
+        self._unreviewed_said.pop(name, None)
+        self._said_full.discard(name)
         return True
+
+    def _stand_on(self, name: str, snapshot: Snapshot, report: CheckReport) -> None:
+        """The tools stand on this snapshot from here: another than the one
+        they stood on, read from disk. What each person is shown is read off
+        it, so every listing of the server is taken anew."""
+        self._digests[name] = snapshot.digest
+        self._pinned_tools[name] = snapshot.tools
+        self._unpinned.discard(name)
+        self._follow(name, snapshot.tools, report)
+        if name not in report.refreshed:
+            report.refreshed.append(name)
+        self._listings.forget_server(name)
 
     async def _list(self, name: str) -> tuple[McpClient, tuple[ToolDefinition, ...]]:
         client = await self.client(name)
         return client, await client.list_tools()
 
-    def _pin(self, name: str, definitions: tuple[ToolDefinition, ...], server_info: Mapping[str, Any]) -> None:
+    def _pin(
+        self, name: str, definitions: tuple[ToolDefinition, ...], server_info: Mapping[str, Any], report: CheckReport,
+    ) -> None:
         """A trusted server's word, taken: the snapshot and the live tools follow it."""
         snapshot = Snapshot.taken(name, definitions, _now(), server_info)
         self._library.save_snapshot(snapshot)
         self._digests[name] = snapshot.digest
         self._pinned_tools[name] = snapshot.tools
         self._unpinned.discard(name)
-        self._follow(name, snapshot.tools)
+        self._follow(name, snapshot.tools, report)
 
-    def _follow(self, name: str, definitions: tuple[ToolDefinition, ...]) -> None:
-        """The live tools take these definitions, by name. A tool the registry
-        does not have is not added — the registry is what it was at startup —
-        and a dropped one keeps its definition until a restart; the call will
-        say so."""
-        by_name = {d.name: d for d in definitions}
-        for tool in self._tools.get(name, ()):
+    def _follow(self, name: str, definitions: tuple[ToolDefinition, ...], report: CheckReport) -> None:
+        """The live tools take these definitions, by name, and a tool pinned
+        since the registry was built joins them (``report.added``, for the
+        wiring to register) when the server's ``allow`` lets it. A dropped
+        one keeps its definition until a restart; the call will say so."""
+        server = self._servers[name]
+        by_name = {d.name: d for d in definitions if server.allows(d.name)}
+        tools = self._tools.setdefault(name, [])
+        for tool in tools:
             if tool.definition.name in by_name:
                 tool.definition = by_name.pop(tool.definition.name)
         if by_name:
-            logger.info("mcp %s: %d new tool(s) pinned; they appear at the next start", name, len(by_name))
+            new = tuple(self._tool(server, definition) for definition in by_name.values())
+            tools.extend(new)
+            report.added[name] = (*report.added.get(name, ()), *new)
+            logger.info(
+                "mcp %s: %d new tool(s) pinned: %s", name, len(new),
+                # A name is a server's text: one with a line break in it does not start a log line of its own.
+                ", ".join(tool.encode("unicode_escape").decode("ascii") for tool in sorted(by_name)),
+            )
+            if name in self._withdrawn:
+                # A server whose tools are withdrawn has all of them withdrawn,
+                # the ones pinned since too: it comes back whole, at a review.
+                report.withdrawn[name] = self._tool_names(name)
 
     async def stop(self) -> None:
-        listings = list(self._listing_tasks.items())
-        for _, (task, _client) in listings:
-            task.cancel()
-        await asyncio.gather(*(task for _, (task, _client) in listings), return_exceptions=True)
-        for server, _ in listings:
-            # A listing cancelled before it ran never closed its connection.
-            await self._end_listing(server)
+        await self._listings.close()
         for name in list(self._clients):
             await self._drop(name)
 
@@ -601,3 +751,5 @@ def without_connection_headers(server: McpServer) -> McpServer:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+

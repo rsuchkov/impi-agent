@@ -70,6 +70,40 @@ def test_a_server_entry_stands_for_its_pinned_tools_in_the_allowlist_and_the_man
     assert [m["name"] for m in json.loads(Path(env["TOOL_MANIFEST"]).read_text())] == ["mcp__github__echo", "mcp__github__wipe"]
 
 
+def test_a_tool_pinned_while_the_engine_runs_joins_what_its_agents_are_shown(tmp_path: Path) -> None:
+    """Admitted: in the registry, and in the allowlist and manifest of every
+    agent whose profile names it — by name or as its server's tools whole —
+    and of no other."""
+    from crucible.mcp import McpServers
+    from crucible.ports.agent import AgentSpec
+
+    library = _pinned_library(tmp_path)
+    servers = McpServers(library, {})
+    registry = engine_tool_registry(servers.registry_tools())
+    wiring = ToolWiring(
+        Settings(_env_file=None, dotenv_path="x").tools, registry=registry, data_dir=str(tmp_path / "data"),  # pyright: ignore[reportCallIssue]
+        interactivity_on=True, confirmations_on=True,
+    )
+    whole = AgentSpec(name="assistant", display_name="A", role="r", description="d", profile_dir=tmp_path, tools=("mcp__github__*",))
+    named = AgentSpec(name="helper", display_name="H", role="r", description="d", profile_dir=tmp_path, tools=("mcp__github__echo",))
+    for spec in (whole, named):
+        wiring.enroll(spec, None, gateway="mattermost")
+    envs = {spec.name: wiring.profile_env(spec) for spec in (whole, named)}
+    grep = {"name": "grep", "description": "Greps.", "inputSchema": {"type": "object", "properties": {}}}
+    snapshot = library.snapshot("github")
+    assert snapshot is not None
+    library.save_snapshot(Snapshot.taken("github", [*snapshot.tools, ToolDefinition.from_wire(grep)], "t2"))
+    added = next(tool for tool in McpServers(library, {}).registry_tools() if tool.name == "mcp__github__grep")
+    wiring.add_tools([added])
+    assert "mcp__github__grep" in registry.names()
+    assert wiring.allowlists == {"assistant": {"mcp__github__echo", "mcp__github__wipe", "mcp__github__grep"}, "helper": {"mcp__github__echo"}}
+    shown = {name: {m["name"] for m in json.loads(Path(env["TOOL_MANIFEST"]).read_text())} for name, env in envs.items() if env}
+    assert shown == wiring.allowlists
+    wiring.add_tools([])  # nothing new: nothing done
+    with pytest.raises(ValueError, match="two tools are called 'mcp__github__grep'"):
+        wiring.add_tools([added])
+
+
 def test_a_conversations_set_may_name_a_servers_tools_whole(tmp_path: Path) -> None:
     """A conversation entitled to ``mcp__github__*`` gets the server's tools the
     agent advertises — not nothing because no tool is called that."""

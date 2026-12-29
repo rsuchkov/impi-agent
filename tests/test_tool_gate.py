@@ -48,7 +48,13 @@ from crucible.store.base import KIND_TOOL
 from crucible.store.sql import SqlStore, sqlite_url
 from crucible.tools.base import CAP_CONFIRMATION, Tool, ToolContext
 from crucible.tools.registry import ToolRegistry
-from crucible.tools.runner import ToolRunner
+from crucible.tools.runner import (
+    DECLINED_ERROR,
+    NO_APPROVER_ERROR,
+    NOBODY_WAITS_ERROR,
+    UNANSWERED_ERROR,
+    ToolRunner,
+)
 from crucible.tools.server import ToolServer
 from crucible.tools.wiring import ToolWiring, _gate_tools
 from impi.engine_tools import engine_tool_registry
@@ -297,12 +303,26 @@ async def test_a_call_that_skips_the_runtime_is_still_asked_about(tmp_path: Path
         await _close(rig)
 
 
+def test_a_refusal_says_the_call_did_not_run_and_what_to_do_next() -> None:
+    """A model told only "declined" has answered the person "done". Every way a
+    card ends without a yes says that nothing ran, and names the next step."""
+    for error in (DECLINED_ERROR, UNANSWERED_ERROR, NOBODY_WAITS_ERROR):
+        assert "the call did not run" in error
+    for error in (DECLINED_ERROR, UNANSWERED_ERROR):
+        assert "nothing was done" in error
+    for error in (DECLINED_ERROR, UNANSWERED_ERROR, NO_APPROVER_ERROR):
+        assert "tell the user" in error.lower()
+    for error in (DECLINED_ERROR, UNANSWERED_ERROR, NO_APPROVER_ERROR, NOBODY_WAITS_ERROR):
+        assert "not retry" in error
+    assert DECLINED_ERROR.startswith("declined by the user")
+
+
 async def test_a_refusal_means_the_tool_does_not_run(tmp_path: Path) -> None:
     rig = await _rig(tmp_path)
     try:
         pending = asyncio.create_task(_call_told(rig, "dangerous"))
         await _answer(rig, ANSWER_DENY)
-        assert await pending == (403, "declined by the user")
+        assert await pending == (403, DECLINED_ERROR)
         assert rig.tool.ran == 0
         assert rig.poster.updated[-1].card.verdict == "denied"
     finally:

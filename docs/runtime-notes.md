@@ -210,8 +210,9 @@ the model differs:
   a `bash` runs — to the tool server's `POST /confirm/<tool>`, with the token,
   session and proof headers of a tool call, and waits. A yes lets the call
   run; anything else blocks it, and the model reads the refusal a confirmed
-  typed tool gets: `tool error: declined by the user`, the unanswered text
-  (`nobody answered the confirmation in time, so the call did not run…`),
+  typed tool gets: `tool error: declined by the user, so the call did not
+  run…`, the unanswered text (`nobody answered the confirmation in time, so
+  the call did not run…`),
   `cannot be confirmed here…` (nobody to ask), the nobody-waits text, or
   `forbidden` (a tool the profile does not ask about). With the engine's
   tools off (no tool server) every such call is blocked: `tool error: <tool>

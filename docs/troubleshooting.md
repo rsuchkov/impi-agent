@@ -596,6 +596,13 @@ Details: [creating-agents.md](creating-agents.md) "Tables and charts".
   refresh <server>`, `impi reload`), or when a confirmed tool has nobody to
   confirm it. `impi mcp
   list` and `impi mcp show <server>` say what is pinned; [mcp.md](mcp.md).
+  On a server that lists its tools to a person (`list_as: person`) a tool is
+  also missing for a person the server does not list it to — each
+  conversation has its person's tools, and the agent says why it has none
+  (not connected, a shared conversation, no answer from the server) — and for
+  everybody while it is not pinned as listed (`mcp <server>: lists a person
+  <tool>, which is not pinned…` in the log): `impi mcp refresh <server> --as
+  <user id> --add` as a person who is listed it, then `impi reload`.
 - A tool the agent has can still be **refused per call**: `not available
   through this gateway` — the conversation is on one of the agent's gateways
   that lacks the capability (a channel-admin tool asked for from Slack when the

@@ -81,7 +81,7 @@ from crucible.interactions.reading import ChatMessageReader
 from crucible.interactions.screens import ScreenRegistry
 from crucible.interactions.tooltrace import sweep_traces
 from crucible.loopguard import LoopGuard
-from crucible.mcp import CheckReport, McpLibrary, McpServers
+from crucible.mcp import CheckReport, McpLibrary, McpServers, PersonListingEntitlements
 from crucible.model_proxy import ModelProxy
 from crucible.ports.admission import TurnAdmission
 from crucible.ports.agent import (
@@ -106,7 +106,7 @@ from crucible.ports.chat.gateway import (
 )
 from crucible.ports.chat.keying import AuthorKey, ConversationKey, PlatformKey
 from crucible.ports.chat.reading import READ_MESSAGE_TOOL
-from crucible.ports.entitlement import ProfileNarrowing
+from crucible.ports.entitlement import EntitlementSource, ProfileNarrowing
 from crucible.ports.lease import Leases
 from crucible.ports.replica import Replica, Replicas
 from crucible.ports.telemetry import CONTENT_NONE, Telemetries, Telemetry
@@ -166,6 +166,11 @@ if TYPE_CHECKING:
     from crucible.telemetry_otel import OtelTelemetry
 
 logger = logging.getLogger(__name__)
+
+
+# An agent's profile by name, as it is when asked (a reload replaces it); None
+# for another agent's name.
+SpecLookup = Callable[[str], AgentSpec | None]
 
 
 def _keying(settings: ImpiSettings) -> ConversationKey:
@@ -333,11 +338,29 @@ def _build_unit(
     trusted: TrustedLinkRegistry,
     delegation_progress: DelegationProgress,
     admission: TurnAdmission,
+    person_listing_entitlements: Callable[[SpecLookup], EntitlementSource] | None = None,
 ) -> AgentUnit:
-    # An agent whose profile gives a gateway fewer tools runs each conversation
-    # with what its gateway allows; every other agent runs with its own profile
-    # and is never asked.
-    by_gateway = bool(spec.tools_by_gateway)
+    # The agent's profile as it is now: a reload puts a new one on the unit,
+    # and what a conversation is entitled to is read off that one — a tool the
+    # reload gave the agent is in the ceiling of its next turn.
+    built: list[AgentUnit] = []
+
+    def spec_now(name: str) -> AgentSpec | None:
+        current = built[0].spec if built else spec
+        return current if name == current.name else None
+
+    # An agent whose profile gives a gateway, or a channel, fewer tools runs
+    # each conversation with what its place allows; every other agent runs
+    # with its own profile and is never asked.
+    by_gateway = bool(spec.tools_by_gateway) or spec.tools_in_channels is not None
+    # A server that lists its tools to a person gives each conversation the
+    # tools it lists to its person; the gateway's rule, where the profile has
+    # one, is asked first and hands its ceiling on.
+    entitlements: EntitlementSource | None = (
+        person_listing_entitlements(spec_now) if person_listing_entitlements is not None else None
+    )
+    if by_gateway:
+        entitlements = GatewayEntitlements(spec_now, inner=entitlements)
     flow = AgentFlow(
         runtime, profile, sessions,
         agent_name=spec.name, posting_tools=posting_tools, file_keeper=file_keeper, telemetry=telemetry,
@@ -360,10 +383,10 @@ def _build_unit(
         # A conversation the runtime has forgotten (sessions wiped, an operator's
         # reset) gets its thread replayed again instead of starting mid-air.
         control=control,
-        entitlements=GatewayEntitlements(lambda name: spec if name == spec.name else None) if by_gateway else None,
+        entitlements=entitlements,
         conversation_profiles=(
-            EntitledProfiles(tools, narrow, spec_of=lambda name: spec if name == spec.name else None)
-            if by_gateway else None
+            EntitledProfiles(tools, narrow, spec_of=spec_now)
+            if entitlements is not None else None
         ),
         # What every turn cost goes to the ledger; an agent with a daily budget
         # is held to it before a turn (its per-turn budget is the runtime's).
@@ -402,6 +425,7 @@ def _build_unit(
         spec=spec, flow=flow,
         gateways={kind: handle.create_gateway(coalescer) for kind, handle in handles.items()},
     )
+    built.append(unit)
     return unit
 
 
@@ -436,6 +460,7 @@ def _build_units(
     trusted: TrustedLinkRegistry,
     delegation_progress: DelegationProgress,
     admission: TurnAdmission,
+    person_listing_entitlements: Callable[[SpecLookup], EntitlementSource] | None = None,
 ) -> list[AgentUnit]:
     units: list[AgentUnit] = []
     for spec in specs:
@@ -512,7 +537,7 @@ def _build_units(
             file_keeper=file_keeper, received_files_of=received_files_of, telemetry=telemetry,
             telemetry_content=telemetry_content, join_running_turns=settings.join_running_turns, keying=_keying(settings),
             replica=replica, replicas=replicas, forwarder=forwarder, trusted=trusted, delegation_progress=delegation_progress,
-            admission=admission,
+            admission=admission, person_listing_entitlements=person_listing_entitlements,
         )
         for kind in handles:
             if kind in CONNECTION_GATEWAYS:
@@ -764,7 +789,10 @@ def build_app(settings: ImpiSettings) -> App:
     # The MCP servers the deployment declares: their pinned tools stand in the
     # registry beside the engine's own, and are called through them. The
     # servers themselves are connected when the app starts (``run``).
-    mcp = McpServers(McpLibrary(settings.resolved_mcp_path), settings.mcp_values(), telemetry=telemetry)
+    mcp = McpServers(
+        McpLibrary(settings.resolved_mcp_path), settings.mcp_values(), telemetry=telemetry,
+        # What a server lists a person and nobody reviewed is kept with the inventory (`impi mcp seen`).
+    )
     # Handing a task to another agent is a confirmed call: advertised where the
     # gate exists to confirm it. The engine opens the other agent's turn itself,
     # so whether agents answer one another's mentions does not come into it.
@@ -921,6 +949,7 @@ def build_app(settings: ImpiSettings) -> App:
         profiles=profile_builder, interactions=interactions, sinks_by_agent=sinks_by_agent,
         tracer=tracer, http_turns=http_hub.turns if http_hub else None, turns=turns,
         replica=replica, replicas=sessions, forwarder=forwarder, admission=admission,
+        person_listing_entitlements=_person_listing_entitlements(mcp, connections, _keying(settings)),
     )
     if not units:
         raise RuntimeError("No agents with a gateway token — nothing to run")
@@ -1141,10 +1170,26 @@ def build_app(settings: ImpiSettings) -> App:
     )
 
 
+def _person_listing_entitlements(
+    mcp: McpServers, connections: ConnectedAccounts | None, keying: ConversationKey,
+) -> Callable[[SpecLookup], EntitlementSource] | None:
+    """What gives an agent's conversations the tools a server lists to their
+    person, for a deployment that declares such a server (``list_as: person``)
+    and has accounts to list as; None for any other, which asks nothing. Made
+    per agent, over the lookup of its profile as it is at the turn."""
+    if connections is None or not any(server.listed_by_person for server in mcp.servers):
+        return None
+    return lambda spec_of: PersonListingEntitlements(
+        mcp, spec_of, connections.person_access, one_persons=keying.one_persons,
+    )
+
+
 def _apply_mcp_check(tools: ToolWiring, report: CheckReport) -> None:
     """What a check of the MCP servers found, applied to what the agents are
-    shown: withdrawn tools go from every allowlist and manifest, tools a review
-    handed back return, moved definitions reach the manifests."""
+    shown: tools pinned since the start join, withdrawn tools go from every
+    allowlist and manifest, tools a review handed back return, moved
+    definitions reach the manifests."""
+    tools.add_tools(report.added_tools)
     tools.withdraw(report.withdrawn_tools)
     tools.restore(report.restored_tools)
     if report.refreshed:

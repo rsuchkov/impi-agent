@@ -79,6 +79,14 @@ class ToolRegistry:
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
+    def add(self, tool: Tool) -> None:
+        """A tool that came to be while the engine runs — an MCP server's,
+        pinned since the registry was built. Two tools with one name is a
+        mistake here as at startup."""
+        if tool.name in self._tools:
+            raise ValueError(f"two tools are called {tool.name!r}")
+        self._tools[tool.name] = tool
+
     def names(self) -> list[str]:
         return sorted(self._tools)
 

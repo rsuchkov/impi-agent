@@ -29,6 +29,7 @@ from typing import Protocol
 from crucible.ports.agent.runtime import AgentProfile
 from crucible.ports.chat.types import IncomingMessage
 from crucible.ports.turn import CREDENTIAL_PLATFORM
+from crucible.tool_manifests import MCP_SERVER_TOOLS
 
 
 @dataclass(frozen=True)
@@ -114,16 +115,36 @@ def shared_entitlement(entitlements: Sequence[Entitlement]) -> Entitlement:
 def _allowed_by_all(answers: Sequence[Collection[str] | None]) -> Collection[str] | None:
     """The names every answer allows (an answer of None imposes nothing; one
     answer of ``()`` leaves none), in the order the first restricting answer
-    gave them; None when no answer restricts."""
-    allowed: set[str] | None = None
+    gave them; None when no answer restricts. An entry that stands for a
+    server's tools whole (``mcp__<server>__*``) allows each of them: against
+    an answer that names some of the server's tools, those are what both
+    allow — a profile's pattern met by a listing of names keeps the names."""
+    allowed: tuple[str, ...] | None = None
     for names in answers:
         if names is None:
             continue
-        allowed = set(names) if allowed is None else allowed & set(names)
-    if allowed is None:
-        return None
-    first = next(names for names in answers if names is not None)
-    return tuple(dict.fromkeys(n for n in first if n in allowed))
+        allowed = tuple(dict.fromkeys(names)) if allowed is None else _allowed_by_both(allowed, names)
+    return allowed
+
+
+def _allowed_by_both(first: Sequence[str], other: Collection[str]) -> tuple[str, ...]:
+    """What two answers both allow, in the first one's order; where the first
+    names a server's tools whole and the other some of them, the other's names."""
+    kept: list[str] = []
+    # A set's order is nobody's: the tools a conversation has must come out
+    # the same turn after turn, or its process is started again for nothing.
+    other = other if isinstance(other, Sequence) else sorted(other)
+    for entry in first:
+        if entry in other:
+            spelled: Sequence[str] = (entry,)
+        elif MCP_SERVER_TOOLS.match(entry):
+            spelled = [name for name in other if name.startswith(entry[:-1])]
+        elif any(MCP_SERVER_TOOLS.match(named) and entry.startswith(named[:-1]) for named in other):
+            spelled = (entry,)
+        else:
+            spelled = ()
+        kept += [name for name in spelled if name not in kept]
+    return tuple(kept)
 
 
 class EntitlementSource(Protocol):

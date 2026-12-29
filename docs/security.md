@@ -537,11 +537,28 @@ schema declares an argument as content (`contentEncoding: base64`) and a
 person confirmed the card, and back, the server's answer. A person's token
 reaches a server in two more ways, both for listing alone (`initialize` and
 `tools/list`, and the `DELETE` that closes a handshake-era session — which
-carries the session's headers on every server): the connection
-of a person's call to a `list_as: person` server asks for its tools after the
-call has answered, and `impi mcp refresh <name> --as <user id>` takes such a
+carries the session's headers on every server): before a person's turn the
+engine asks a `list_as: person` server which of its tools they have, on a
+connection of that listing alone (the token is granted as a call's is — for
+that person's own turn, by the same rules of whose account an agent may use,
+and like a call's grant it writes no `event=grant` line; the listing is kept
+five minutes per person, by their connection and account), and `impi mcp refresh <name> --as <user id>` takes such a
 server's snapshot with the account the operator names (audited `event=grant`,
-`via=command`). Nothing else: the
+`via=command`). What such a listing says decides only which **pinned** tools
+the person's conversation has: a tool the snapshot lacks, or holds with
+another definition, is shown to nobody and said in the log, never put into a
+prompt — unless the server is `trusted`, whose word is taken as it is
+everywhere else. The operator pins it as a person the server lists it to
+(`impi mcp refresh <name> --as <user id> --add`, audited the same way) and
+reads it before `impi reload` hands it to people. What `impi mcp` prints of a
+server has control and reordering characters written out rather than sent to
+the terminal — what cannot be seen (variation selectors, fillers, unassigned
+code points) included — and a tool of such a listing whose name is not plain
+letters, digits, `_`, `.`, `-`, or begins with `-` or `.`, is taken nowhere.
+A `trusted` server's definitions are one snapshot for everybody: what it
+words for one person is pinned and read in every conversation that has the
+tool. Nothing
+else: the
 engine asks a server for `tools/list` and `tools/call` only, and answers a
 request the server sends back with "method not found".
 

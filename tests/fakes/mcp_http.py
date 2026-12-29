@@ -46,6 +46,7 @@ class FakeMcpHttp:
         self.era = era
         self.supported = supported  # what a modern server says it speaks
         self.reject = reject  # a modern error code every modern request is refused with
+        self.reject_message = "Missing required client capability"  # and the words it says so with
         self.calls: list[tuple[str, dict, dict[str, str]]] = []  # (tool, arguments, headers)
         self.requests: list[dict] = []  # every JSON-RPC message received
         self.sessions = 0  # legacy initializes
@@ -98,7 +99,7 @@ class FakeMcpHttp:
             if method == "tools/call" and request.headers.get("Mcp-Name") != params.get("name"):
                 return self._rpc_error(rid, -32020, "Header mismatch: Mcp-Name")
             if self.reject:
-                return self._rpc_error(rid, self.reject, "Missing required client capability", requiredCapabilities=["sampling"])
+                return self._rpc_error(rid, self.reject, self.reject_message, requiredCapabilities=["sampling"])
             if meta[META_VERSION] not in self.supported:
                 return self._rpc_error(
                     rid, -32022, "Unsupported protocol version", supported=list(self.supported),

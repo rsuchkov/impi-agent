@@ -6,7 +6,120 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
-_Nothing yet._
+- **An MCP server that lists its tools to a person gives each conversation
+  that person's tools.** A `list_as: person` server (one that answers only a
+  person's token, or a gateway that gives different people different tools)
+  was listed once, into one snapshot shown to everybody: the model saw tools
+  the server would refuse this person, and a tool that appeared after a
+  person switched something on at the server never reached them. Now, before
+  a turn, the engine asks the server with the token of the person whose turn
+  it is (kept five minutes per person, a turn waits 5 s at most), and the
+  conversation has the tools that are listed to them, pinned in the snapshot
+  exactly as listed, and matched by `allow`. Where there is nobody to list as
+  — a channel or thread several people share, an account not connected, a
+  token the server turned down, a server that did not answer, a person the
+  server lists nothing, tools that wait for a review — the conversation has
+  none of the server's tools and
+  the model is told why in a line of the turn's instructions, so it says what
+  to do. See [mcp.md](docs/mcp.md#a-server-that-lists-its-tools-to-a-person).
+- **A tool nobody reviewed is shown to nobody, and the log says so.** A
+  tool such a server lists a person that the snapshot lacks, or holds with
+  another definition, is kept out of every prompt; the server's other tools
+  stay, for that person and everybody else. On an untrusted server the log
+  names it (WARNING, once per definition) and the operator pins it as a
+  person the server lists it to: `impi mcp refresh <name> --as <user id>
+  --add` joins that person's listing to the snapshot — a new tool added, one
+  listed otherwise replaced, the tools they are not listed left pinned — so
+  a server that gives different people different tools is pinned a person at
+  a time, and nobody needs access to all of it. `impi reload` hands the tools
+  to people. On a trusted server a new tool is pinned by itself, and a pinned
+  one is a person's by name, however the server words it for them (another
+  wording is pinned once, for everybody). A tool whose name is anything but
+  letters, digits, `_`, `.` and `-`, or begins with `-` or `.`, is not taken
+  from such a listing at all.
+- **A tool pinned while the engine runs appears without a restart.** A
+  snapshot that gained a tool — at `impi reload`, or from a trusted server's
+  listing — puts it in the registry and in the manifest of every agent whose
+  profile names it; before, it waited for the next start. The first snapshot
+  of a server the engine already knows is read at `impi reload` too.
+- **`impi mcp …` works from the host.** The installed `impi` command passed
+  on `skill`, `task`, `sessions`, `connections` and `store` but answered
+  `unknown command: mcp`; the commands the MCP page gives ran only inside the
+  engine's container.
+- **`relist_after:` and `allow:` in a server's entry.** `relist_after:
+  [enable_*]` names the tools whose call changes what the person is listed at
+  a `list_as: person` server: after a successful call of one their listing is
+  taken anew for their next message (a call the server answers as an unknown
+  tool does the same). `allow: [pattern, …]` narrows any server to the tools
+  it names — the rest are not the engine's, pinned or not. `impi mcp show`
+  prints both.
+- **A declined confirmation tells the model the call did not run.** The
+  refusal a tool call got on Deny said only "declined by the user", and a
+  model answered a person who had just pressed Deny that the task was
+  created. It now says the call did not run and nothing was done, that this
+  is final for the call, and to tell the user it was not done; the refusal
+  for a card nobody answered says "nothing was done" too.
+- For an application on crucible: `PersonListingEntitlements` (`crucible.mcp`)
+  is the entitlement source that does the listing — put it in front of your
+  own, which is handed the person's exact tools as its ceiling, and give it
+  the agent's profile as it is at the turn; `McpServers.listed_to` and
+  `forget_listing` and `ToolWiring.add_tools(report.added_tools)` are new.
+  The source takes the
+  person's grant at the turns that list — a store read, and a `grant`
+  telemetry event where grants are reported. See
+  [building-an-app.md](docs/building-an-app.md).
+- An agent's `tools_by_gateway` is read from the profile a reload put in
+  place: before, a conversation's entitlement by gateway kept the map the
+  engine started with until a restart.
+- **`runtime.tools_in_channels` without `tools_by_gateway` is applied.** An
+  agent whose profile named only the channel list ran its channels and
+  threads with all its tools; the list was read only where the profile also
+  had a `tools_by_gateway` map. (An agent that gains its first of the two at
+  an `impi reload` still needs a restart for it.)
+- What `impi mcp add`, `show` and `refresh` print of a server — tool names,
+  descriptions, the names of file arguments, the text of an error it
+  answered — has its control characters written out, never sent to the
+  terminal.
+
+**Upgrading.** Nothing to set, and no change to the store: a deployment with
+no `list_as: person` server asks nothing before a turn. With one, mind that
+`impi mcp refresh <name> --as` replaces the snapshot, as it always did: taken
+as a person who sees fewer tools, it now drops the rest for everybody who had
+them — give `--add` to keep them.
+
+**Breaks:**
+
+- **`list_as: person`: a person sees the server's tools only when the server
+  lists them to that person.** Someone who has not connected the account, a
+  conversation several people share, and a person the server lists fewer
+  tools than are pinned no longer have the tools they lack (before, all the
+  pinned tools were shown and each call refused). A turn that acts for
+  nobody — a scheduled task with no account handed to it — has none.
+- **A person's listing no longer withdraws an untrusted `list_as: person`
+  server whole, and is no longer taken after a call.** A new or changed tool
+  holds back that tool alone (shown to nobody until pinned); the log line `a
+  person's listing has N new or changed tool(s); N tool(s) withdrawn…` is
+  gone, as is `listing on a person's call failed`. `MCP_RECHECK_S` no longer
+  bounds how fresh such a listing is. Three more log lines read otherwise,
+  for anyone matching on them: `listed by a person's call (list_as: person)…`
+  is `lists its tools to a person (list_as: person); each is shown the pinned
+  tools it lists them`, `…it lists them only on a person's call` is `…only to
+  a person`, and `N new tool(s) pinned; they appear at the next start` is `N
+  new tool(s) pinned: <names>`.
+- **Lists of tools that meet keep a server's pattern against names.** Where
+  one answer names a server's tools whole (`mcp__<server>__*`) and another
+  some of them by name — a profile's `tools_by_gateway` against an
+  application's entitlement, or two people's entitlements in one batch — both
+  allow the tools named (`shared_entitlement`); before, such a pair left none
+  of them. An application that counted on the empty meeting to deny gets the
+  named tools now.
+- **The text of two refusals changed** (`DECLINED_ERROR`, `UNANSWERED_ERROR`
+  in `crucible.tools.runner`): code that compared the model-facing string
+  with a literal should compare with the constant.
+- **An application that declares a `list_as: person` server and does not
+  wire `PersonListingEntitlements`** keeps showing the pinned tools to
+  everybody, and nothing compares a person's listing with the snapshot any
+  more — the check that rode a person's call is removed.
 
 ## v0.77.0 — 2026-12-28
 

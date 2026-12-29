@@ -148,6 +148,7 @@ impi — manage your impi deployment
   impi sessions list|delete|purge-idle   conversation memory
   impi connections key     a new sealing key for connected accounts (old ones keep opening)
   impi store migrate [--to REV|base] [--yes]   move the inventory's tables to a revision
+  impi mcp list|show|add|refresh|remove   tools from MCP servers (see docs/mcp.md)
   impi ward init|unlock|status|set|ls|rm|policy|grants|revoke|rotate|audit|cert
                            the secret broker (see docs/secrets.md)
   impi ward unlock --from ~/.impi/ward-recovery.txt   open it without typing keys
@@ -699,6 +700,7 @@ case "${1:-}" in
     sessions)  shift; compose run --rm impi impi sessions "$@" ;;
     connections) shift; compose run --rm impi impi connections "$@" ;;
     store)     shift; compose run --rm impi impi store "$@" ;;
+    mcp)       shift; compose run --rm impi impi mcp "$@" ;;
     # `init` is the broker's own one-time ceremony and belongs inside its
     # container. Every other verb is `ward-admin`, the secret tool's operator
     # CLI: it runs in the engine's container because that is where the operator

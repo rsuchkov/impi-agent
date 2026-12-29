@@ -132,6 +132,30 @@ def test_list_as_person_is_for_an_http_server_with_a_persons_token_and_survives_
             server_from_yaml("gl", bad)
 
 
+def test_allow_and_relist_after_are_patterns_of_the_servers_own_tool_names(tmp_path: Path) -> None:
+    entry = {
+        "url": "https://gate.example/mcp", "headers": {"Authorization": "${connection:sso}"}, "list_as": "person",
+        "allow": ["trino_*", "enable_backend"], "relist_after": ["enable_*", "disable_backend"],
+    }
+    server = server_from_yaml("gate", entry)
+    assert [server.allows(name) for name in ("trino_query", "enable_backend", "paf_read", "Trino_query")] == [True, True, False, False]
+    assert [server.relists_after(name) for name in ("enable_backend", "disable_backend", "trino_query")] == [True, True, False]
+    written = server.to_yaml()
+    assert written["allow"] == ["trino_*", "enable_backend"] and written["relist_after"] == ["enable_*", "disable_backend"]
+    library = McpLibrary(tmp_path / "_mcp")
+    library.write(server)
+    assert library.get("gate") == server
+    # Neither is written, nor narrows anything, unless given.
+    plain = server_from_yaml("plain", {"url": "https://x"})
+    assert plain.allows("anything") and not plain.relists_after("anything")
+    assert "allow" not in plain.to_yaml() and "relist_after" not in plain.to_yaml()
+    # A listing the engine takes itself has no person's listing to take anew.
+    with pytest.raises(McpConfigError, match="relist_after is for a server that lists its tools to a person"):
+        server_from_yaml("plain", {"url": "https://x", "relist_after": ["enable_*"]})
+    with pytest.raises(McpConfigError):
+        server_from_yaml("plain", {"url": "https://x", "allow": "trino_*"})  # a list, not a string
+
+
 def test_the_library_writes_no_entry_it_would_refuse_to_read(tmp_path: Path) -> None:
     """An ``McpServer`` built in code is checked as the file will be read."""
     library = McpLibrary(tmp_path / "_mcp")

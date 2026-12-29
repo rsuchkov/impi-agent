@@ -1,12 +1,15 @@
 """MCP servers as a source of tools for the engine (``docs/mcp.md``).
 
 library.py  — the servers a deployment declares (``_mcp/<name>.yaml``) and their snapshots
+person_listings.py — what a server that lists its tools to a person lists to each one, kept a while
+entitlements.py — a conversation's tools of such a server: the ones it lists to its person
 protocol.py — the least of MCP: tools/list and tools/call over HTTP or stdio, in both eras of the protocol
 snapshot.py — a server's tool definitions, pinned and digested
 tools.py    — a server's tool as a tool of the engine (``mcp__<server>__<tool>``)
 service.py  — the servers connected, checked against their snapshots, called
 """
 
+from crucible.mcp.entitlements import PersonListingEntitlements
 from crucible.mcp.library import (
     MCP_DIR,
     TRUST_LEVELS,
@@ -19,6 +22,7 @@ from crucible.mcp.library import (
     server_from_yaml,
     with_values,
 )
+from crucible.mcp.person_listings import PersonListing
 from crucible.mcp.protocol import (
     CALL_TIMEOUT_S,
     CallResult,
@@ -51,6 +55,8 @@ __all__ = [
     "McpServer",
     "McpServers",
     "McpTool",
+    "PersonListing",
+    "PersonListingEntitlements",
     "Snapshot",
     "CheckReport",
     "ToolDefinition",

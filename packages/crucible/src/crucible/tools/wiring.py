@@ -41,6 +41,7 @@ from crucible.ports.turn import TurnScopes
 from crucible.tool_manifests import (
     DEFERRED_ENV,
     MANIFEST_ENV,
+    MCP_SERVER_TOOLS,
     manifest_path,
     manifests_dir,
 )
@@ -55,6 +56,7 @@ from crucible.tools.base import (
     CAP_READ_LATER,
     CAP_SCHEDULER,
     CAP_WIDGETS,
+    Tool,
 )
 from crucible.tools.proofs import SessionProofBook
 from crucible.tools.registry import ToolRegistry
@@ -114,12 +116,12 @@ def _gate_tools(
 
 
 def declared(registry: ToolRegistry, tools: tuple[str, ...]) -> tuple[str, ...]:
-    """The declared tools by name: an entry ``<family>__*`` stands for every
-    registry tool whose name starts with ``<family>__`` (an MCP server's tools,
-    pinned when the server was declared), each once, in declared order."""
+    """The declared tools by name: an entry ``mcp__<server>__*`` stands for
+    every registry tool whose name starts with ``mcp__<server>__`` (an MCP
+    server's pinned tools), each once, in declared order."""
     names: list[str] = []
     for entry in tools:
-        if entry.endswith("__*"):
+        if MCP_SERVER_TOOLS.match(entry):
             prefix = entry[:-1]
             names += [n for n in registry.names() if n.startswith(prefix) and n not in names]
         elif entry not in names:
@@ -296,6 +298,17 @@ class ToolWiring:
         if self.registry is None or not names:
             return
         self.withdrawn -= set(names)
+        for spec in self._specs.values():
+            self._advertise(spec)
+
+    def add_tools(self, tools: Collection[Tool]) -> None:
+        """Take tools that came to be while the engine runs — an MCP server's,
+        pinned since the registry was built — and show them to every agent
+        whose profile names them, by name or as their server's tools whole."""
+        if self.registry is None or not tools:
+            return
+        for tool in tools:
+            self.registry.add(tool)
         for spec in self._specs.values():
             self._advertise(spec)
 

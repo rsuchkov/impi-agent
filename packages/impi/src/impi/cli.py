@@ -19,7 +19,9 @@ import secrets
 import shlex
 import shutil
 import sys
+import unicodedata
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -804,12 +806,17 @@ async def _owner_at(connections_svc: Connections, provider: str, wanted: str) ->
     raise _RefreshRefused(f"{wanted} has no {provider} connection here; connected at {provider}: {', '.join(owners) or 'nobody'}")
 
 
-async def _pin_server_as(store: Store, library: McpLibrary, server: McpServer, wanted: str | None) -> Snapshot:
+async def _pin_server_as(
+    store: Store, library: McpLibrary, server: McpServer, wanted: str | None, *, add: bool = False,
+) -> Snapshot:
     """Pin a server that lists its tools only to a person, over ``wanted``'s
     stored connection: the token comes through the connections service as a
     call's does (refreshed, and the rotated one written back, by the service
     alone), the grant is audited as the command's, and the server is asked
-    for nothing but its tools."""
+    for nothing but its tools. The listing replaces the snapshot; with
+    ``add`` it joins it — a tool the snapshot lacks is added, one it holds
+    with another definition takes the listed one, and the tools this person
+    is not listed stay pinned."""
     settings = _settings()
     _audit_to_stderr()
     try:
@@ -859,6 +866,13 @@ async def _pin_server_as(store: Store, library: McpLibrary, server: McpServer, w
                 "the connection may have ended — connect again in a direct message with the agent"
             ) from exc
         raise
+    held = library.snapshot(server.name) if add else None
+    if held is not None:
+        listed = {tool.name for tool in snapshot.tools}
+        snapshot = Snapshot.taken(
+            server.name, (*(tool for tool in held.tools if tool.name not in listed), *snapshot.tools),
+            snapshot.taken_at, snapshot.server_info,
+        )
     library.save_snapshot(snapshot)
     return snapshot
 
@@ -871,13 +885,45 @@ def _print_tools(server: McpServer, snapshot: Snapshot) -> None:
         if destructive(tool):
             marks.append("⚠ destructive")
         if file_arguments(tool):
-            marks.append(f"takes a file ({', '.join(file_arguments(tool))})")
+            marks.append(f"takes a file ({', '.join(_visible(name) for name in file_arguments(tool))})")
         if requires_confirmation(server, tool):
             marks.append("needs confirmation")
         hint = f"  {', '.join(marks)}" if marks else ""
-        print(f"  {mcp_tool_name(snapshot.server, tool.name)}{hint}")
+        print(f"  {_visible(mcp_tool_name(snapshot.server, tool.name))}{hint}")
         if tool.description:
-            print(f"      {tool.description.splitlines()[0][:110]}")
+            # Its first line, cut at a line feed alone: any other break a server wrote is written out.
+            print(f"      {_visible(tool.description.split(chr(10))[0][:110])}")
+
+
+# What a server wrote is printed for a person to read in a terminal, and a
+# terminal obeys what it is sent: a backspace moves the cursor back over what
+# was printed, an escape sequence hides text or recolours it, a bidi mark
+# reorders it, a line separator starts a line the server wrote the start of.
+# And what the reader cannot see still reaches the model: a variation
+# selector or a filler carries text nobody reviewed. Characters of these
+# kinds are shown as their escapes instead.
+_HIDDEN_KINDS = frozenset({"Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp"})
+_HIDDEN_CHARS = frozenset(
+    [*range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0), *range(0x180B, 0x1810), 0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0]
+)
+
+
+def _visible(text: str) -> str:
+    """``text`` with every control, format, private-use and unassigned
+    character and every invisible mark written out (``\\x1b``, ``\\u202e``):
+    what reaches the terminal is what is read. A line break is one of them —
+    split a text of several lines first (``_visible_lines``)."""
+    return "".join(
+        ch.encode("unicode_escape").decode("ascii")
+        if unicodedata.category(ch) in _HIDDEN_KINDS or ord(ch) in _HIDDEN_CHARS else ch
+        for ch in text
+    )
+
+
+def _visible_lines(text: str) -> str:
+    """``_visible`` for a text whose line feeds are its own — an error that
+    quotes what a server answered."""
+    return "\n".join(_visible(line) for line in text.split("\n"))
 
 
 def _print_confirmed(server: McpServer, snapshot: Snapshot) -> None:
@@ -919,6 +965,10 @@ def _cmd_mcp_show(args: argparse.Namespace) -> int:
         print(f"  confirm: {', '.join(server.confirm)}")
     if server.safe:
         print(f"  safe: {', '.join(server.safe)}")
+    if server.allow:
+        print(f"  allow: {', '.join(server.allow)}")
+    if server.relist_after:
+        print(f"  relist_after: {', '.join(server.relist_after)}")
     if snapshot is None:
         command = _refresh_as_hint(server.name) if server.listed_by_person else "impi mcp refresh"
         print(f"  no snapshot: run `{command}` to pin its tools")
@@ -971,7 +1021,7 @@ def _cmd_mcp_add(args: argparse.Namespace) -> int:
             return 0
         snapshot = asyncio.run(_pin_server(library, server))
     except (McpConfigError, McpError) as exc:
-        _fail(str(exc))
+        _fail(_visible_lines(str(exc)))
         return 1
     path = library.write(server)
     print(f"declared {server.name} ({server.trust}) in {path}; {len(snapshot.tools)} tools pinned:")
@@ -988,6 +1038,10 @@ def _cmd_mcp_refresh(args: argparse.Namespace) -> int:
         _fail(f"no MCP server {args.name!r} under {library.root}")
         return 2
     wanted = getattr(args, "as_owner", None)
+    add = bool(getattr(args, "add", False))
+    if add and wanted is None:
+        _fail("--add goes with --as <user id>: that person's listing joins the snapshot instead of replacing it")
+        return 2
     if wanted is not None and not server.listed_by_person:
         _fail(
             f"--as is for a server that lists its tools only to a person (list_as: person); {server.name} "
@@ -997,18 +1051,26 @@ def _cmd_mcp_refresh(args: argparse.Namespace) -> int:
     before = library.snapshot(server.name)
     try:
         if server.listed_by_person:
-            snapshot = _with_store(lambda store: _pin_server_as(store, library, server, wanted))
+            snapshot = _with_store(lambda store: _pin_server_as(store, library, server, wanted, add=add))
         else:
             snapshot = asyncio.run(_pin_server(library, server))
     except _RefreshRefused as exc:
-        _fail(str(exc))
+        _fail(_visible_lines(str(exc)))
         return 1
     except (McpConfigError, McpError) as exc:
-        _fail(str(exc))
+        _fail(_visible_lines(str(exc)))
         return 1
     changed = before is None or before.digest != snapshot.digest
     print(f"{server.name}: {len(snapshot.tools)} tools pinned" + (" (changed)" if changed else " (unchanged)"))
-    _print_tools(server, snapshot)
+    if add and before is not None:
+        # What this listing brought is what there is to read; the rest stood before.
+        was = {tool.name: tool.to_wire() for tool in before.tools}
+        brought = tuple(tool for tool in snapshot.tools if was.get(tool.name) != tool.to_wire())
+        new = sum(tool.name not in was for tool in brought)
+        print(f"added {new}, {len(brought) - new} with another definition than was pinned; the other tools stay pinned")
+        _print_tools(server, replace(snapshot, tools=brought))
+    else:
+        _print_tools(server, snapshot)
     _print_confirmed(server, snapshot)
     return 0
 
@@ -1680,6 +1742,11 @@ def _build_parser() -> argparse.ArgumentParser:
                 "--as", dest="as_owner", metavar="USER_ID",
                 help="for a server that lists its tools only to a person (list_as: person): the person "
                 "whose stored connection lists them — a user id, or <gateway>:<user id>",
+            )
+            cmd.add_argument(
+                "--add", action="store_true",
+                help="with --as: that person's listing joins the snapshot instead of replacing it — the tools "
+                "they are not listed stay pinned",
             )
         if name == "add":
             cmd.add_argument("--url", help="streamable HTTP endpoint")
