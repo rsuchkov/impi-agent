@@ -6,6 +6,10 @@ when a release is cut, and `impi update` shows the target version's section.
 
 ## Unreleased
 
+_Nothing yet._
+
+## v0.80.0 — 2027-01-01
+
 - **The `crucible` library has moved out of this repository**, to one of its
   own: [impi-lab/crucible](https://github.com/impi-lab/crucible), with its
   history and its release tags. The engine, the broker and the agents' image
